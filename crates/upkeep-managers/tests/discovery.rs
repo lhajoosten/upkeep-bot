@@ -324,3 +324,244 @@ fn non_utf8_manifest_contents_are_a_manifest_error() {
         upkeep_core::DiagnosticCode::InvalidManifest
     );
 }
+
+#[test]
+fn typescript_package_json_preserves_all_dependency_sections_and_ranges() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        include_str!("../../../tests/fixtures/typescript/package.json"),
+    )
+    .unwrap();
+    let report = scan(root.path()).unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.manifests.len(), 1);
+    assert_eq!(report.dependencies.len(), 6);
+    let typescript = report
+        .dependencies
+        .iter()
+        .find(|d| d.name == "typescript")
+        .unwrap();
+    assert_eq!(typescript.ecosystem, upkeep_core::Ecosystem::Npm);
+    assert_eq!(typescript.group, "devDependencies");
+    assert_eq!(typescript.requirement, "^5.7.0");
+    assert_eq!(typescript.constraint.as_deref(), Some("^5.7.0"));
+    assert_eq!(typescript.manifest.to_str(), Some("package.json"));
+    assert_eq!(
+        report
+            .dependencies
+            .iter()
+            .filter(|d| d.name == "react")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn mixed_nested_projects_are_discovered_without_modification_or_script_execution() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("packages/ui")).unwrap();
+    let manifests = [
+        (
+            "pyproject.toml",
+            include_str!("../../../tests/fixtures/python/pyproject.toml"),
+        ),
+        (
+            "package.json",
+            include_str!("../../../tests/fixtures/typescript/package.json"),
+        ),
+        (
+            "packages/ui/package.json",
+            include_str!("../../../tests/fixtures/typescript/packages/ui/package.json"),
+        ),
+    ];
+    for (path, text) in manifests {
+        fs::write(root.path().join(path), text).unwrap();
+    }
+    let first = scan(root.path()).unwrap();
+    assert!(first.diagnostics.is_empty());
+    assert_eq!(first.dependencies.len(), 11);
+    assert_eq!(first.manifests.len(), 3);
+    assert_eq!(first, scan(root.path()).unwrap());
+    for (path, text) in manifests {
+        assert_eq!(fs::read_to_string(root.path().join(path)).unwrap(), text);
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+    assert_eq!(
+        fs::read_dir(root.path().join("packages/ui"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn npm_ranges_include_hyphens_comparators_wildcards_and_prereleases() {
+    let root = tempfile::tempdir().unwrap();
+    let contents = r#"{"dependencies":{"hyphen":"1.2.3 - 2.0.0","wildcard":"*","empty":"","prerelease":"^2.0.0-beta.1","comparators":">=1 <3","union":"^1 || ~2","partial":"1.2"}}"#;
+    fs::write(root.path().join("package.json"), contents).unwrap();
+    let report = scan(root.path()).unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.dependencies.len(), 7);
+    assert_eq!(
+        report
+            .dependencies
+            .iter()
+            .find(|d| d.name == "empty")
+            .unwrap()
+            .constraint,
+        None
+    );
+    assert_eq!(
+        report
+            .dependencies
+            .iter()
+            .find(|d| d.name == "wildcard")
+            .unwrap()
+            .constraint
+            .as_deref(),
+        Some("*")
+    );
+}
+
+#[test]
+fn unsupported_npm_sources_are_explicit_without_echoing_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    for value in [
+        "latest",
+        "next",
+        "workspace:*",
+        "file:../local",
+        "link:../local",
+        "npm:other@^1",
+        "https://user:secret@example.com/pkg.tgz",
+        "git+ssh://git@example.com/repo",
+        "owner/repository",
+    ] {
+        fs::write(
+            root.path().join("package.json"),
+            format!(r#"{{"dependencies":{{"example":"{value}"}}}}"#),
+        )
+        .unwrap();
+        let report = scan(root.path()).unwrap();
+        assert!(report.dependencies.is_empty());
+        assert_eq!(report.diagnostics.len(), 1, "{value}");
+        assert_eq!(
+            report.diagnostics[0].code,
+            upkeep_core::DiagnosticCode::Unsupported,
+            "{value}"
+        );
+        assert!(!format!("{report:?}").contains("secret"));
+    }
+}
+
+#[test]
+fn invalid_npm_manifests_and_entries_are_reported_while_retaining_valid_entries() {
+    use upkeep_core::DiagnosticCode::{InvalidDependency, InvalidManifest, Unsupported};
+    let root = tempfile::tempdir().unwrap();
+    for (contents, code) in [
+        ("{", InvalidManifest),
+        ("[]", InvalidManifest),
+        (r#"{"dependencies":[]}"#, InvalidManifest),
+        (r#"{"dependencies":{"bad":42}}"#, InvalidDependency),
+        (r#"{"dependencies":{"bad/name":"^1"}}"#, InvalidDependency),
+        (r#"{"dependencies":{"bad":"^wat"}}"#, InvalidDependency),
+        (r#"{"overrides":{"react":"^19"}}"#, Unsupported),
+        (r#"{"resolutions":{"react":"^19"}}"#, Unsupported),
+    ] {
+        fs::write(root.path().join("package.json"), contents).unwrap();
+        let report = scan(root.path()).unwrap();
+        assert_eq!(report.diagnostics.len(), 1, "{contents}");
+        assert_eq!(report.diagnostics[0].code, code, "{contents}");
+    }
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"valid":"^1","invalid":"^wat"}}"#,
+    )
+    .unwrap();
+    let report = scan(root.path()).unwrap();
+    assert_eq!(report.dependencies.len(), 1);
+    assert_eq!(report.dependencies[0].name, "valid");
+    assert_eq!(report.diagnostics.len(), 1);
+}
+
+#[test]
+fn disabled_managers_do_not_parse_their_manifests() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[project]\ndependencies=['requests']",
+    )
+    .unwrap();
+    fs::write(root.path().join("package.json"), "invalid JSON").unwrap();
+    let python_only = upkeep_managers::scan_with_options(
+        root.path(),
+        upkeep_managers::ScanOptions {
+            python: true,
+            npm: false,
+        },
+    )
+    .unwrap();
+    assert!(python_only.diagnostics.is_empty());
+    assert_eq!(python_only.dependencies.len(), 1);
+    fs::write(root.path().join("pyproject.toml"), "invalid TOML").unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"devDependencies":{"typescript":"^5"}}"#,
+    )
+    .unwrap();
+    let npm_only = upkeep_managers::scan_with_options(
+        root.path(),
+        upkeep_managers::ScanOptions {
+            python: false,
+            npm: true,
+        },
+    )
+    .unwrap();
+    assert!(npm_only.diagnostics.is_empty());
+    assert_eq!(npm_only.dependencies.len(), 1);
+    assert_eq!(npm_only.dependencies[0].name, "typescript");
+    assert!(
+        upkeep_managers::scan_with_options(
+            root.path(),
+            upkeep_managers::ScanOptions {
+                python: false,
+                npm: false
+            }
+        )
+        .unwrap()
+        .manifests
+        .is_empty()
+    );
+}
+
+#[test]
+fn npm_manifests_in_ignored_directories_are_not_parsed() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["node_modules", "dist", "build", "target", ".git", ".venv"] {
+        fs::create_dir(root.path().join(name)).unwrap();
+        fs::write(root.path().join(name).join("package.json"), "invalid JSON").unwrap();
+    }
+    let report = scan(root.path()).unwrap();
+    assert!(report.manifests.is_empty());
+    assert!(report.diagnostics.is_empty());
+}
+
+#[test]
+fn npm_requirements_share_the_report_and_size_budgets() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        format!(
+            r#"{{"dependencies":{{"large":"{}"}}}}"#,
+            "a".repeat(upkeep_managers::MAX_REQUIREMENT_BYTES + 1)
+        ),
+    )
+    .unwrap();
+    let report = scan(root.path()).unwrap();
+    assert!(report.dependencies.is_empty());
+    assert_eq!(
+        report.diagnostics[0].code,
+        upkeep_core::DiagnosticCode::Limit
+    );
+}

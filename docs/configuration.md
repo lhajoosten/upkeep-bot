@@ -7,7 +7,7 @@ managers:
   - npm
 ```
 
-`version` is required and must be 1. `managers` defaults to `[python, npm]`; `[]` disables managers. Only `python` and `npm` are accepted; duplicates, unknown fields/keys, multiple YAML documents, and incorrect types fail validation. Python scanning is implemented here; npm manifests produce unsupported diagnostics until the TypeScript increment.
+`version` is required and must be 1. `managers` defaults to `[python, npm]`; `[]` disables managers. Only `python` and `npm` are accepted; duplicates, unknown fields/keys, multiple YAML documents, and incorrect types fail validation. Both Python and TypeScript/npm discovery are implemented and enabled by default.
 
 - `upkeep init` writes `./upkeep.yaml`; `--force` replaces an existing regular file atomically. `--config` is rejected for init.
 - `upkeep check` requires `./upkeep.yaml`; `--config PATH` selects another required file.
@@ -30,3 +30,11 @@ JSON contains sorted `manifests`, `dependencies`, and `diagnostics` arrays. Depe
 Traversal skips symlink directories and diagnoses symlink/non-regular manifests. Ignored basenames: `.git`, `.hg`, `.svn`, `.venv`, `venv`, `env`, `.env`, `node_modules`, `target`, `build`, `dist`, `__pycache__`, `.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `.cache`, `site-packages`. Explicitly chosen roots are scanned even with an ignored basename; `.gitignore` is not consulted. Non-UTF-8 paths are diagnosed and skipped.
 
 Fixed limits: 100,000 entries; 64 traversal levels including root; 1,000 manifests; 1 MiB per manifest plus one overflow-detection byte; 4 KiB per requirement; 32 opening delimiters in Python requirements (a conservative parser guard including quoted text); 10,000 dependency/diagnostic records plus one limit diagnostic. Reduce the scan root when a limit is reached. Limit-aborted reports are incomplete, and concurrent edits do not have snapshot consistency.
+
+## TypeScript and npm
+
+`package.json` is discovered recursively, including nested workspaces. Extracted sections are `dependencies`, `devDependencies`, `peerDependencies`, and `optionalDependencies`; their original section names become groups. Scoped package names are retained. npm ranges include exact versions, caret/tilde, comparator sets, unions, hyphens, wildcards, partial versions, and prereleases. `requirement` preserves the original value; `constraint` retains its trimmed npm range. [Empty values mean any version in npm](https://github.com/npm/cli/blob/latest/docs/lib/content/configuring-npm/package-json.md); they are reported as unconstrained (null); `*` is preserved as an explicit constraint. Repeated declarations in different sections remain separate; this is not an effective install graph.
+
+Tags (latest/next), workspace/catalog protocols, aliases, and file/Git/URL dependencies are unsupported and produce diagnostics without echoing values. Malformed range syntax is `invalid_dependency`; wrong section types/JSON are `invalid_manifest`. Top-level overrides/resolutions are diagnosed as unsupported. Other package metadata is ignored. Names are validated as ASCII npm identifiers with optional `@scope/`; no registry lookup verifies name existence.
+
+TypeScript compatibility means package-manifest discovery; `.ts` imports, tsconfig paths, yarn/pnpm extensions, lockfiles, script execution, and workspace dependency resolution are outside scope. Package.json shares traversal, manifest, requirement, and report budgets with Python. JSON parser recursion guards stay enabled. Select only `python` or `npm` in configuration to skip the other ecosystem's manifests.

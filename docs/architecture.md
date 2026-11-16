@@ -1,6 +1,6 @@
 # Architecture
 
-The CLI composes configuration validation and local Python discovery. Core owns serializable dependency/report models; managers own traversal and ecosystem parsing.
+The CLI composes configuration validation and local Python and TypeScript/npm discovery. Core owns serializable dependency/report models; managers own traversal and ecosystem parsing.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -11,12 +11,14 @@ The CLI composes configuration validation and local Python discovery. Core owns 
 
 The CLI depends on config, core, and managers. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
 
-This increment extracts Python `pyproject.toml` dependencies. Selected npm `package.json` manifests receive unsupported diagnostics until the next increment. Registry queries, manifest edits, and Azure DevOps pull requests remain outside that goal.
+Discovery extracts Python `pyproject.toml` dependencies and npm `package.json` dependency sections used by TypeScript/JavaScript projects. Registry queries, manifest edits, and Azure DevOps pull requests remain outside that goal.
 
 Configuration flow: YAML → private deserialization type → schema/manager validation → public Config. This prevents callers from using Serde to bypass validation. The CLI owns file reads, atomic initialization, errors, and process exit codes; config parsing itself performs no I/O.
 
-Discovery flow: open root as a cap-std directory capability → bounded streaming traversal → bounded TOML decoding → PEP 508 extraction → sorted report → human/JSON output. Each lookup stays relative to the root capability, including after path replacements. Directory iterators form an explicit depth-bounded stack, avoiding recursive Rust calls and collecting whole directory listings.
+Discovery flow: open root as a cap-std directory capability → bounded streaming traversal → bounded TOML/JSON decoding → PEP 508/npm range extraction → sorted report → human/JSON output. Each lookup stays relative to the root capability, including after path replacements. Directory iterators form an explicit depth-bounded stack, avoiding recursive Rust calls and collecting whole directory listings.
 
 Diagnostics retain partial results but mark discovery incomplete (exit 4). Completed scans of unchanged trees are deterministic. Aborted scans may retain different subsets depending on enumeration order. This is not a filesystem snapshot; mounts and hardlinks already reachable under the root remain reachable. Relative UTF-8 paths keep reports portable.
 
 No trait hierarchy or async runtime is required for these local adapters. Future registry/platform adapters remain separate from the domain. Update classification needs ecosystem-aware release models in a later slice.
+
+`python.rs` and `npm.rs` implement concrete adapters behind the same traversal/report flow. node-semver validates npm ranges while preserving their original text; it is not used for Python. Scanning nested package.json files does not require interpreting workspace globs or running package-manager scripts. A second parser still needs no dynamic dispatch or generic manager hierarchy.

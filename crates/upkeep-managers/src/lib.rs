@@ -7,6 +7,7 @@ use std::{
 use thiserror::Error;
 use upkeep_core::{Diagnostic, DiagnosticCode, ScanReport};
 
+mod npm;
 mod python;
 
 /// Maximum bytes read from one manifest (1 MiB).
@@ -57,7 +58,7 @@ impl Default for ScanOptions {
     }
 }
 
-/// Discover Python dependencies and recognize unsupported npm manifests without following symlinks.
+/// Discover Python and npm/TypeScript dependencies without following repository symlinks.
 ///
 /// Manifest failures accumulate as diagnostics; a nonempty list means incomplete discovery.
 pub fn scan(path: &Path) -> Result<ScanReport, ScanError> {
@@ -202,12 +203,7 @@ pub fn scan_with_options(path: &Path, options: ScanOptions) -> Result<ScanReport
                 if is_python {
                     python::parse_manifest(&contents, &relative, &mut report);
                 } else {
-                    diagnostic(
-                        &mut report,
-                        &relative,
-                        DiagnosticCode::Unsupported,
-                        "npm discovery is not implemented in this increment",
-                    );
+                    npm::parse_manifest(&contents, &relative, &mut report);
                 }
             }
             Err((code, message)) => diagnostic(&mut report, &relative, code, message),

@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub enum Ecosystem {
     /// Python distributions with PEP 508 requirements and PEP 440 versions.
     Python,
+    /// npm packages used by TypeScript and JavaScript projects.
+    Npm,
 }
 
 /// One static dependency declaration. No resolution or update eligibility is implied.

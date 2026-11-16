@@ -295,3 +295,74 @@ fn empty_scan_and_human_output_are_useful_without_configuration() {
     assert!(text.contains("pyproject.toml"));
     assert!(text.contains("requests>=2"));
 }
+
+#[test]
+fn mixed_python_typescript_json_is_repeatable_and_manager_selection_is_effective() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[project]\ndependencies=['requests>=2']",
+    )
+    .unwrap();
+    let package =
+        r#"{"devDependencies":{"typescript":"^5"},"scripts":{"postinstall":"touch EXECUTED"}}"#;
+    fs::write(root.path().join("package.json"), package).unwrap();
+    let scan = || {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args(["scan", "--format", "json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let first = scan();
+    assert_eq!(first, scan());
+    let report: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(report["dependencies"].as_array().unwrap().len(), 2);
+    assert_eq!(report["dependencies"][0]["ecosystem"], "npm");
+    assert_eq!(report["dependencies"][0]["name"], "typescript");
+    assert_eq!(report["dependencies"][1]["ecosystem"], "python");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    assert_eq!(
+        fs::read_to_string(root.path().join("package.json")).unwrap(),
+        package
+    );
+    for (manager, expected_name) in [("npm", "typescript"), ("python", "requests")] {
+        fs::write(
+            root.path().join("upkeep.yaml"),
+            format!("version: 1\nmanagers: [{manager}]"),
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&scan()).unwrap();
+        assert_eq!(report["dependencies"].as_array().unwrap().len(), 1);
+        assert_eq!(report["dependencies"][0]["name"], expected_name);
+    }
+}
+
+#[test]
+fn unsupported_npm_references_return_json_diagnostics_and_exit_four() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"local":"workspace:*"}}"#,
+    )
+    .unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--format", "json"])
+        .assert()
+        .code(4)
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["diagnostics"][0]["code"], "unsupported");
+    assert_eq!(report["diagnostics"][0]["manifest"], "package.json");
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--format", "xml"])
+        .assert()
+        .code(2);
+}

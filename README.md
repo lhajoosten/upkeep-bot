@@ -2,7 +2,7 @@
 
 Upkeep is an Azure DevOps-first dependency management bot being built in Rust for Python and TypeScript/npm projects.
 
-The CLI creates/validates YAML configuration and discovers static Python dependencies in local repositories. TypeScript/npm discovery follows in the next stacked PR.
+The CLI creates/validates YAML configuration and discovers static Python and TypeScript/npm dependencies in local repositories.
 
 ## Get started
 
@@ -22,4 +22,6 @@ Read [architecture](docs/architecture.md) for crate boundaries, [Rust learning n
 
 Licensed under [MIT](LICENSE).
 
-Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies and optional groups are parsed using PEP 508/440 semantics. Sorted JSON preserves source paths, groups, and original declarations. Unsupported/dynamic inputs produce explicit diagnostics and exit 4. No registries, scripts, file updates, or pull-request automation run during scanning.
+Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies/optional groups use PEP 508/440 semantics. TypeScript and JavaScript package.json dependencies/devDependencies/peerDependencies/optionalDependencies use npm range semantics. Sorted JSON preserves source paths, groups, and original declarations. Unsupported/dynamic inputs produce explicit diagnostics and exit 4. No registries, scripts, file updates, or pull-request automation run during scanning.
+
+Both managers are enabled by default, including mixed repositories and nested packages. npm tags, workspace protocols, aliases, file/Git/URL sources, and overrides/resolutions are explicitly unsupported in this slice. TypeScript source imports and tsconfig path mappings are not package manifests. Lockfile parsing and dependency resolution are not implemented.

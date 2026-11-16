@@ -36,3 +36,9 @@ Exercise: run `upkeep check` with `version: 2`, then with `version: 1`. Compare 
 RAII means directory iterators and temporary files release resources when dropped. `Read::take(limit + 1)` bounds bytes consumed and detects overflow. Ownership does not itself enforce resource budgets; explicit limits and tests do.
 
 Exercise: scan `tests/fixtures/python` as JSON. Identify one unconstrained dependency, a prerelease, and an optional group. Then add a malformed requirement in a temporary copy and observe the partial report and exit code 4.
+
+## Two ecosystems, one report
+
+`Ecosystem` is an enum: Python and npm are distinct variants. `match` chooses the parser without a speculative trait layer. The common Dependency holds source/declaration data, while each adapter validates its own grammar. For example, npm `^5` and Python `~=5.0` require different parsers even though both constrain versions.
+
+Exercise: scan a temporary root containing both fixtures. Then set `managers: [npm]` and compare the manifest list. Notice that unsupported values create diagnostics and a nonzero status rather than becoming guessed version ranges.
