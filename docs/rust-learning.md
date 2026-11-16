@@ -1,6 +1,6 @@
 # Rust concepts: workspace foundation
 
-A **crate** is a Rust compilation unit. A library exposes reusable code; a binary supplies a `main` function. The CLI now uses the configuration library; the other two libraries remain placeholders.
+A **crate** is a Rust compilation unit. A library exposes reusable code; a binary supplies a `main` function. The CLI uses the configuration and manager libraries; managers return core domain records.
 
 A **Cargo workspace** groups packages under one lockfile and common settings. In each crate's Cargo.toml:
 
@@ -26,3 +26,13 @@ Optional exercises:
 Serde's `Deserialize` derive generates decoding code, but decoding alone does not validate manager support. Only the private `RawConfig` derives Deserialize; the public Config is constructed after validation. Private fields alone would not protect invariants if the public type also derived Deserialize.
 
 Exercise: run `upkeep check` with `version: 2`, then with `version: 1`. Compare the error/status and read the version-validation branch in Config::parse.
+
+## Discovery: ownership, Option, and resource lifetimes
+
+`scan(path: &Path)` borrows the input path. A report owns its `String` and `PathBuf` fields so results survive after manifest buffers are dropped. `into_iter()` moves each declaration into its record without cloning its text. Relative paths are cloned where both the manifest list and a dependency record need ownership.
+
+`Option<String>` distinguishes an absent constraint (`None`, JSON null) from a declared one (`Some`). Match arms keep direct references distinct from version ranges rather than inventing a constraint.
+
+RAII means directory iterators and temporary files release resources when dropped. `Read::take(limit + 1)` bounds bytes consumed and detects overflow. Ownership does not itself enforce resource budgets; explicit limits and tests do.
+
+Exercise: scan `tests/fixtures/python` as JSON. Identify one unconstrained dependency, a prerelease, and an optional group. Then add a malformed requirement in a temporary copy and observe the partial report and exit code 4.

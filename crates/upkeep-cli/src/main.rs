@@ -1,5 +1,5 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -7,6 +7,7 @@ use std::{
     process::ExitCode,
 };
 use upkeep_config::{Config, DEFAULT_CONFIG, MAX_CONFIG_BYTES};
+use upkeep_core::ScanReport;
 
 #[derive(Parser)]
 #[command(
@@ -35,6 +36,21 @@ enum Command {
     },
     /// Validate configuration; a missing file is an error.
     Check,
+    /// Discover Python and TypeScript/JavaScript dependencies without modifying the repository.
+    Scan {
+        /// Local directory to scan. Symlinks inside it are not followed.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Output representation; diagnostics never pollute JSON stdout.
+        #[arg(long, value_enum, default_value = "human")]
+        format: Format,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Human,
+    Json,
 }
 
 struct Failure {
@@ -78,24 +94,51 @@ fn run(cli: Cli) -> Result<(), Failure> {
             if cli.config.is_some() {
                 return Err(Failure::new(
                     2,
-                    "init writes ./upkeep.yaml; --config is supported by check",
+                    "init writes ./upkeep.yaml; --config is supported by check and scan",
                 ));
             }
             init(force)
         }
         Command::Check => {
             let path = cli.config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
-            read_config(&path)?;
+            read_config(&path, false)?;
             output_line(&format!("Configuration is valid: {}", path.display()))
+        }
+        Command::Scan { path, format } => {
+            let config_path = cli
+                .config
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| path.join("upkeep.yaml"));
+            let config = read_config(&config_path, cli.config.is_none())?;
+            let options = upkeep_managers::ScanOptions {
+                python: config.python_enabled(),
+                npm: config.npm_enabled(),
+            };
+            let report = upkeep_managers::scan_with_options(&path, options)
+                .map_err(|error| Failure::new(4, error.to_string()))?;
+            write_report(&report, format)
+                .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))?;
+            if report.diagnostics.is_empty() {
+                Ok(())
+            } else {
+                Err(Failure::new(
+                    4,
+                    "discovery is incomplete; see report diagnostics",
+                ))
+            }
         }
     }
 }
 
-fn read_config(path: &Path) -> Result<Config, Failure> {
+fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {
     let fail =
         |message: String| Failure::new(3, format!("configuration {}: {message}", path.display()));
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
+        Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Config::default());
+        }
         Err(error) => {
             return Err(fail(format!(
                 "{error}; run `upkeep init` to create configuration"
@@ -148,10 +191,43 @@ fn init(force: bool) -> Result<(), Failure> {
         temporary.persist_noclobber(path)
     };
     result.map_err(|error| fail(error.error))?;
-    output_line("Created upkeep.yaml\nNext: upkeep check")
+    output_line("Created upkeep.yaml\nNext: upkeep check, then upkeep scan --path .")
 }
 
 fn output_line(message: &str) -> Result<(), Failure> {
     writeln!(io::stdout().lock(), "{message}")
         .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))
+}
+
+fn write_report(report: &ScanReport, format: Format) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    match format {
+        Format::Json => {
+            serde_json::to_writer_pretty(&mut stdout, report)?;
+            writeln!(stdout)
+        }
+        Format::Human => {
+            writeln!(
+                stdout,
+                "Found {} dependencies in {} manifests",
+                report.dependencies.len(),
+                report.manifests.len()
+            )?;
+            for dependency in &report.dependencies {
+                writeln!(
+                    stdout,
+                    "{:?} [{:?}] {}: {:?}",
+                    dependency.manifest, dependency.group, dependency.name, dependency.requirement
+                )?;
+            }
+            for diagnostic in &report.diagnostics {
+                writeln!(
+                    stdout,
+                    "{:?}: {:?}: {:?}",
+                    diagnostic.manifest, diagnostic.code, diagnostic.message
+                )?;
+            }
+            Ok(())
+        }
+    }
 }

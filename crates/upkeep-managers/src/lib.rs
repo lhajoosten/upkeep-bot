@@ -1,1 +1,293 @@
-//! Python and npm manifest discovery adapters.
+//! Bounded, read-only local Python and npm/TypeScript discovery. Repository code is never executed.
+use cap_std::{ambient_authority, fs::Dir};
+use std::{
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+use thiserror::Error;
+use upkeep_core::{Diagnostic, DiagnosticCode, ScanReport};
+
+mod python;
+
+/// Maximum bytes read from one manifest (1 MiB).
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+/// Maximum entry depth including the root. Deeper trees produce a diagnostic.
+pub const MAX_DEPTH: usize = 64;
+/// Maximum visited entries, including ignored directory entries.
+pub const MAX_ENTRIES: usize = 100_000;
+/// Maximum manifests parsed per scan (bounds aggregate parse work and output).
+pub const MAX_MANIFESTS: usize = 1_000;
+/// Maximum requirement bytes before invoking the PEP 508 parser.
+pub const MAX_REQUIREMENT_BYTES: usize = 4_096;
+/// Aggregate dependency and diagnostic budget for one report.
+pub const MAX_RECORDS: usize = 10_000;
+
+/// Failure to establish a local directory scan boundary.
+#[derive(Debug, Error)]
+pub enum ScanError {
+    /// Root could not be canonicalized.
+    #[error("cannot access scan root {path}: {source}")]
+    Root {
+        /// Requested scan directory.
+        path: PathBuf,
+        /// Underlying filesystem error.
+        #[source]
+        source: io::Error,
+    },
+    /// Only directory scans are supported.
+    #[error("scan root must be a directory: {0}")]
+    NotDirectory(PathBuf),
+}
+
+/// Enabled ecosystem adapters for one repository scan.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanOptions {
+    /// Discover PEP 621 pyproject.toml dependency sections.
+    pub python: bool,
+    /// Discover npm package.json sections for TypeScript/JavaScript projects.
+    pub npm: bool,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            python: true,
+            npm: true,
+        }
+    }
+}
+
+/// Discover Python dependencies and recognize unsupported npm manifests without following symlinks.
+///
+/// Manifest failures accumulate as diagnostics; a nonempty list means incomplete discovery.
+pub fn scan(path: &Path) -> Result<ScanReport, ScanError> {
+    scan_with_options(path, ScanOptions::default())
+}
+
+/// Discover only the explicitly enabled ecosystems. Even an empty selection validates the root.
+pub fn scan_with_options(path: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
+    let root = path.canonicalize().map_err(|source| ScanError::Root {
+        path: path.to_owned(),
+        source,
+    })?;
+    if !root.is_dir() {
+        return Err(ScanError::NotDirectory(root));
+    }
+    let directory =
+        Dir::open_ambient_dir(&root, ambient_authority()).map_err(|source| ScanError::Root {
+            path: root.clone(),
+            source,
+        })?;
+    if !options.python && !options.npm {
+        return Ok(ScanReport::default());
+    }
+    let entries = directory
+        .entries()
+        .map_err(|source| ScanError::Root { path: root, source })?;
+    let mut report = ScanReport::default();
+    // One streaming iterator per depth; no unbounded directory collection or recursion.
+    let mut stack = vec![(PathBuf::new(), entries)];
+    let mut visited = 0;
+    while let Some((parent, entries)) = stack.last_mut() {
+        let Some(entry) = entries.next() else {
+            stack.pop();
+            continue;
+        };
+        visited += 1;
+        if visited > MAX_ENTRIES {
+            diagnostic(
+                &mut report,
+                Path::new("."),
+                DiagnosticCode::Limit,
+                "entry limit exceeded (100000); scan a smaller directory",
+            );
+            break;
+        }
+        if report.dependencies.len() + report.diagnostics.len() >= MAX_RECORDS {
+            diagnostic(
+                &mut report,
+                Path::new("."),
+                DiagnosticCode::Limit,
+                "report limit exceeded (10000 records); scan a smaller directory",
+            );
+            break;
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                diagnostic(
+                    &mut report,
+                    parent,
+                    DiagnosticCode::Filesystem,
+                    "cannot traverse entry; check filesystem permissions",
+                );
+                continue;
+            }
+        };
+        let relative = parent.join(entry.file_name());
+        if relative.to_str().is_none() {
+            diagnostic(
+                &mut report,
+                Path::new("."),
+                DiagnosticCode::Unsupported,
+                "a non-UTF-8 path was skipped; rename it for portable reporting",
+            );
+            continue;
+        }
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(_) => {
+                diagnostic(
+                    &mut report,
+                    &relative,
+                    DiagnosticCode::Filesystem,
+                    "cannot inspect filesystem entry",
+                );
+                continue;
+            }
+        };
+        if kind.is_dir() {
+            if ignored_directory(&entry.file_name()) {
+                continue;
+            }
+            if stack.len() >= MAX_DEPTH {
+                diagnostic(
+                    &mut report,
+                    &relative,
+                    DiagnosticCode::Limit,
+                    "depth limit exceeded (64); scan a smaller directory",
+                );
+                continue;
+            }
+            // Every lookup is relative to the original capability, including after renames.
+            match directory.read_dir(&relative) {
+                Ok(entries) => stack.push((relative, entries)),
+                Err(_) => diagnostic(
+                    &mut report,
+                    &relative,
+                    DiagnosticCode::Filesystem,
+                    "cannot traverse directory within scan boundary",
+                ),
+            }
+            continue;
+        }
+        let name = entry.file_name();
+        let is_python = name == "pyproject.toml" && options.python;
+        let is_npm = name == "package.json" && options.npm;
+        if !is_python && !is_npm {
+            continue;
+        }
+        if !kind.is_file() {
+            diagnostic(
+                &mut report,
+                &relative,
+                DiagnosticCode::Unsupported,
+                "manifest must be a regular file; symlinks are not followed",
+            );
+            continue;
+        }
+        if report.manifests.len() >= MAX_MANIFESTS {
+            diagnostic(
+                &mut report,
+                &relative,
+                DiagnosticCode::Limit,
+                "manifest limit exceeded (1000); scan a smaller directory",
+            );
+            break;
+        }
+        report.manifests.push(relative.clone());
+        tracing::debug!(manifest = ?relative, "parsing dependency manifest");
+        match read_manifest(&directory, &relative) {
+            Ok(contents) => {
+                if is_python {
+                    python::parse_manifest(&contents, &relative, &mut report);
+                } else {
+                    diagnostic(
+                        &mut report,
+                        &relative,
+                        DiagnosticCode::Unsupported,
+                        "npm discovery is not implemented in this increment",
+                    );
+                }
+            }
+            Err((code, message)) => diagnostic(&mut report, &relative, code, message),
+        }
+    }
+    report.sort();
+    Ok(report)
+}
+
+fn ignored_directory(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            ".git"
+                | ".hg"
+                | ".svn"
+                | ".venv"
+                | "venv"
+                | "env"
+                | ".env"
+                | "node_modules"
+                | "target"
+                | "build"
+                | "dist"
+                | "__pycache__"
+                | ".tox"
+                | ".nox"
+                | ".mypy_cache"
+                | ".pytest_cache"
+                | ".ruff_cache"
+                | ".cache"
+                | "site-packages"
+        )
+    )
+}
+
+fn read_manifest(directory: &Dir, path: &Path) -> Result<String, (DiagnosticCode, &'static str)> {
+    let filesystem = |message| (DiagnosticCode::Filesystem, message);
+    let metadata = directory
+        .symlink_metadata(path)
+        .map_err(|_| filesystem("cannot inspect manifest"))?;
+    if !metadata.is_file() {
+        return Err(filesystem("manifest is not a regular file"));
+    }
+    let file = directory.open(path).map_err(|_| {
+        filesystem("cannot open manifest within scan boundary; check filesystem permissions")
+    })?;
+    if !file
+        .metadata()
+        .map_err(|_| filesystem("cannot inspect opened manifest"))?
+        .is_file()
+    {
+        return Err(filesystem("opened manifest is not a regular file"));
+    }
+    let mut contents = String::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut contents)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                (
+                    DiagnosticCode::InvalidManifest,
+                    "manifest must contain valid UTF-8",
+                )
+            } else {
+                filesystem("cannot read manifest")
+            }
+        })?;
+    if contents.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err((DiagnosticCode::Limit, "manifest exceeds the 1 MiB limit"));
+    }
+    Ok(contents)
+}
+
+fn diagnostic(report: &mut ScanReport, path: &Path, code: DiagnosticCode, message: &str) {
+    if report.dependencies.len() + report.diagnostics.len() > MAX_RECORDS {
+        return;
+    }
+    report.diagnostics.push(Diagnostic {
+        manifest: path.to_owned(),
+        code,
+        message: message.to_owned(),
+    });
+}

@@ -10,8 +10,11 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+upkeep-core.workspace = true
 upkeep-config.workspace = true
+upkeep-managers.workspace = true
 clap.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tempfile.workspace = true

@@ -28,3 +28,5 @@ The workspace forbids unsafe code, documents public interfaces, and warns on mis
 Coverage with cargo-llvm-cov is recommended but is not yet installed or a gate. Introduce cargo-nextest, cargo-mutants, and cargo-fuzz in separate increments when there are useful test/manifest targets. No numerical coverage threshold is established yet.
 
 Report only checks actually executed. Add behavioral tests alongside each feature and use temporary directories for filesystem tests. Keep scripts, credentials, and network services out of local discovery tests.
+
+Python discovery adds cap-std for root-confined lookups, toml for manifests, and pep508_rs for Python version semantics. The Windows winx dependency requires Apache-2.0 WITH LLVM-exception. `version-ranges@0.1.3` has a narrow MPL-2.0 exception; preserve upstream notices and re-review the exception when updating. No advisory ignores are added. Discovery tests cover malformed/unsupported inputs, deterministic output, bounds, ignored locations, and read-only operation.

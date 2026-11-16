@@ -1,6 +1,6 @@
 # Architecture
 
-The CLI implements `init` and `check`, using upkeep-config for strict, bounded YAML parsing. Core and managers remain placeholders.
+The CLI composes configuration validation and local Python discovery. Core owns serializable dependency/report models; managers own traversal and ecosystem parsing.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -9,8 +9,14 @@ The CLI implements `init` and `check`, using upkeep-config for strict, bounded Y
 | `upkeep-config` | Configuration schema, defaults, and validation |
 | `upkeep-managers` | Python and npm manifest discovery and parsing |
 
-The CLI currently depends on configuration. When discovery arrives, it will compose managers and managers may depend on core. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
+The CLI depends on config, core, and managers. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
 
-The first functional goal is local, read-only discovery of Python `pyproject.toml` and TypeScript/npm `package.json` dependencies. Registry queries, manifest edits, and Azure DevOps pull requests remain outside that goal.
+This increment extracts Python `pyproject.toml` dependencies. Selected npm `package.json` manifests receive unsupported diagnostics until the next increment. Registry queries, manifest edits, and Azure DevOps pull requests remain outside that goal.
 
 Configuration flow: YAML → private deserialization type → schema/manager validation → public Config. This prevents callers from using Serde to bypass validation. The CLI owns file reads, atomic initialization, errors, and process exit codes; config parsing itself performs no I/O.
+
+Discovery flow: open root as a cap-std directory capability → bounded streaming traversal → bounded TOML decoding → PEP 508 extraction → sorted report → human/JSON output. Each lookup stays relative to the root capability, including after path replacements. Directory iterators form an explicit depth-bounded stack, avoiding recursive Rust calls and collecting whole directory listings.
+
+Diagnostics retain partial results but mark discovery incomplete (exit 4). Completed scans of unchanged trees are deterministic. Aborted scans may retain different subsets depending on enumeration order. This is not a filesystem snapshot; mounts and hardlinks already reachable under the root remain reachable. Relative UTF-8 paths keep reports portable.
+
+No trait hierarchy or async runtime is required for these local adapters. Future registry/platform adapters remain separate from the domain. Update classification needs ecosystem-aware release models in a later slice.
