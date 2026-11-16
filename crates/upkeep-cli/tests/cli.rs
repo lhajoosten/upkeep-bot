@@ -1,0 +1,368 @@
+//! Configuration command behavior.
+// Fixture setup and assertions intentionally fail fast.
+#![allow(clippy::unwrap_used)]
+use assert_cmd::cargo::cargo_bin_cmd;
+use std::fs;
+
+#[test]
+fn init_generates_valid_configuration_and_protects_existing_contents() {
+    let root = tempfile::tempdir().unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("init")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(
+        String::from_utf8(output)
+            .unwrap()
+            .contains("Next: upkeep check")
+    );
+    let path = root.path().join("upkeep.yaml");
+    let config = fs::read(&path).unwrap();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("check")
+        .assert()
+        .success();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("init")
+        .assert()
+        .code(3);
+    assert_eq!(fs::read(&path).unwrap(), config);
+    fs::write(&path, "invalid config").unwrap();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["init", "--force"])
+        .assert()
+        .success();
+    assert_eq!(fs::read(path).unwrap(), config);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn check_reports_missing_invalid_and_explicit_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("check")
+        .assert()
+        .code(3)
+        .get_output()
+        .stderr
+        .clone();
+    assert!(String::from_utf8(missing).unwrap().contains("upkeep init"));
+    for yaml in [
+        "version: 2",
+        "version: [",
+        "version: 1\nmanagers: [cargo]",
+        "version: 1\nunknown: true",
+    ] {
+        fs::write(root.path().join("upkeep.yaml"), yaml).unwrap();
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .arg("check")
+            .assert()
+            .code(3);
+    }
+    fs::write(
+        root.path().join("custom.yaml"),
+        "version: 1\nmanagers: [npm]",
+    )
+    .unwrap();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["check", "--config", "custom.yaml"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn help_version_and_invalid_arguments_have_expected_status() {
+    for flag in ["--help", "--version"] {
+        cargo_bin_cmd!("upkeep").arg(flag).assert().success();
+    }
+    for args in [
+        vec![],
+        vec!["unknown"],
+        vec!["check", "--config"],
+        vec!["init", "--config", "custom.yaml"],
+    ] {
+        cargo_bin_cmd!("upkeep").args(args).assert().code(2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_symlinks_are_neither_read_nor_overwritten() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    fs::write(outside.path(), "keep").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("upkeep.yaml")).unwrap();
+    for args in [vec!["init"], vec!["init", "--force"], vec!["check"]] {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args(args)
+            .assert()
+            .code(3);
+    }
+    assert_eq!(fs::read_to_string(outside.path()).unwrap(), "keep");
+}
+
+#[test]
+fn init_check_and_scan_form_a_working_local_flow() {
+    let root = tempfile::tempdir().unwrap();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("init")
+        .assert()
+        .success();
+    let generated = fs::read(root.path().join("upkeep.yaml")).unwrap();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("check")
+        .assert()
+        .success();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("init")
+        .assert()
+        .code(3);
+    assert_eq!(
+        fs::read(root.path().join("upkeep.yaml")).unwrap(),
+        generated
+    );
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[project]\ndependencies = ['requests>=2']\n",
+    )
+    .unwrap();
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--path", ".", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&result).unwrap();
+    assert_eq!(json["dependencies"][0]["name"], "requests");
+    assert_eq!(json["dependencies"][0]["manifest"], "pyproject.toml");
+    assert_eq!(
+        fs::read(root.path().join("upkeep.yaml")).unwrap(),
+        generated
+    );
+}
+
+#[test]
+fn scan_uses_target_configuration_and_honors_explicit_override() {
+    let root = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[project]\ndependencies=['requests']",
+    )
+    .unwrap();
+    fs::write(root.path().join("upkeep.yaml"), "version: 1\nmanagers: []").unwrap();
+    fs::write(caller.path().join("custom.yaml"), "version: 1").unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(caller.path())
+        .args(["scan", "--format", "json", "--path"])
+        .arg(root.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["dependencies"], serde_json::json!([]));
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(caller.path())
+        .args([
+            "scan",
+            "--config",
+            "custom.yaml",
+            "--format",
+            "json",
+            "--path",
+        ])
+        .arg(root.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["dependencies"][0]["name"], "requests");
+    cargo_bin_cmd!("upkeep")
+        .current_dir(caller.path())
+        .args(["scan", "--config", "missing.yaml"])
+        .assert()
+        .code(3);
+}
+
+#[test]
+fn json_is_repeatable_even_with_logging_and_scan_never_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../../tests/fixtures/python/pyproject.toml");
+    fs::write(root.path().join("pyproject.toml"), manifest).unwrap();
+    let first = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let second = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--format", "json", "-vv"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(first, second.stdout);
+    assert!(!second.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(report["dependencies"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        fs::read_to_string(root.path().join("pyproject.toml")).unwrap(),
+        manifest
+    );
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn incomplete_scans_produce_json_diagnostics_and_exit_four() {
+    let root = tempfile::tempdir().unwrap();
+    for contents in [
+        "[project",
+        "[project]\ndynamic=['dependencies']",
+        "[project]\ndependencies=['bad^2']",
+    ] {
+        fs::write(root.path().join("pyproject.toml"), contents).unwrap();
+        let output = cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args(["scan", "--format", "json"])
+            .assert()
+            .code(4)
+            .get_output()
+            .stdout
+            .clone();
+        let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+    }
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--path", "missing"])
+        .assert()
+        .code(4);
+}
+
+#[test]
+fn empty_scan_and_human_output_are_useful_without_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("scan")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(
+        String::from_utf8(output)
+            .unwrap()
+            .contains("Found 0 dependencies in 0 manifests")
+    );
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[project]\ndependencies=['requests>=2']",
+    )
+    .unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("scan")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("pyproject.toml"));
+    assert!(text.contains("requests>=2"));
+}
+
+#[test]
+fn mixed_python_typescript_json_is_repeatable_and_manager_selection_is_effective() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[project]\ndependencies=['requests>=2']",
+    )
+    .unwrap();
+    let package =
+        r#"{"devDependencies":{"typescript":"^5"},"scripts":{"postinstall":"touch EXECUTED"}}"#;
+    fs::write(root.path().join("package.json"), package).unwrap();
+    let scan = || {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args(["scan", "--format", "json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let first = scan();
+    assert_eq!(first, scan());
+    let report: serde_json::Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(report["dependencies"].as_array().unwrap().len(), 2);
+    assert_eq!(report["dependencies"][0]["ecosystem"], "npm");
+    assert_eq!(report["dependencies"][0]["name"], "typescript");
+    assert_eq!(report["dependencies"][1]["ecosystem"], "python");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    assert_eq!(
+        fs::read_to_string(root.path().join("package.json")).unwrap(),
+        package
+    );
+    for (manager, expected_name) in [("npm", "typescript"), ("python", "requests")] {
+        fs::write(
+            root.path().join("upkeep.yaml"),
+            format!("version: 1\nmanagers: [{manager}]"),
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&scan()).unwrap();
+        assert_eq!(report["dependencies"].as_array().unwrap().len(), 1);
+        assert_eq!(report["dependencies"][0]["name"], expected_name);
+    }
+}
+
+#[test]
+fn unsupported_npm_references_return_json_diagnostics_and_exit_four() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"local":"workspace:*"}}"#,
+    )
+    .unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--format", "json"])
+        .assert()
+        .code(4)
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["diagnostics"][0]["code"], "unsupported");
+    assert_eq!(report["diagnostics"][0]["manifest"], "package.json");
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--format", "xml"])
+        .assert()
+        .code(2);
+}

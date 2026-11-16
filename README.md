@@ -2,18 +2,26 @@
 
 Upkeep is an Azure DevOps-first dependency management bot being built in Rust for Python and TypeScript/npm projects.
 
-This first checkpoint establishes the workspace and engineering tooling. Configuration commands and dependency discovery are not implemented in this checkpoint.
+The CLI creates/validates YAML configuration and discovers static Python and TypeScript/npm dependencies in local repositories.
 
 ## Get started
 
 Install Rust using [rustup](https://rustup.rs/) and a native linker (for example, Ubuntu's `build-essential`). Cargo installs the pinned Rust 1.100.0 toolchain, including rustfmt, Clippy, and rust-analyzer.
 
 ```sh
-cargo run -p upkeep-cli
+cargo install --path crates/upkeep-cli --locked
+upkeep init
+upkeep check
+upkeep scan --path .
+upkeep scan --path . --format json
 ```
 
-The executable currently prints a workspace readiness message. It performs no discovery or network operations.
+`init` creates `upkeep.yaml` without overwriting an existing file; use `--force` to replace a regular file. `check --config PATH` validates an explicit file. See [configuration](docs/configuration.md) for schema, supported formats, limits, and exit codes.
 
 Read [architecture](docs/architecture.md) for crate boundaries, [Rust learning notes](docs/rust-learning.md) for the concepts in this checkpoint, and [engineering standards](docs/engineering-standards.md) for checks and tooling. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution expectations.
 
 Licensed under [MIT](LICENSE).
+
+Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies/optional groups use PEP 508/440 semantics. TypeScript and JavaScript package.json dependencies/devDependencies/peerDependencies/optionalDependencies use npm range semantics. Sorted JSON preserves source paths, groups, and original declarations. Unsupported/dynamic inputs produce explicit diagnostics and exit 4. No registries, scripts, file updates, or pull-request automation run during scanning.
+
+Both managers are enabled by default, including mixed repositories and nested packages. npm tags, workspace protocols, aliases, file/Git/URL sources, and overrides/resolutions are explicitly unsupported in this slice. TypeScript source imports and tsconfig path mappings are not package manifests. Lockfile parsing and dependency resolution are not implemented.

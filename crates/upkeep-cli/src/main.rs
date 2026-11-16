@@ -1,4 +1,233 @@
-//! Upkeep command-line entry point. Commands arrive in subsequent increments.
-fn main() {
-    println!("Upkeep workspace is ready. Dependency discovery is not implemented yet.");
+//! CLI composition, diagnostics, output formatting, and process exit status.
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use upkeep_config::{Config, DEFAULT_CONFIG, MAX_CONFIG_BYTES};
+use upkeep_core::ScanReport;
+
+#[derive(Parser)]
+#[command(
+    name = "upkeep",
+    version,
+    about = "Read-only local dependency discovery for Upkeep"
+)]
+struct Cli {
+    /// Enable debug diagnostics on stderr; repeat for trace logging.
+    #[arg(short, long, global = true, action = ArgAction::Count)]
+    verbose: u8,
+    /// Explicit configuration path (otherwise upkeep.yaml at the scan root/current directory).
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create upkeep.yaml in the current directory.
+    Init {
+        /// Atomically replace an existing regular configuration file.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Validate configuration; a missing file is an error.
+    Check,
+    /// Discover Python and TypeScript/JavaScript dependencies without modifying the repository.
+    Scan {
+        /// Local directory to scan. Symlinks inside it are not followed.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Output representation; diagnostics never pollute JSON stdout.
+        #[arg(long, value_enum, default_value = "human")]
+        format: Format,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Human,
+    Json,
+}
+
+struct Failure {
+    code: u8,
+    message: String,
+}
+impl Failure {
+    fn new(code: u8, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let level = match cli.verbose {
+        0 => tracing::Level::WARN,
+        1 => tracing::Level::DEBUG,
+        _ => tracing::Level::TRACE,
+    };
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(io::stderr)
+        .with_ansi(false)
+        .without_time()
+        .init();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "error: {}", error.message);
+            ExitCode::from(error.code)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<(), Failure> {
+    match cli.command {
+        Command::Init { force } => {
+            if cli.config.is_some() {
+                return Err(Failure::new(
+                    2,
+                    "init writes ./upkeep.yaml; --config is supported by check and scan",
+                ));
+            }
+            init(force)
+        }
+        Command::Check => {
+            let path = cli.config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
+            read_config(&path, false)?;
+            output_line(&format!("Configuration is valid: {}", path.display()))
+        }
+        Command::Scan { path, format } => {
+            let config_path = cli
+                .config
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| path.join("upkeep.yaml"));
+            let config = read_config(&config_path, cli.config.is_none())?;
+            let options = upkeep_managers::ScanOptions {
+                python: config.python_enabled(),
+                npm: config.npm_enabled(),
+            };
+            let report = upkeep_managers::scan_with_options(&path, options)
+                .map_err(|error| Failure::new(4, error.to_string()))?;
+            write_report(&report, format)
+                .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))?;
+            if report.diagnostics.is_empty() {
+                Ok(())
+            } else {
+                Err(Failure::new(
+                    4,
+                    "discovery is incomplete; see report diagnostics",
+                ))
+            }
+        }
+    }
+}
+
+fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {
+    let fail =
+        |message: String| Failure::new(3, format!("configuration {}: {message}", path.display()));
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Config::default());
+        }
+        Err(error) => {
+            return Err(fail(format!(
+                "{error}; run `upkeep init` to create configuration"
+            )));
+        }
+    };
+    if !metadata.is_file() {
+        return Err(fail(
+            "must be a regular file (symlinks are not followed)".into(),
+        ));
+    }
+    let file = fs::File::open(path).map_err(|error| fail(error.to_string()))?;
+    let mut input = String::new();
+    file.take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_string(&mut input)
+        .map_err(|error| fail(error.to_string()))?;
+    Config::parse(&input).map_err(|error| fail(error.to_string()))
+}
+
+fn init(force: bool) -> Result<(), Failure> {
+    let path = Path::new("upkeep.yaml");
+    let fail = |error: io::Error| {
+        Failure::new(
+            3,
+            format!(
+                "cannot create upkeep.yaml: {error}; use --force to replace an existing regular file"
+            ),
+        )
+    };
+    if force {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(Failure::new(
+                    3,
+                    "refusing to replace a non-regular upkeep.yaml",
+                ));
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(fail(error)),
+            _ => {}
+        }
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(".").map_err(fail)?;
+    temporary
+        .write_all(DEFAULT_CONFIG.as_bytes())
+        .map_err(fail)?;
+    temporary.as_file().sync_all().map_err(fail)?;
+    let result = if force {
+        temporary.persist(path)
+    } else {
+        temporary.persist_noclobber(path)
+    };
+    result.map_err(|error| fail(error.error))?;
+    output_line("Created upkeep.yaml\nNext: upkeep check, then upkeep scan --path .")
+}
+
+fn output_line(message: &str) -> Result<(), Failure> {
+    writeln!(io::stdout().lock(), "{message}")
+        .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))
+}
+
+fn write_report(report: &ScanReport, format: Format) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    match format {
+        Format::Json => {
+            serde_json::to_writer_pretty(&mut stdout, report)?;
+            writeln!(stdout)
+        }
+        Format::Human => {
+            writeln!(
+                stdout,
+                "Found {} dependencies in {} manifests",
+                report.dependencies.len(),
+                report.manifests.len()
+            )?;
+            for dependency in &report.dependencies {
+                writeln!(
+                    stdout,
+                    "{:?} [{:?}] {}: {:?}",
+                    dependency.manifest, dependency.group, dependency.name, dependency.requirement
+                )?;
+            }
+            for diagnostic in &report.diagnostics {
+                writeln!(
+                    stdout,
+                    "{:?}: {:?}: {:?}",
+                    diagnostic.manifest, diagnostic.code, diagnostic.message
+                )?;
+            }
+            Ok(())
+        }
+    }
 }
