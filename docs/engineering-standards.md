@@ -15,13 +15,13 @@ cargo install cargo-deny --version 0.21.0 --locked
 cargo deny --locked check
 ```
 
-CI runs these checks on Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. The foundation has no behavioral tests yet; successful test execution currently checks compilation and test harness setup.
+CI runs these checks on Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. Configuration tests cover parsing, invalid schemas, budgets, command statuses, overwrite protection, and symlink refusal. Rustdoc examples are executed as tests.
 
 ## Lints and dependency policy
 
-The workspace forbids unsafe code, documents public interfaces, and warns on missing Debug implementations. Clippy checks include fallible `unwrap`/`expect`; CI treats warnings as errors. Any future exception must be narrow and explain its invariant or test-only purpose. No broad warning suppression is permitted.
+The workspace forbids unsafe code, documents public interfaces, and warns on missing Debug implementations. Clippy checks include fallible `unwrap`/`expect`; CI treats warnings as errors. Any future exception must be narrow and explain its invariant or test-only purpose. Test setup/assertions narrowly allow `clippy::unwrap_used` to fail fast; production code propagates errors. No broad warning suppression is permitted.
 
-`deny.toml` checks advisories, licenses, dependency bans, and sources across all features. It currently permits the workspace's MIT license, rejects wildcard requirements and unknown sources, and ignores no advisories. Review policy changes with the dependency that requires them. Multiple transitive versions warn and require review rather than forced incompatible upgrades.
+`deny.toml` checks advisories, licenses, dependency bans, and sources across all features. It permits MIT, Apache-2.0, BSD-3-Clause (encoding_rs), and Unicode-3.0 (unicode-ident), rejects wildcard requirements and unknown sources, and ignores no advisories. Review policy changes with the dependency that requires them. Multiple transitive versions warn and require review rather than forced incompatible upgrades.
 
 ## Later tooling
 
