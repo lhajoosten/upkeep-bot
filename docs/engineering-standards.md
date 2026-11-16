@@ -15,7 +15,7 @@ cargo install cargo-deny --version 0.21.0 --locked
 cargo deny --locked check
 ```
 
-CI runs these checks on Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. The foundation has no behavioral tests yet; successful test execution currently checks compilation and test harness setup.
+CI runs these checks for pull requests and pushes to main, avoiding duplicate feature-branch push runs. It uses Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. The foundation has no behavioral tests yet; successful test execution currently checks compilation and test harness setup.
 
 ## Lints and dependency policy
 
