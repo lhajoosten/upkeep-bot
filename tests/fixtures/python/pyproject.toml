@@ -1,0 +1,10 @@
+[project]
+name = "example-service"
+version = "0.1.0"
+dependencies = [
+  "requests[socks]>=2.31,<3; python_version >= '3.11'",
+  "zope.interface~=6.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]

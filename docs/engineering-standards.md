@@ -15,16 +15,20 @@ cargo install cargo-deny --version 0.21.0 --locked
 cargo deny --locked check
 ```
 
-CI runs these checks for pull requests and pushes to main, avoiding duplicate feature-branch push runs. It uses Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. The foundation has no behavioral tests yet; successful test execution currently checks compilation and test harness setup.
+CI runs these checks for pull requests and pushes to main, avoiding duplicate feature-branch push runs. It uses Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. Configuration tests cover parsing, invalid schemas, budgets, command statuses, overwrite protection, and symlink refusal. Rustdoc examples are executed as tests.
 
 ## Lints and dependency policy
 
-The workspace forbids unsafe code, documents public interfaces, and warns on missing Debug implementations. Clippy checks include fallible `unwrap`/`expect`; CI treats warnings as errors. Any future exception must be narrow and explain its invariant or test-only purpose. No broad warning suppression is permitted.
+The workspace forbids unsafe code, documents public interfaces, and warns on missing Debug implementations. Clippy checks include fallible `unwrap`/`expect`; CI treats warnings as errors. Any future exception must be narrow and explain its invariant or test-only purpose. Test setup/assertions narrowly allow `clippy::unwrap_used` to fail fast; production code propagates errors. No broad warning suppression is permitted.
 
-`deny.toml` checks advisories, licenses, dependency bans, and sources across all features. It currently permits the workspace's MIT license, rejects wildcard requirements and unknown sources, and ignores no advisories. Review policy changes with the dependency that requires them. Multiple transitive versions warn and require review rather than forced incompatible upgrades.
+`deny.toml` checks advisories, licenses, dependency bans, and sources across all features. It permits MIT, Apache-2.0, BSD-3-Clause (encoding_rs), and Unicode-3.0 (unicode-ident), rejects wildcard requirements and unknown sources, and ignores no advisories. Review policy changes with the dependency that requires them. Multiple transitive versions warn and require review rather than forced incompatible upgrades.
 
 ## Later tooling
 
 Coverage with cargo-llvm-cov is recommended but is not yet installed or a gate. Introduce cargo-nextest, cargo-mutants, and cargo-fuzz in separate increments when there are useful test/manifest targets. No numerical coverage threshold is established yet.
 
 Report only checks actually executed. Add behavioral tests alongside each feature and use temporary directories for filesystem tests. Keep scripts, credentials, and network services out of local discovery tests.
+
+Python discovery adds cap-std for root-confined lookups, toml for manifests, and pep508_rs for Python version semantics. The Windows winx dependency requires Apache-2.0 WITH LLVM-exception. `version-ranges@0.1.3` has a narrow MPL-2.0 exception; preserve upstream notices and re-review the exception when updating. No advisory ignores are added. Discovery tests cover malformed/unsupported inputs, deterministic output, bounds, ignored locations, and read-only operation.
+
+TypeScript discovery adds node-semver for npm-compatible ranges and uses serde_json for package manifests. Tests include mixed/nested projects, manager selection, every dependency section, unsupported references, and byte-for-byte read-only assertions. No Node.js installation or package-manager script execution is needed for discovery.

@@ -2,13 +2,26 @@
 name = "upkeep-cli"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 
 [lints]
 workspace = true
 
+[dependencies]
+upkeep-core.workspace = true
+upkeep-config.workspace = true
+upkeep-managers.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tempfile.workspace = true
+
 [[bin]]
 name = "upkeep"
 path = "src/main.rs"
+
+[dev-dependencies]
+assert_cmd.workspace = true

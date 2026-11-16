@@ -1,1 +1,164 @@
-//! Configuration schema and validation.
+//! Strict, bounded YAML configuration parsing, independent of process I/O.
+use serde::Deserialize;
+use thiserror::Error;
+
+/// Minimal configuration emitted by `upkeep init`.
+pub const DEFAULT_CONFIG: &str = "version: 1\nmanagers:\n  - python\n  - npm\n";
+/// Maximum UTF-8 configuration size in bytes.
+pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
+
+/// Validated manager selection. Construct through `parse` or `default`.
+#[derive(Debug)]
+pub struct Config {
+    managers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    version: u32,
+    #[serde(default = "default_managers")]
+    managers: Vec<String>,
+}
+
+fn default_managers() -> Vec<String> {
+    vec!["python".to_owned(), "npm".to_owned()]
+}
+
+/// Configuration structure or policy validation error.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// Input exceeds the documented configuration limit.
+    #[error("configuration exceeds the 64 KiB limit")]
+    TooLarge,
+    /// YAML does not match the schema.
+    #[error("invalid configuration: {0}")]
+    Syntax(#[from] serde_saphyr::Error),
+    /// Schema version is not implemented.
+    #[error("unsupported configuration version {0}; use version: 1")]
+    Version(u32),
+    /// A manager identifier is unsupported.
+    #[error("unsupported manager; supported identifiers: python, npm")]
+    Manager,
+    /// Repeated managers usually indicate a configuration mistake.
+    #[error("duplicate manager; list each manager once")]
+    DuplicateManager,
+}
+
+impl Config {
+    /// Parse and validate YAML; unknown fields and duplicate keys are errors.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let config = upkeep_config::Config::parse("version: 1")?;
+    /// assert!(config.python_enabled());
+    /// let disabled = upkeep_config::Config::parse("version: 1\nmanagers: []")?;
+    /// assert!(!disabled.python_enabled());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn parse(input: &str) -> Result<Self, ConfigError> {
+        if input.len() > MAX_CONFIG_BYTES {
+            return Err(ConfigError::TooLarge);
+        }
+        let options = serde_saphyr::options! {
+            with_snippet: false,
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+            reject_unsupported_tags: true,
+            budget: serde_saphyr::budget! {
+                max_depth: 16,
+                max_events: 4096,
+                max_total_scalar_bytes: MAX_CONFIG_BYTES,
+            },
+        };
+        let config: RawConfig = serde_saphyr::from_str_with_options(input, options)?;
+        if config.version != 1 {
+            return Err(ConfigError::Version(config.version));
+        }
+        if config
+            .managers
+            .iter()
+            .any(|manager| !matches!(manager.as_str(), "python" | "npm"))
+        {
+            return Err(ConfigError::Manager);
+        }
+        if config
+            .managers
+            .iter()
+            .enumerate()
+            .any(|(index, manager)| config.managers[..index].contains(manager))
+        {
+            return Err(ConfigError::DuplicateManager);
+        }
+        Ok(Self {
+            managers: config.managers,
+        })
+    }
+
+    /// Whether Python discovery is enabled. An empty manager list disables it.
+    pub fn python_enabled(&self) -> bool {
+        self.managers.iter().any(|manager| manager == "python")
+    }
+    /// Whether npm/TypeScript discovery is enabled.
+    pub fn npm_enabled(&self) -> bool {
+        self.managers.iter().any(|manager| manager == "npm")
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            managers: default_managers(),
+        }
+    }
+}
+
+// Test setup/assertions intentionally fail fast on unexpected errors.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    #[test]
+    fn generated_configuration_enables_python_and_npm() {
+        let config = super::Config::parse(super::DEFAULT_CONFIG).unwrap();
+        assert!(config.python_enabled());
+        assert!(config.npm_enabled());
+    }
+    #[test]
+    fn rejects_invalid_schema_and_unsupported_managers() {
+        for yaml in [
+            "version: 2",
+            "version: 1\nmanagers: [cargo]",
+            "version: 1\nmanager: [python]",
+            "version: 1\nmanagers: python",
+            "version: 1\nmanagers: [python, python]",
+            "version: 1\nversion: 1",
+            "version: [",
+            "managers: [python]",
+            "version: 1\nmanagers: null",
+            "version: 1\n---\nversion: 1",
+        ] {
+            assert!(super::Config::parse(yaml).is_err(), "accepted: {yaml}");
+        }
+    }
+
+    #[test]
+    fn defaults_and_explicit_disable_are_distinct() {
+        assert!(super::Config::parse("version: 1").unwrap().python_enabled());
+        assert!(
+            !super::Config::parse("version: 1\nmanagers: []")
+                .unwrap()
+                .python_enabled()
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_and_excessively_nested_configuration() {
+        assert!(super::Config::parse(&" ".repeat(super::MAX_CONFIG_BYTES + 1)).is_err());
+        let nested = format!(
+            "version: 1\nmanagers: {}python{}",
+            "[".repeat(100),
+            "]".repeat(100)
+        );
+        assert!(super::Config::parse(&nested).is_err());
+    }
+}
