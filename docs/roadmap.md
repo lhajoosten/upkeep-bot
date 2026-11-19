@@ -9,4 +9,4 @@
 7. Production hardening: approvals/merge policies, rate limits/retries, concurrency, scale tests, recovery documentation, and cross-platform CI.
 8. Additional Git platforms: shared interfaces derived from working adapters.
 
-Only the first milestone is implemented. No registry, update, or platform features are claimed as implemented.
+The first milestone is complete. Registry inspection has started with an offline npm metadata decoder. HTTP fetching, PyPI decoding, and minimum release age are pending.

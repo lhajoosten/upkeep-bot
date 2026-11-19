@@ -4,6 +4,7 @@ members = [
   "crates/upkeep-core",
   "crates/upkeep-config",
   "crates/upkeep-managers",
+  "crates/upkeep-registry",
 ]
 resolver = "3"
 
