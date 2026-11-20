@@ -1,4 +1,4 @@
-name: Release proposal preview
+name: Rolling release
 
 on:
   pull_request_target:
@@ -10,7 +10,7 @@ permissions:
   pull-requests: read
 
 jobs:
-  preview:
+  roll:
     if: >-
       github.event.pull_request.merged == true &&
       vars.RELEASE_APP_ID != '' &&
@@ -21,7 +21,7 @@ jobs:
       release-branch: main
       app-id: ${{ vars.RELEASE_APP_ID }}
       bot-user-id: ${{ vars.RELEASE_BOT_USER_ID }}
-      write: false
+      write: true
       configuration: >-
         {
           "schemaVersion": 2,
