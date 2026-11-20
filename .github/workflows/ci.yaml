@@ -58,6 +58,16 @@ jobs:
       - name: Release build
         if: *run-rust-ci
         run: cargo build --workspace --release --locked
+      - name: Test container release tooling
+        if: *run-rust-ci
+        run: python3 -B -m unittest discover -s tests -p test_container_release.py
+      - name: Build and smoke test the Linux container
+        if: *run-rust-ci
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "upkeep-cli") | .version')
+          docker build --platform linux/amd64 --provenance=false --tag upkeep-candidate:release .
+          bash scripts/check-container.sh upkeep-candidate:release "$version"
       - name: Install dependency policy checker
         if: *run-rust-ci
         run: cargo install cargo-deny --version 0.21.0 --locked
