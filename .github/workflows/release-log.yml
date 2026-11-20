@@ -34,7 +34,7 @@ jobs:
           "changelog": {"verbosity": "concise", "format": "compact"},
           "bootstrap": {
             "baselineSha": "55515f2e8ea8cbf8e097ade6b918f82197deedf8",
-            "onboardingSha": "a0d0966a17dd61b0af55fdd43de278a41cb1d270"
+            "onboardingSha": "262f3a6210a547326989c64958a4428b9d3586b4"
           }
         }
     secrets:
