@@ -1,5 +1,7 @@
 # Upkeep
 
+<img width="2172" height="724" alt="upkeep-bot-header" src="https://github.com/user-attachments/assets/e0c743aa-508c-4bd9-9f08-6bb0dddc89d0" />
+
 Upkeep is an Azure DevOps-first dependency management bot being built in Rust for Python and TypeScript/npm projects.
 
 The CLI creates/validates YAML configuration and discovers static Python and TypeScript/npm dependencies in local repositories.
