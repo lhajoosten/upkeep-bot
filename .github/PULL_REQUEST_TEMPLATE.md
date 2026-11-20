@@ -2,8 +2,8 @@
 
 Describe what changed and why. Use a scoped conventional PR title, such as `feat(registry): inspect npm releases`.
 
-## Release context
-
+<!--
+Optional release context. To include it, remove the surrounding comment and complete the block.
 Fill in the summary and impact. Use `internal` for changes outside user-facing release notes. Set `required_action` to a string when readers must take action.
 
 ```release-log
@@ -13,6 +13,7 @@ summary: ""
 impact: ""
 required_action: null
 ```
+-->
 
 ## Verification
 
