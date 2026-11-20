@@ -1,6 +1,16 @@
 # Changelog
 
-<!-- release-log:pending:v1 sha256:f4c8fc70e436b08456907c603cd124c6d69ebe505d773a597517dfa290398841 -->
+<!-- release-log:pending:v1 sha256:bd9c82407f4965345b8739d66bfa17c4e40160abb6517de79fb31682b50885b8 -->
+
+## v0.2.0 (2026-11-20)
+
+### ✨ Features
+
+- Deliver Upkeep as a Linux&#47;amd64 container on GitHub Container Registry&#46; ([#14](https://github.com/lhajoosten/upkeep-bot/pull/14)) by [&#64;lhajoosten](https://github.com/lhajoosten)
+
+Full changelog: [v0&#46;1&#46;0&#8230;462080d6623ce2baae465ac6b2e8a793e76d9086](https://github.com/lhajoosten/upkeep-bot/compare/v0.1.0...462080d6623ce2baae465ac6b2e8a793e76d9086) (captured source).
+
+<!-- release-log:pending:end -->
 
 ## v0.1.0 (2026-11-20)
 
@@ -30,4 +40,3 @@ Initial release of the captured repository state.
 
 </details>
 
-<!-- release-log:pending:end -->
