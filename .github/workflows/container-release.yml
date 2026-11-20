@@ -1,0 +1,80 @@
+name: Container release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+# Every stable version and the latest alias share one writer queue.
+concurrency:
+  group: container-release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  publish:
+    if: github.event.created == true && github.event.deleted == false && github.repository == 'lhajoosten/upkeep-bot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact stable tag and Cargo version
+        run: python3 scripts/container_release.py validate
+
+      - name: Check for an already published version
+        id: prepare
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: python3 scripts/container_release.py prepare
+
+      - name: Build Linux/amd64 release candidate
+        if: steps.prepare.outputs.reused == 'false'
+        run: |
+          docker build --platform linux/amd64 --provenance=false \
+            --build-arg "UPKEEP_VERSION=${RELEASE_TAG#v}" --build-arg "SOURCE_REVISION=$RELEASE_SHA" \
+            --tag upkeep-candidate:release .
+
+      - name: Smoke test the candidate
+        run: bash scripts/check-container.sh upkeep-candidate:release "${RELEASE_TAG#v}"
+
+      - name: Create evidence directory
+        run: mkdir -p reports/container-release
+
+      - name: Scan the tested image for high and critical vulnerabilities
+        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          image: docker:upkeep-candidate:release
+          grype-version: v0.121.2
+          severity-cutoff: high
+          output-format: json
+          output-file: reports/container-release/grype.json
+
+      - name: Publish or retain the tested release and reconcile latest
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: python3 scripts/container_release.py publish
+
+      - name: Upload release evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: reports/container-release/
+          if-no-files-found: warn
+          retention-days: 90

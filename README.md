@@ -6,6 +6,20 @@ The CLI creates/validates YAML configuration and discovers static Python and Typ
 
 ## Get started
 
+### Run the Linux container
+
+Once the first container release is published, run a scan from your repository root:
+
+```sh
+docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
+  --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+  ghcr.io/lhajoosten/upkeep-bot:latest scan --format json
+```
+
+The image runs as UID/GID 1000 by default. Use `--user "$(id -u):$(id -g)"` if the mounted files require your host user. See the [release runbook](docs/releasing.md#container-images) for local builds and version or digest references.
+
+### Install from source
+
 Install Rust using [rustup](https://rustup.rs/) and a native linker (for example, Ubuntu's `build-essential`). Cargo installs the pinned Rust 1.100.0 toolchain, including rustfmt, Clippy, and rust-analyzer.
 
 ```sh
