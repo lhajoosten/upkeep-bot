@@ -15,9 +15,9 @@ jobs:
       github.event.pull_request.merged == true &&
       vars.RELEASE_APP_ID != '' &&
       vars.RELEASE_BOT_USER_ID != ''
-    uses: lhajoosten/release-log/.github/workflows/rolling-release.yml@583c5b181c152e60faf0cd3fa7edee5e1db42a4b # v0.4.0
+    uses: lhajoosten/release-log/.github/workflows/rolling-release.yml@6a38f7f50f743cb00c1b19798a29da29dc868867 # v0.4.1
     with:
-      tool-sha: 583c5b181c152e60faf0cd3fa7edee5e1db42a4b
+      tool-sha: 6a38f7f50f743cb00c1b19798a29da29dc868867
       release-branch: main
       app-id: ${{ vars.RELEASE_APP_ID }}
       bot-user-id: ${{ vars.RELEASE_BOT_USER_ID }}
