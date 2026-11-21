@@ -1124,7 +1124,7 @@ checksum = "e9df2af067a7953e9c3831320f35c1cc0600c30d44d9f7a12b01db1cd88d6b47"
 
 [[package]]
 name = "upkeep-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "upkeep-config"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -1148,14 +1148,14 @@ dependencies = [
 
 [[package]]
 name = "upkeep-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "upkeep-managers"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cap-std",
  "node-semver",
@@ -1171,7 +1171,7 @@ dependencies = [
 
 [[package]]
 name = "upkeep-registry"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "node-semver",
  "serde",
