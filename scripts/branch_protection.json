@@ -1,0 +1,51 @@
+{
+  "branch": "main",
+  "repository_settings": {
+    "delete_branch_on_merge": true
+  },
+  "release_immutability": {
+    "enabled": true
+  },
+  "repositories": [
+    {
+      "repository": "lhajoosten/lint-gate",
+      "checks": [{"context": "quality", "app_id": 15368}]
+    },
+    {
+      "repository": "lhajoosten/review-bot",
+      "checks": [
+        {"context": "Checks (Python 3.14)", "app_id": 15368},
+        {"context": "Build distributions", "app_id": 15368}
+      ]
+    },
+    {
+      "repository": "lhajoosten/rolling-release",
+      "aliases": ["lhajoosten/release-log"],
+      "checks": [
+        {"context": "verify", "app_id": 15368},
+        {"context": "container", "app_id": 15368},
+        {"context": "metadata", "app_id": 15368}
+      ]
+    },
+    {
+      "repository": "lhajoosten/kube-lab",
+      "checks": [
+        {"context": "Repository checks", "app_id": 15368},
+        {"context": "Python checks", "app_id": 15368},
+        {"context": "Helm static validation (when charts exist)", "app_id": 15368}
+      ]
+    },
+    {
+      "repository": "lhajoosten/upkeep-bot",
+      "checks": [{"context": "quality", "app_id": 15368}]
+    },
+    {
+      "repository": "lhajoosten/lucjoosten.nl",
+      "checks": [{"context": "verify", "app_id": 15368}]
+    },
+    {
+      "repository": "lhajoosten/release-log-sandbox",
+      "checks": []
+    }
+  ]
+}
