@@ -17,6 +17,8 @@ cargo deny --locked check
 
 CI runs these checks for pull requests and pushes to main, avoiding duplicate feature-branch push runs. It uses Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. Configuration tests cover parsing, invalid schemas, budgets, command statuses, overwrite protection, and symlink refusal. Rustdoc examples are executed as tests.
 
+The Rust checks and Linux container smoke test run in parallel. Branch protection uses the `quality` job to report their combined result and honor release-controller skips. CI verifies the SHA-256 of the pinned upstream `cargo-deny` executable archive before running the same dependency policy command as local development.
+
 ## Lints and dependency policy
 
 The workspace forbids unsafe code, documents public interfaces, and warns on missing Debug implementations. Clippy checks include fallible `unwrap`/`expect`; CI treats warnings as errors. Any future exception must be narrow and explain its invariant or test-only purpose. Test setup/assertions narrowly allow `clippy::unwrap_used` to fail fast; production code propagates errors. No broad warning suppression is permitted.

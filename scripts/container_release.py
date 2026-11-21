@@ -44,15 +44,19 @@ def version_key(tag):
     return tuple(map(int, match.groups()))
 
 
-def validate(tag, revision):
-    version_key(tag)
-    require(REVISION.fullmatch(revision), "Expected a full event commit SHA.")
-    workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]
+def cli_version():
     cli = tomllib.loads(Path("crates/upkeep-cli/Cargo.toml").read_text())["package"]
     version = cli["version"]
     if version == {"workspace": True}:
-        version = workspace["package"]["version"]
-    require(version == tag[1:], "CLI package version does not match release tag.")
+        workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]
+        return workspace["package"]["version"]
+    return version
+
+
+def validate(tag, revision):
+    version_key(tag)
+    require(REVISION.fullmatch(revision), "Expected a full event commit SHA.")
+    require(cli_version() == tag[1:], "CLI package version does not match release tag.")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     tagged = subprocess.check_output(
         ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True

@@ -7,7 +7,7 @@ permissions:
   contents: read
   pull-requests: read
 jobs:
-  quality:
+  plan:
     # The release controller verifies proposals before publishing.
     if: >-
       github.event_name != 'pull_request' ||
@@ -16,9 +16,12 @@ jobs:
       vars.RELEASE_BOT_USER_ID == '' ||
       format('{0}', github.event.pull_request.user.id) != vars.RELEASE_BOT_USER_ID
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.release.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push' && vars.RELEASE_BOT_USER_ID != ''
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -43,34 +46,74 @@ jobs:
             ' >/dev/null; then
             echo 'skip=true' >> "$GITHUB_OUTPUT"
           fi
+
+  rust:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install pinned Rust toolchain
-        if: &run-rust-ci steps.release.outputs.skip != 'true'
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component rustfmt --component clippy --component rust-analyzer
       - name: Formatting
-        if: *run-rust-ci
         run: cargo fmt --all -- --check
       - name: Clippy
-        if: *run-rust-ci
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
-        if: *run-rust-ci
         run: cargo test --workspace --all-features --locked
       - name: Release build
-        if: *run-rust-ci
         run: cargo build --workspace --release --locked
+      - name: Install dependency policy checker
+        run: |
+          version=0.21.0
+          archive=cargo-deny-$version-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$archive.tar.gz" \
+            --output "$RUNNER_TEMP/$archive.tar.gz"
+          cd "$RUNNER_TEMP"
+          echo "a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903  $archive.tar.gz" | sha256sum --check
+          tar -xzf "$archive.tar.gz" "$archive/cargo-deny"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Dependency policies
+        run: cargo deny --locked check
+
+  container:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Test container release tooling
-        if: *run-rust-ci
         run: python3 -B -m unittest discover -s tests -p test_container_release.py
       - name: Build and smoke test the Linux container
-        if: *run-rust-ci
         run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 |
-            jq -er '.packages[] | select(.name == "upkeep-cli") | .version')
+          version=$(PYTHONPATH=scripts python3 -B -c 'from container_release import cli_version; print(cli_version())')
           docker build --platform linux/amd64 --provenance=false --tag upkeep-candidate:release .
           bash scripts/check-container.sh upkeep-candidate:release "$version"
-      - name: Install dependency policy checker
-        if: *run-rust-ci
-        run: cargo install cargo-deny --version 0.21.0 --locked
-      - name: Dependency policies
-        if: *run-rust-ci
-        run: cargo deny --locked check
+
+  quality:
+    needs: [plan, rust, container]
+    if: ${{ always() && needs.plan.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check required job results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SKIP: ${{ needs.plan.outputs.skip }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          CONTAINER_RESULT: ${{ needs.container.result }}
+        run: |
+          if [[ "$PLAN_RESULT" == success && "$SKIP" == true ]]; then
+            exit 0
+          fi
+          if [[ "$PLAN_RESULT" != success || "$RUST_RESULT" != success || "$CONTAINER_RESULT" != success ]]; then
+            echo "::error::CI results (plan=$PLAN_RESULT, rust=$RUST_RESULT, container=$CONTAINER_RESULT)"
+            exit 1
+          fi
