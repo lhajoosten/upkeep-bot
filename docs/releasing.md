@@ -1,8 +1,8 @@
 # Rolling releases
 
-The GitHub Actions workflow pulls `ghcr.io/lhajoosten/release-log:latest` and runs it after a PR merges into `main`. The pull picks up the latest successfully published stable CLI on each run. Release Log opens or updates a release proposal. Merging the verified proposal lets it create the tag and GitHub Release.
+The GitHub Actions workflow previews releases with `ghcr.io/lhajoosten/release-log:latest` and a read-only App token. A separate SHA-pinned writer independently recomputes the release before using its own token to open or update the proposal. The writer verifies the exact landing before creating the tag and GitHub Release. It uses no preview outputs or artifacts.
 
-The workflow separately prepares the older, trusted producer runtimes required to verify existing release proposals. The current producer revision comes from the pulled image. If an image upgrade makes a recorded producer unavailable, retain that exact revision as a trusted replay runtime before retrying.
+Writes are enabled when the App is configured. Set the Actions variable `RELEASE_LOG_WRITE_ENABLED` to `false` to keep previews and disable writes. Retain the trusted historical producer runtimes when upgrading the writer so existing proposals remain verifiable.
 
 The first release starts at `0.1.0`. The initial Upkeep commit is the exclusive changelog baseline. The `main` commit that merged PR #9 is the fixed cutoff for accepting legacy PR metadata. It covers the initial release-log setup in PRs #7–#9, whose authored commits used scopes. Keep both configured SHAs fixed. For subsequent PRs, use a scoped conventional PR title such as `fix(config): reject duplicate settings` and unscoped conventional commit subjects such as `fix: reject duplicate settings`. Release context is optional. If you include the block from the PR template, fill it in completely. When the block is absent, release-log uses the title and warns that context is missing. [Initial adoption](https://github.com/lhajoosten/release-log/blob/v0.4.1/docs/initial-adoption.md)
 
