@@ -42,23 +42,25 @@ def gh_api(endpoint: str, *, method: str = "GET", data: dict[str, Any] | None = 
         if "Not Found (HTTP 404)" in detail or "Could not resolve" in detail:
             return None
         raise PolicyError(f"GitHub request failed for {endpoint}: {detail}")
+    if not result.stdout.strip():
+        return None
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError as error:
         raise PolicyError(f"GitHub returned invalid JSON for {endpoint}.") from error
 
 
-def resolve_repository(repository: str, aliases: list[str]) -> tuple[str, int]:
+def resolve_repository(repository: str, aliases: list[str]) -> tuple[str, int, dict[str, Any]]:
     """Resolve a canonical name or an explicit alias to one repository identity."""
     candidates = [repository, *aliases]
-    found: list[tuple[str, int]] = []
+    found: list[tuple[str, int, dict[str, Any]]] = []
     for name in candidates:
         if not REPOSITORY.fullmatch(name):
             raise PolicyError(f"Invalid repository name: {name}")
         info = gh_api(f"repos/{name}")
         if info is not None:
-            found.append((info["full_name"], info["id"]))
-    identities = {repo_id for _, repo_id in found}
+            found.append((info["full_name"], info["id"], info))
+    identities = {repo_id for _, repo_id, _ in found}
     if len(identities) > 1:
         raise PolicyError(f"Canonical name and aliases resolve to different repositories: {repository}")
     if not found:
@@ -177,7 +179,22 @@ def explicit_repository(args: argparse.Namespace, policy: dict[str, Any]) -> lis
             except ValueError as error:
                 raise PolicyError(f"Invalid app ID in --check {value!r}.") from error
         checks.append({"context": context, "app_id": app_id})
-    return [{"repository": args.repo, "checks": checks, "aliases": []}]
+    reviewed = next(
+        (
+            entry
+            for entry in policy["repositories"]
+            if args.repo in [entry["repository"], *entry.get("aliases", [])]
+        ),
+        {},
+    )
+    return [
+        {
+            "repository": args.repo,
+            "checks": checks,
+            "aliases": [],
+            "immutable_releases_ready": reviewed.get("immutable_releases_ready", False),
+        }
+    ]
 
 
 def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
@@ -212,6 +229,21 @@ def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
             raise PolicyError(f"Post-write verification mismatch for {key}.")
 
 
+def verify_repository_settings(expected: dict[str, Any], actual: dict[str, Any] | None) -> None:
+    """Check the repository-level settings this tool owns after a PATCH."""
+    if actual is None:
+        raise PolicyError("Repository disappeared after updating repository settings.")
+    for key, value in expected.items():
+        if actual.get(key) != value:
+            raise PolicyError(f"Post-write verification mismatch for repository setting {key}.")
+
+
+def verify_immutable_releases(actual: dict[str, Any] | None) -> None:
+    """Ensure future GitHub releases are protected after an explicit enable."""
+    if actual is None or actual.get("enabled") is not True:
+        raise PolicyError("Post-write verification mismatch for immutable releases.")
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -225,6 +257,11 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--no-checks", action="store_true", help="Explicitly configure --repo with no status checks.")
     result.add_argument("--apply", action="store_true", help="Write the previewed protections to GitHub.")
+    result.add_argument(
+        "--apply-immutable-releases",
+        action="store_true",
+        help="Also enable immutability for future releases (requires policy readiness and --apply).",
+    )
     return result
 
 
@@ -232,26 +269,97 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         policy = load_policy(args.config)
+        immutability = policy.get("release_immutability", {})
+        if args.apply_immutable_releases and not args.apply:
+            raise PolicyError("--apply-immutable-releases requires --apply.")
         repositories = explicit_repository(args, policy)
+        if args.apply_immutable_releases:
+            if not immutability.get("enabled", False):
+                raise PolicyError("Release immutability is not enabled in the policy.")
+            unready = [
+                entry["repository"]
+                for entry in repositories
+                if entry.get("immutable_releases_ready") is not True
+            ]
+            if unready:
+                raise PolicyError(
+                    "Release immutability is not marked ready for: " + ", ".join(unready)
+                )
         branch = policy.get("branch", "main")
-        planned: list[tuple[str, str, int, dict[str, Any]]] = []
+        repository_settings = policy.get("repository_settings", {"delete_branch_on_merge": True})
+        immutable_enabled = immutability.get("enabled", False)
+        planned: list[
+            tuple[
+                str,
+                str,
+                str,
+                str,
+                int,
+                dict[str, Any],
+                dict[str, Any],
+                dict[str, Any] | None,
+            ]
+        ] = []
         for entry in repositories:
-            canonical, repo_id = resolve_repository(entry["repository"], entry.get("aliases", []))
+            canonical, repo_id, repo_info = resolve_repository(entry["repository"], entry.get("aliases", []))
             endpoint = f"repos/{canonical}/branches/{branch}/protection"
             live = gh_api(endpoint)
             payload = build_protection_payload(live, entry.get("checks", []))
-            planned.append((entry["repository"], endpoint, repo_id, payload))
-        for requested, endpoint, repo_id, payload in planned:
-            canonical = endpoint.split("/branches/", 1)[0].removeprefix("repos/")
-            print(f"=== {requested} -> {canonical} (id {repo_id}, {branch}) ===")
+            repo_endpoint = f"repos/{canonical}"
+            immutable_endpoint = f"repos/{canonical}/immutable-releases"
+            current_immutability = gh_api(immutable_endpoint)
+            planned.append(
+                (
+                    entry["repository"],
+                    endpoint,
+                    repo_endpoint,
+                    immutable_endpoint,
+                    repo_id,
+                    payload,
+                    repository_settings,
+                    current_immutability,
+                )
+            )
+            print(f"=== {entry['repository']} -> {canonical} (id {repo_id}, {branch}) ===")
             print(json.dumps(payload, indent=2, sort_keys=True))
+            print(
+                "Repository setting: "
+                "delete_branch_on_merge "
+                f"{repo_info.get('delete_branch_on_merge', False)} -> "
+                f"{repository_settings.get('delete_branch_on_merge', True)}"
+            )
+            current_immutable = bool((current_immutability or {}).get("enabled", False))
+            enforced = bool((current_immutability or {}).get("enforced_by_owner", False))
+            print(
+                "Release immutability: "
+                f"enabled={current_immutable}, enforced_by_owner={enforced}, "
+                f"target={immutable_enabled}, ready={entry.get('immutable_releases_ready', False)}"
+            )
+        for (
+            requested,
+            endpoint,
+            repo_endpoint,
+            immutable_endpoint,
+            repo_id,
+            payload,
+            repository_settings,
+            current_immutability,
+        ) in planned:
             if args.apply:
                 gh_api(endpoint, method="PUT", data=payload)
                 updated = gh_api(endpoint)
                 if updated is None:
                     raise PolicyError(f"Protection disappeared after update: {endpoint}")
                 verify_readback(payload, updated)
-                print("Verified applied protection.")
+                gh_api(repo_endpoint, method="PATCH", data=repository_settings)
+                updated_repository = gh_api(repo_endpoint)
+                verify_repository_settings(repository_settings, updated_repository)
+                if args.apply_immutable_releases and immutable_enabled:
+                    if not (current_immutability or {}).get("enabled", False):
+                        gh_api(immutable_endpoint, method="PUT")
+                    immutable_readback = gh_api(immutable_endpoint)
+                    verify_immutable_releases(immutable_readback)
+                print(f"Verified protection and repository setting for {requested}.")
         if not args.apply:
             print("Dry run only; no GitHub settings changed. Add --apply to write these protections.")
     except PolicyError as error:
