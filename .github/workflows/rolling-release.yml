@@ -99,6 +99,7 @@ jobs:
       - name: Install trusted historical runtimes before authentication
         working-directory: release-runtime-installer
         env:
+          CONFIGURATION: ${{ env.RELEASE_LOG_CONFIGURATION }}
           VERIFICATION_RUNTIMES: >-
             [
               {"sha":"9c49492e61e3bbc039efac46cf3d779cece7c9db","legacy":false},
