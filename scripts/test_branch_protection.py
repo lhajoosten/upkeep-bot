@@ -1,5 +1,6 @@
 """Focused offline tests for GitHub branch-protection reconciliation."""
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,24 @@ def current_protection():
             "require_code_owner_reviews": True,
             "dismiss_stale_reviews": True,
             "require_last_push_approval": True,
+            "dismissal_restrictions": {
+                "url": "https://example.invalid/dismissal",
+                "users_url": "https://example.invalid/dismissal/users",
+                "teams_url": "https://example.invalid/dismissal/teams",
+                "apps_url": "https://example.invalid/dismissal/apps",
+                "users": [{"login": "reviewer", "id": 11, "url": "https://example.invalid/users/reviewer"}],
+                "teams": [{"slug": "release-ops", "id": 22, "url": "https://example.invalid/teams/22"}],
+                "apps": [{"slug": "review-app", "id": 33, "url": "https://example.invalid/apps/33"}],
+            },
+            "bypass_pull_request_allowances": {
+                "url": "https://example.invalid/bypass",
+                "users_url": "https://example.invalid/bypass/users",
+                "teams_url": "https://example.invalid/bypass/teams",
+                "apps_url": "https://example.invalid/bypass/apps",
+                "users": [{"login": "release-bot", "id": 44}],
+                "teams": [],
+                "apps": [],
+            },
         },
         "enforce_admins": {"enabled": True},
         "required_conversation_resolution": {"enabled": False},
@@ -30,12 +49,67 @@ def current_protection():
         "allow_fork_syncing": {"enabled": True},
         "restrictions": {
             "url": "https://example.invalid/restrictions",
-            "users": ["octocat"],
-            "teams": [],
-            "apps": ["release-controller"],
+            "users_url": "https://example.invalid/restrictions/users",
+            "teams_url": "https://example.invalid/restrictions/teams",
+            "apps_url": "https://example.invalid/restrictions/apps",
+            "users": [{"login": "octocat", "id": 55, "avatar_url": "https://example.invalid/avatar"}],
+            "teams": [{"slug": "release-ops", "id": 66}],
+            "apps": [{"slug": "release-controller", "id": 77}],
         },
         "required_signatures": {"enabled": True},
     }
+
+
+def get_protection(payload):
+    """Model GitHub's GET shape, including wrapped booleans and identity objects."""
+    result = json.loads(json.dumps(payload))
+    bool_keys = {
+        "enforce_admins",
+        "required_conversation_resolution",
+        "allow_force_pushes",
+        "allow_deletions",
+        "block_creations",
+        "required_linear_history",
+        "lock_branch",
+        "allow_fork_syncing",
+    }
+    for key in bool_keys:
+        result[key] = {"enabled": result[key]}
+    status = result["required_status_checks"]
+    if status is not None:
+        status["contexts"] = [check["context"] for check in status["checks"]]
+        status["url"] = "https://example.invalid/status"
+        status["contexts_url"] = "https://example.invalid/status/contexts"
+    reviews = result["required_pull_request_reviews"]
+    reviews["url"] = "https://example.invalid/reviews"
+    for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
+        if key in reviews and reviews[key] is not None:
+            group = reviews[key]
+            group.update(
+                {
+                    "url": "https://example.invalid/review-restrictions",
+                    "users_url": "https://example.invalid/review-restrictions/users",
+                    "teams_url": "https://example.invalid/review-restrictions/teams",
+                    "apps_url": "https://example.invalid/review-restrictions/apps",
+                }
+            )
+            group["users"] = [{"login": item, "id": 1} for item in group["users"]]
+            group["teams"] = [{"slug": item, "id": 2} for item in group["teams"]]
+            group["apps"] = [{"slug": item, "id": 3} for item in group["apps"]]
+    if result["restrictions"] is not None:
+        group = result["restrictions"]
+        group.update(
+            {
+                "url": "https://example.invalid/restrictions",
+                "users_url": "https://example.invalid/restrictions/users",
+                "teams_url": "https://example.invalid/restrictions/teams",
+                "apps_url": "https://example.invalid/restrictions/apps",
+            }
+        )
+        group["users"] = [{"login": item, "id": 4} for item in group["users"]]
+        group["teams"] = [{"slug": item, "id": 5} for item in group["teams"]]
+        group["apps"] = [{"slug": item, "id": 6} for item in group["apps"]]
+    return result
 
 
 class BranchProtectionTests(unittest.TestCase):
@@ -80,13 +154,41 @@ class BranchProtectionTests(unittest.TestCase):
         self.assertTrue(payload["required_pull_request_reviews"]["dismiss_stale_reviews"])
         self.assertTrue(payload["required_pull_request_reviews"]["require_last_push_approval"])
         self.assertEqual(
+            payload["required_pull_request_reviews"]["dismissal_restrictions"],
+            {"users": ["reviewer"], "teams": ["release-ops"], "apps": ["review-app"]},
+        )
+        self.assertEqual(
+            payload["required_pull_request_reviews"]["bypass_pull_request_allowances"],
+            {"users": ["release-bot"], "teams": [], "apps": []},
+        )
+        self.assertEqual(
             payload["restrictions"],
-            {"users": ["octocat"], "teams": [], "apps": ["release-controller"]},
+            {"users": ["octocat"], "teams": ["release-ops"], "apps": ["release-controller"]},
         )
         self.assertTrue(payload["block_creations"])
         self.assertTrue(payload["required_linear_history"])
         self.assertTrue(payload["allow_fork_syncing"])
         self.assertNotIn("required_signatures", payload)
+
+    def test_invalid_get_identity_fails_closed(self):
+        invalid_cases = []
+        top_level = current_protection()
+        top_level["restrictions"]["users"] = [{"id": 55}]
+        invalid_cases.append(top_level)
+        dismissal = current_protection()
+        dismissal["required_pull_request_reviews"]["dismissal_restrictions"]["teams"] = [
+            {"id": 22}
+        ]
+        invalid_cases.append(dismissal)
+        bypass = current_protection()
+        bypass["required_pull_request_reviews"]["bypass_pull_request_allowances"]["apps"] = [
+            {"id": 33}
+        ]
+        invalid_cases.append(bypass)
+        for invalid in invalid_cases:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(protection.PolicyError):
+                    protection.build_protection_payload(invalid, [])
 
     def test_unprotected_repository_uses_explicit_checks_and_can_have_none(self):
         checks = [{"context": "quality", "app_id": 15368}]
@@ -120,34 +222,9 @@ class BranchProtectionTests(unittest.TestCase):
                 return {"enabled": bool(immutable_updates), "enforced_by_owner": False}
             if method == "PUT":
                 payloads.append(data)
-                # GitHub GET wraps several boolean settings and adds resource URLs.
                 return None
             if payloads:
-                return {
-                    **payloads[-1],
-                    "required_status_checks": {
-                        **payloads[-1]["required_status_checks"],
-                        "url": "https://example.invalid/status",
-                    },
-                    "required_pull_request_reviews": {
-                        **payloads[-1]["required_pull_request_reviews"],
-                        "url": "https://example.invalid/reviews",
-                    },
-                    "enforce_admins": {"enabled": payloads[-1]["enforce_admins"]},
-                    "required_conversation_resolution": {
-                        "enabled": payloads[-1]["required_conversation_resolution"]
-                    },
-                    "allow_force_pushes": {"enabled": payloads[-1]["allow_force_pushes"]},
-                    "allow_deletions": {"enabled": payloads[-1]["allow_deletions"]},
-                    "block_creations": {"enabled": payloads[-1]["block_creations"]},
-                    "required_linear_history": {"enabled": payloads[-1]["required_linear_history"]},
-                    "lock_branch": {"enabled": payloads[-1]["lock_branch"]},
-                    "allow_fork_syncing": {"enabled": payloads[-1]["allow_fork_syncing"]},
-                    "restrictions": {
-                        **payloads[-1]["restrictions"],
-                        "url": "https://example.invalid/restrictions",
-                    },
-                }
+                return get_protection(payloads[-1])
             return initial
 
         with patch.object(protection, "gh_api", side_effect=fake_api):

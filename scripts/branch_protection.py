@@ -83,6 +83,50 @@ def validate_checks(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return normalized
 
 
+def normalize_restrictions(value: Any, label: str) -> dict[str, list[str]] | None:
+    """Convert GitHub GET identity objects to the string lists accepted by PUT."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise PolicyError(f"Invalid {label}: expected an object or null.")
+    identity_keys = {"users": "login", "teams": "slug", "apps": "slug"}
+    result: dict[str, list[str]] = {}
+    for key, members in value.items():
+        if key == "url" or key == "html_url" or key == "links" or key.endswith("_url"):
+            continue
+        identity_key = identity_keys.get(key)
+        if identity_key is None:
+            raise PolicyError(f"Unsupported field {key!r} in {label}; refusing to drop it.")
+        if not isinstance(members, list):
+            raise PolicyError(f"Invalid {label}.{key}: expected an array.")
+        normalized = []
+        for member in members:
+            if isinstance(member, str):
+                identity = member
+            elif isinstance(member, dict):
+                identity = member.get(identity_key)
+            else:
+                identity = None
+            if not isinstance(identity, str) or not identity.strip() or identity != identity.strip():
+                raise PolicyError(f"Invalid identity in {label}.{key}; expected {identity_key}.")
+            normalized.append(identity)
+        result[key] = normalized
+    return result
+
+
+def normalize_review_restrictions(reviews: dict[str, Any]) -> dict[str, Any]:
+    """Strip GET links and normalize nested dismissal/bypass identity arrays."""
+    normalized = {
+        key: value
+        for key, value in reviews.items()
+        if not (key == "url" or key == "html_url" or key == "links" or key.endswith("_url"))
+    }
+    for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
+        if key in normalized:
+            normalized[key] = normalize_restrictions(normalized[key], f"required_pull_request_reviews.{key}")
+    return normalized
+
+
 def build_protection_payload(
     live: dict[str, Any] | None, configured_checks: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -109,11 +153,10 @@ def build_protection_payload(
             "checks": checks,
         }
 
-    reviews = {
-        key: value
-        for key, value in (current.get("required_pull_request_reviews") or {}).items()
-        if key not in {"url", "links"}
-    }
+    reviews = normalize_review_restrictions(current.get("required_pull_request_reviews") or {})
+    for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
+        if key in reviews and reviews[key] is None:
+            del reviews[key]
     # Keep stricter review gates when they already exist.
     reviews["required_approving_review_count"] = max(
         int(reviews.get("required_approving_review_count", 0)), 0
@@ -122,9 +165,7 @@ def build_protection_payload(
     reviews["dismiss_stale_reviews"] = bool(reviews.get("dismiss_stale_reviews", False))
     reviews["require_last_push_approval"] = bool(reviews.get("require_last_push_approval", False))
 
-    restrictions = current.get("restrictions")
-    if restrictions is not None:
-        restrictions = {key: value for key, value in restrictions.items() if key not in {"url", "links"}}
+    restrictions = normalize_restrictions(current.get("restrictions"), "restrictions")
 
     return {
         "required_status_checks": status_checks,
@@ -194,7 +235,10 @@ def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
             return {
                 key: without_links(item)
                 for key, item in value.items()
-                if key not in {"url", "links", "contexts_url"}
+                if not (
+                    key in {"url", "html_url", "links"}
+                    or key.endswith("_url")
+                )
             }
         if isinstance(value, list):
             return [without_links(item) for item in value]
@@ -209,6 +253,10 @@ def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
                 name: actual_value.get(name)
                 for name in expected[key]
             }
+        if key == "restrictions":
+            actual_value = normalize_restrictions(actual_value, "readback restrictions")
+        if key == "required_pull_request_reviews" and isinstance(actual_value, dict):
+            actual_value = normalize_review_restrictions(actual_value)
         if without_links(actual_value) != without_links(expected[key]):
             raise PolicyError(f"Post-write verification mismatch for {key}.")
 
