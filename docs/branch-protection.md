@@ -22,15 +22,15 @@ The policy targets immutable releases for all seven repositories. Enabling this 
 
 | Repository | Immutable releases |
 | --- | --- |
-| `lint-gate` | Disabled |
-| `review-bot` | Disabled |
+| `lint-gate` | Enabled |
+| `review-bot` | Enabled |
 | `rolling-release` (alias `release-log`) | Enabled |
-| `kube-lab` | Disabled |
-| `upkeep-bot` | Disabled |
-| `lucjoosten.nl` | Disabled |
-| `release-log-sandbox` | Disabled |
+| `kube-lab` | Enabled |
+| `upkeep-bot` | Enabled |
+| `lucjoosten.nl` | Enabled |
+| `release-log-sandbox` | Enabled |
 
-The canonical `rolling-release` name and the `release-log` rename redirect resolve to stable repository ID `1449550207`. Current auto-delete-on-merge readback was enabled only for `review-bot`; the policy turns it on for all seven.
+The canonical `rolling-release` name and the `release-log` rename redirect resolve to stable repository ID `1449550207`. The settings were applied and verified for all seven repositories: immutable releases are enabled, and auto-delete-on-merge is enabled.
 
 The release setting is deliberately separate from `--apply` and requires the additional `--apply-immutable-releases` flag after the publication workflow is ready:
 

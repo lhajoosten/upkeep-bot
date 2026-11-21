@@ -99,19 +99,13 @@ def build_protection_payload(
                 for context in current_status.get("contexts", [])
             ]
         checks = validate_checks(checks)
-        contexts = list(current_status.get("contexts", []))
-        for check in checks:
-            if check["context"] not in contexts:
-                contexts.append(check["context"])
     else:
         checks = configured
-        contexts = [item["context"] for item in checks]
 
     status_checks = None
     if checks:
         status_checks = {
             "strict": True,
-            "contexts": contexts,
             "checks": checks,
         }
 
@@ -225,6 +219,11 @@ def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
         actual_value = actual.get(key)
         if key in wrapped_booleans and isinstance(actual_value, dict):
             actual_value = actual_value.get("enabled")
+        if key == "required_status_checks" and isinstance(actual_value, dict):
+            actual_value = {
+                name: actual_value.get(name)
+                for name in expected[key]
+            }
         if without_links(actual_value) != without_links(expected[key]):
             raise PolicyError(f"Post-write verification mismatch for {key}.")
 

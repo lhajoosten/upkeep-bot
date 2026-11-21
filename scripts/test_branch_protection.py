@@ -69,7 +69,6 @@ class BranchProtectionTests(unittest.TestCase):
             payload["required_status_checks"],
             {
                 "strict": True,
-                "contexts": ["quality"],
                 "checks": [{"context": "quality", "app_id": 15368}],
             },
         )
@@ -94,6 +93,7 @@ class BranchProtectionTests(unittest.TestCase):
         payload = protection.build_protection_payload(None, checks)
         self.assertEqual(payload["required_status_checks"]["checks"], checks)
         self.assertTrue(payload["required_status_checks"]["strict"])
+        self.assertNotIn("contexts", payload["required_status_checks"])
         no_checks = protection.build_protection_payload(None, [])
         self.assertIsNone(no_checks["required_status_checks"])
 
