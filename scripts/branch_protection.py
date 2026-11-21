@@ -173,22 +173,7 @@ def explicit_repository(args: argparse.Namespace, policy: dict[str, Any]) -> lis
             except ValueError as error:
                 raise PolicyError(f"Invalid app ID in --check {value!r}.") from error
         checks.append({"context": context, "app_id": app_id})
-    reviewed = next(
-        (
-            entry
-            for entry in policy["repositories"]
-            if args.repo in [entry["repository"], *entry.get("aliases", [])]
-        ),
-        {},
-    )
-    return [
-        {
-            "repository": args.repo,
-            "checks": checks,
-            "aliases": [],
-            "immutable_releases_ready": reviewed.get("immutable_releases_ready", False),
-        }
-    ]
+    return [{"repository": args.repo, "checks": checks, "aliases": []}]
 
 
 def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
@@ -256,11 +241,6 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--no-checks", action="store_true", help="Explicitly configure --repo with no status checks.")
     result.add_argument("--apply", action="store_true", help="Write the previewed protections to GitHub.")
-    result.add_argument(
-        "--apply-immutable-releases",
-        action="store_true",
-        help="Also enable immutability for future releases (requires policy readiness and --apply).",
-    )
     return result
 
 
@@ -269,21 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         policy = load_policy(args.config)
         immutability = policy.get("release_immutability", {})
-        if args.apply_immutable_releases and not args.apply:
-            raise PolicyError("--apply-immutable-releases requires --apply.")
         repositories = explicit_repository(args, policy)
-        if args.apply_immutable_releases:
-            if not immutability.get("enabled", False):
-                raise PolicyError("Release immutability is not enabled in the policy.")
-            unready = [
-                entry["repository"]
-                for entry in repositories
-                if entry.get("immutable_releases_ready") is not True
-            ]
-            if unready:
-                raise PolicyError(
-                    "Release immutability is not marked ready for: " + ", ".join(unready)
-                )
         branch = policy.get("branch", "main")
         repository_settings = policy.get("repository_settings", {"delete_branch_on_merge": True})
         immutable_enabled = immutability.get("enabled", False)
@@ -332,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 "Release immutability: "
                 f"enabled={current_immutable}, enforced_by_owner={enforced}, "
-                f"target={immutable_enabled}, ready={entry.get('immutable_releases_ready', False)}"
+                f"target={immutable_enabled}"
             )
         for (
             requested,
@@ -353,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
                 gh_api(repo_endpoint, method="PATCH", data=repository_settings)
                 updated_repository = gh_api(repo_endpoint)
                 verify_repository_settings(repository_settings, updated_repository)
-                if args.apply_immutable_releases and immutable_enabled:
+                if immutable_enabled:
                     if not (current_immutability or {}).get("enabled", False):
                         gh_api(immutable_endpoint, method="PUT")
                     immutable_readback = gh_api(immutable_endpoint)

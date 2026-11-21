@@ -157,40 +157,16 @@ class BranchProtectionTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(len(payloads), 1)
         self.assertEqual(repository_updates, [{"delete_branch_on_merge": True}])
-        self.assertEqual(immutable_updates, [])
+        self.assertEqual(immutable_updates, ["PUT"])
         self.assertEqual(payloads[0]["restrictions"]["users"], ["octocat"])
         self.assertEqual(payloads[0]["restrictions"]["apps"], ["release-controller"])
 
-    def test_immutable_release_opt_in_requires_apply_and_ready_policy(self):
-        calls = []
-        unready = {
-            "repositories": [
-                {"repository": "example/project", "checks": [], "immutable_releases_ready": False}
-            ],
-            "release_immutability": {"enabled": True},
-        }
-        with (
-            patch.object(protection, "load_policy", return_value=unready),
-            patch.object(protection, "gh_api", side_effect=lambda *args, **kwargs: calls.append(args)),
-        ):
-            result = protection.main(
-                ["--repo", "example/project", "--no-checks", "--apply", "--apply-immutable-releases"]
-            )
-        self.assertEqual(result, 1)
-        self.assertEqual(calls, [])
-
-    def test_explicit_immutable_apply_writes_and_verifies(self):
+    def test_apply_enables_immutable_releases_for_explicit_new_repository(self):
         policy = {
             "branch": "main",
             "repository_settings": {"delete_branch_on_merge": True},
-            "release_immutability": {"enabled": True, "ready": True},
-            "repositories": [
-                {
-                    "repository": "example/project",
-                    "checks": [],
-                    "immutable_releases_ready": True,
-                }
-            ],
+            "release_immutability": {"enabled": True},
+            "repositories": [],
         }
         protection_payload = None
         repo_setting = False
@@ -233,7 +209,7 @@ class BranchProtectionTests(unittest.TestCase):
             patch.object(protection, "gh_api", side_effect=fake_api),
         ):
             result = protection.main(
-                ["--repo", "example/project", "--no-checks", "--apply", "--apply-immutable-releases"]
+                ["--repo", "example/project", "--no-checks", "--apply"]
             )
         self.assertEqual(result, 0)
         self.assertTrue(repo_setting)

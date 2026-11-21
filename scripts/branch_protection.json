@@ -9,12 +9,10 @@
   "repositories": [
     {
       "repository": "lhajoosten/lint-gate",
-      "immutable_releases_ready": true,
       "checks": [{"context": "quality", "app_id": 15368}]
     },
     {
       "repository": "lhajoosten/review-bot",
-      "immutable_releases_ready": true,
       "checks": [
         {"context": "Checks (Python 3.14)", "app_id": 15368},
         {"context": "Build distributions", "app_id": 15368}
@@ -23,7 +21,6 @@
     {
       "repository": "lhajoosten/rolling-release",
       "aliases": ["lhajoosten/release-log"],
-      "immutable_releases_ready": true,
       "checks": [
         {"context": "verify", "app_id": 15368},
         {"context": "container", "app_id": 15368},
@@ -32,7 +29,6 @@
     },
     {
       "repository": "lhajoosten/kube-lab",
-      "immutable_releases_ready": true,
       "checks": [
         {"context": "Repository checks", "app_id": 15368},
         {"context": "Python checks", "app_id": 15368},
@@ -41,17 +37,14 @@
     },
     {
       "repository": "lhajoosten/upkeep-bot",
-      "immutable_releases_ready": true,
       "checks": [{"context": "quality", "app_id": 15368}]
     },
     {
       "repository": "lhajoosten/lucjoosten.nl",
-      "immutable_releases_ready": true,
       "checks": [{"context": "verify", "app_id": 15368}]
     },
     {
       "repository": "lhajoosten/release-log-sandbox",
-      "immutable_releases_ready": true,
       "checks": []
     }
   ]
