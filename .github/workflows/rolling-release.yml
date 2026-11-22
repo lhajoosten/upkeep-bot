@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   release:
-    uses: lhajoosten/rolling-release/.github/workflows/consumer-release.yml@f161eeb22e7f049d6420d358b8688cbdbccf893b
+    uses: lhajoosten/rolling-release/.github/workflows/consumer-release.yml@f74198ff778b132dddc5a6440f230fd6b5be8ce8
     with:
       release-branch: main
       app-id: ${{ vars.RELEASE_APP_ID }}
@@ -26,7 +26,8 @@ jobs:
         [
           {"sha":"9c49492e61e3bbc039efac46cf3d779cece7c9db","legacy":false},
           {"sha":"6a38f7f50f743cb00c1b19798a29da29dc868867","legacy":false},
-          {"sha":"aac8e52a7fa5b10359231f6450d9d29d98e0da1b","legacy":false}
+          {"sha":"aac8e52a7fa5b10359231f6450d9d29d98e0da1b","legacy":false},
+          {"sha":"21662200936919c1df83f9d3ce8fccee42fa3dc4","legacy":false,"digest":"8da2381cb6192ac27729508e6743a402909d2baceda13ba72964c062ffd5311e"}
         ]
       configuration: >-
         {
@@ -34,7 +35,7 @@ jobs:
           "repository": "lhajoosten/upkeep-bot",
           "repositoryId": 1460584468,
           "releaseBranch": "main",
-          "releasePolicy": "release-policy-v1",
+          "releasePolicy": "release-policy-v2",
           "contextPolicy": "optional",
           "githubRelease": true,
           "commitMessageRepairs": [
@@ -55,7 +56,26 @@ jobs:
           },
           "bootstrap": {
             "baselineSha": "55515f2e8ea8cbf8e097ade6b918f82197deedf8",
-            "onboardingSha": "262f3a6210a547326989c64958a4428b9d3586b4"
+            "onboardingSha": "9aeaeee27b2c0529e7b6e1e83d4028a5d52dc116"
+          },
+          "freshSeries": {
+            "id": "ground-zero",
+            "previousVersion": "0.2.0",
+            "previousChangelogSha256": "603d0089c85b21836527e9047a5cbd7e269cfb4612d73dfe878731665cd6234a",
+            "previousLandings": [
+              {
+                "pullNumber": 12,
+                "botUserId": 356902848,
+                "headSha": "80a2c5b004f56e67bde755e9177bc7bbb0ddaf7e",
+                "landingSha": "5574c1f6fe9b7bd70c4d87895e760024defda17f"
+              },
+              {
+                "pullNumber": 15,
+                "botUserId": 356902848,
+                "headSha": "46d54c4d75a019f5c22ffc31b566e82ae2c6eaf3",
+                "landingSha": "d234242e3ac576fe2b2465c76b427119912bc2ff"
+              }
+            ]
           }
         }
     secrets:
