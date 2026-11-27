@@ -1,0 +1,7 @@
+# Implementation progress
+
+Local discovery and registry inspection are available through the CLI. Registry inspection validates package identities, orders npm and Python versions by ecosystem rules, ignores fully yanked Python releases, and reports minimum-age evidence for each available release.
+
+The workspace tests passed with loopback access for PyPI and npm HTTP replays and transport failure cases. The PyPI CLI replay with a one-day minimum at 2024-11-07T00:00:00Z reported 1.2.0 eligible and 4.0.0 too recent.
+
+Formatting, Clippy and the release build passed. Next verify dependency policy. Planning and later stages remain outstanding in the [roadmap](docs/roadmap.md).

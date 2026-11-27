@@ -9,4 +9,18 @@
 7. Production hardening: approvals/merge policies, rate limits/retries, concurrency, scale tests, recovery documentation, and cross-platform CI.
 8. Additional Git platforms: shared interfaces derived from working adapters.
 
-The first milestone is complete. Registry inspection has started with an offline npm metadata decoder. HTTP fetching, PyPI decoding, and minimum release age are pending.
+The first milestone is complete. The inspect command supports both registries, bounded HTTP and age evaluation. Loopback tests exercise both adapters, HTTP errors, oversized bodies and read deadlines. Dependency-policy verification is in progress.
+
+## Acceptance and execution order
+
+| Stage | Evidence required before closing |
+| --- | --- |
+| Registry | Replay npm and PyPI HTTP recordings through inspection. Verify package identity, ordering, yanked files, UTC age boundaries, oversized responses and timeouts. |
+| Planning | Run the CLI on mixed manifests and compare deterministic plans for groups, constraints, prereleases and update categories. |
+| Editing | Apply a plan in a temporary checkout. Verify the intended diff and lockfile, and restore original bytes after failed validation. |
+| Azure | Rehearse dry run, create, repeat and update against recorded API responses. Verify credential scope, one PR per identity and pipeline examples. |
+| Security | Exercise affected and unaffected versions. Attach advisory, fixed-version evidence and upstream context to generated PRs. |
+| Operations | Exercise throttling, concurrent runs, interrupted reconciliation, scale fixtures, approval rules and supported operating systems. Document recovery. |
+| Additional platforms | Run a second Git provider through the same dry-run and reconciliation scenarios before extracting shared interfaces. |
+
+Finish registry policy verification, then implement planning. Each subsequent stage consumes the preceding stage through its public interface.
