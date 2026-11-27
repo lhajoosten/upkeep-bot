@@ -27,14 +27,14 @@ steps:
   - download: preparation
     artifact: upkeep-delivery
 
-  - task: AzureCLI@2
+  - task: AzureCLI@3
     displayName: Run Upkeep against Azure Repos
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['resources.pipeline.preparation.sourceBranch'], 'refs/heads/main'))
     inputs:
-      azureSubscription: upkeep-federated
+      connectionType: azureDevOps
+      azureDevOpsServiceConnection: upkeep-federated
       scriptType: bash
       scriptLocation: inlineScript
-      addSpnToEnvironment: false
       useGlobalConfig: false
       visibleAzLogin: false
       inlineScript: |
