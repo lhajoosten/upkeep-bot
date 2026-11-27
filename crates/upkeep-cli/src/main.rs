@@ -32,7 +32,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Resolve one proposed change in an isolated copy and emit a verified Git patch.
+    /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
     Plan(plan::Args),

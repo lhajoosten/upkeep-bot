@@ -22,17 +22,36 @@ pub(super) struct Args {
     #[arg(long)]
     plan: PathBuf,
     /// Repository-relative manifest path in the selected entry.
-    #[arg(long)]
-    manifest: PathBuf,
+    #[arg(
+        long,
+        required_unless_present = "update_group",
+        conflicts_with = "update_group"
+    )]
+    manifest: Option<PathBuf>,
     /// Declaration group, for example dependencies or project.
-    #[arg(long)]
-    group: String,
+    #[arg(
+        long,
+        required_unless_present = "update_group",
+        conflicts_with = "update_group"
+    )]
+    group: Option<String>,
     /// Normalized package name.
-    #[arg(long)]
-    package: String,
+    #[arg(
+        long,
+        required_unless_present = "update_group",
+        conflicts_with = "update_group"
+    )]
+    package: Option<String>,
     /// Exact proposed release.
+    #[arg(
+        long,
+        required_unless_present = "update_group",
+        conflicts_with = "update_group"
+    )]
+    target: Option<String>,
+    /// Prepare every proposed declaration in this configured update group together.
     #[arg(long)]
-    target: String,
+    update_group: Option<String>,
     /// Local Docker image ID containing the trusted package manager.
     #[arg(long)]
     resolver_image: String,
@@ -100,6 +119,9 @@ fn verify_inputs(root: &Dir, inputs: &BTreeMap<PathBuf, String>) -> Result<(), F
     Ok(())
 }
 fn read_plan(path: &Path) -> Result<Report, Failure> {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err(fail("plan must be a regular file"));
+    }
     let file = fs::File::open(path).map_err(|_| fail("cannot open plan"))?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(fail("plan must be a regular file"));
@@ -144,128 +166,33 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     if output_parent.starts_with(&checkout) || args.output.exists() {
         return Err(fail("choose a new patch path outside the checkout"));
     }
+    let output_path = output_parent.join(
+        args.output
+            .file_name()
+            .ok_or_else(|| fail("expected a patch filename"))?,
+    );
     let cache = args
         .resolver_cache
         .canonicalize()
         .map_err(|_| fail("offline resolver cache missing"))?;
-    if cache.starts_with(&checkout) || !cache.is_dir() {
+    if cache.starts_with(&checkout) || checkout.starts_with(&cache) || !cache.is_dir() {
         return Err(fail("use a trusted cache outside the checkout"));
     }
-    let mut matches = plan.entries.iter().filter(|e| {
-        e.declaration.manifest == args.manifest
-            && e.declaration.name == args.package
-            && e.declaration.group == args.group
-            && e.target.as_deref() == Some(&args.target)
-    });
-    let entry = matches
-        .next()
-        .ok_or_else(|| fail("selected change missing from plan"))?;
-    if matches.next().is_some()
-        || entry.action != "update_candidate"
-        || entry.policy.as_deref() != Some("propose")
-        || !entry.matched_groups.is_empty()
-    {
-        return Err(fail("select one individually proposed update"));
-    }
-    let dep = &entry.declaration;
-    if !args
-        .manifest
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-    {
-        return Err(fail("invalid manifest path"));
-    }
-    let (filename, lockname) = match dep.ecosystem {
-        Ecosystem::Npm => ("package.json", "package-lock.json"),
-        Ecosystem::Python => ("pyproject.toml", "uv.lock"),
-    };
-    if args.manifest.file_name().is_none_or(|n| n != filename) {
-        return Err(fail("unsupported manifest path"));
-    }
-    let lockfile = args.manifest.with_file_name(lockname);
     let root = Dir::open_ambient_dir(&checkout, ambient_authority())
         .map_err(|_| fail("cannot open checkout"))?;
     verify_inputs(&root, &plan.input_sha256)?;
-    let sealed = |path: &Path| -> Result<String, Failure> {
-        let bytes = read(&root, path)?;
-        if plan.input_sha256.get(path) != Some(&digest(&bytes)) {
-            return Err(fail("selected input missing or stale"));
-        }
-        Ok(bytes)
-    };
-    let original = sealed(&args.manifest)?;
-    let original_lock = sealed(&lockfile)?;
-    let baseline = entry
-        .baseline
-        .as_deref()
-        .ok_or_else(|| fail("missing baseline"))?;
-    let lock_only = match entry.footprint.as_deref() {
-        Some("lockfile_only") => true,
-        Some("manifest_and_lockfile") => false,
-        _ => return Err(fail("unsupported edit footprint")),
-    };
-    let edited = if lock_only {
-        original.clone()
-    } else {
-        update_pin(&original, dep, baseline, &args.target)
-            .map_err(|e| Failure::new(5, e.to_string()))?
-    };
+    let projects = select(&args, &plan.entries)?;
     let scratch = tempfile::tempdir().map_err(|_| fail("cannot create isolated copy"))?;
-    let source = scratch.path().join("a");
-    let destination = scratch.path().join("b");
-    let relative = args
-        .manifest
-        .parent()
-        .ok_or_else(|| fail("invalid manifest path"))?;
-    let work = destination.join(relative);
-    for dir in [&source.join(relative), &work] {
-        fs::create_dir_all(dir).map_err(|_| fail("cannot stage isolated files"))?;
-    }
-    for (path, body) in [(&args.manifest, &original), (&lockfile, &original_lock)] {
-        fs::write(source.join(path), body).map_err(|_| fail("cannot stage originals"))?;
-    }
-    let provisional = if lock_only && dep.ecosystem == Ecosystem::Npm {
-        constrain_npm(&edited, dep, &args.target).map_err(|e| Failure::new(5, e.to_string()))?
-    } else {
-        edited.clone()
-    };
-    fs::write(work.join(filename), &provisional)
-        .and_then(|()| fs::write(work.join(lockname), &original_lock))
-        .map_err(|_| fail("cannot stage resolver input"))?;
-    let targets = [(dep.name.clone(), args.target.clone())];
-    resolver::resolve(&work, &cache, &args.resolver_image, dep.ecosystem, &targets)?;
-    let isolated = Dir::open_ambient_dir(&work, ambient_authority())
-        .map_err(|_| fail("cannot validate resolver output"))?;
-    if read(&isolated, Path::new(filename))? != provisional {
-        return Err(fail("resolver changed manifest unexpectedly"));
-    }
-    if provisional != edited {
-        let lock = read(&isolated, Path::new(lockname))?;
-        let lock = restore_npm_range(&lock, dep, &args.target)
-            .map_err(|e| Failure::new(5, e.to_string()))?;
-        fs::write(work.join(filename), &edited)
-            .and_then(|()| fs::write(work.join(lockname), lock))
-            .map_err(|_| fail("cannot restore declaration ranges"))?;
-        resolver::resolve(&work, &cache, &args.resolver_image, dep.ecosystem, &targets)?;
-    }
-    if read(&isolated, Path::new(filename))? != edited
-        || fs::read_dir(&work)
-            .map_err(|_| fail("cannot verify isolated files"))?
-            .count()
-            != 2
-    {
-        return Err(fail("unexpected resolver output"));
-    }
-    let inventory = upkeep_managers::inventory(&work, upkeep_managers::ScanOptions::default())
-        .map_err(|_| fail("cannot verify resolved inventory"))?;
-    if !inventory.complete()
-        || !inventory.resolved.iter().any(|r| {
-            r.name == dep.name
-                && r.version == args.target
-                && r.declarations.iter().any(|d| d.group == dep.group)
-        })
-    {
-        return Err(fail("resolver did not produce the planned version"));
+    for (manifest, entries) in projects {
+        prepare_project(
+            manifest,
+            &entries,
+            &root,
+            &plan.input_sha256,
+            scratch.path(),
+            &cache,
+            &args.resolver_image,
+        )?;
     }
     verify_inputs(&root, &plan.input_sha256)?;
     if revision(&checkout) != plan.base_revision {
@@ -297,7 +224,260 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
         .write_all(&patch.stdout)
         .map_err(|_| fail("cannot write patch"))?;
     output
-        .persist_noclobber(args.output)
+        .persist_noclobber(output_path)
         .map_err(|_| fail("cannot publish patch to the requested local path"))?;
+    Ok(())
+}
+
+struct Change<'a> {
+    dep: &'a Dependency,
+    target: &'a str,
+    baseline: &'a str,
+    lock_only: bool,
+}
+
+fn newer(ecosystem: Ecosystem, candidate: &str, baseline: &str) -> Result<bool, Failure> {
+    fn compare<V: Ord + std::str::FromStr>(a: &str, b: &str) -> Result<bool, Failure> {
+        let parse = |s: &str| s.parse::<V>().map_err(|_| fail("invalid plan version"));
+        Ok(parse(a)? > parse(b)?)
+    }
+    match ecosystem {
+        Ecosystem::Npm => compare::<node_semver::Version>(candidate, baseline),
+        Ecosystem::Python => compare::<pep508_rs::pep440_rs::Version>(candidate, baseline),
+    }
+}
+
+fn select<'a>(
+    args: &Args,
+    entries: &'a [Entry],
+) -> Result<BTreeMap<&'a Path, Vec<Change<'a>>>, Failure> {
+    let mut chosen: BTreeMap<&Dependency, Change> = BTreeMap::new();
+    for e in entries {
+        let dep = &e.declaration;
+        let selected = match &args.update_group {
+            Some(group) => e.matched_groups.iter().any(|g| g == group),
+            None => {
+                args.manifest.as_ref() == Some(&dep.manifest)
+                    && args.group.as_ref() == Some(&dep.group)
+                    && args.package.as_ref() == Some(&dep.name)
+                    && e.target == args.target
+            }
+        };
+        if !selected {
+            continue;
+        }
+        if e.action != "update_candidate"
+            || e.policy.as_deref() != Some("propose")
+            || e.matched_groups.len() != usize::from(args.update_group.is_some())
+        {
+            return Err(fail("selection includes an ambiguous or ineligible update"));
+        }
+        let target = e.target.as_deref().ok_or_else(|| fail("missing target"))?;
+        let baseline = e
+            .baseline
+            .as_deref()
+            .ok_or_else(|| fail("missing baseline"))?;
+        let lock_only = match e.footprint.as_deref() {
+            Some("lockfile_only") => true,
+            Some("manifest_and_lockfile") => false,
+            _ => return Err(fail("unsupported edit footprint")),
+        };
+        if !newer(dep.ecosystem, target, baseline)? {
+            return Err(fail("expected a strictly newer release"));
+        }
+        if let Some(previous) = chosen.get(dep) {
+            if previous.baseline != baseline
+                || previous.lock_only != lock_only
+                || previous.target == target
+                || args.update_group.is_none()
+            {
+                return Err(fail("ambiguous update plan"));
+            }
+            if !newer(dep.ecosystem, target, previous.target)? {
+                continue;
+            }
+        }
+        chosen.insert(
+            dep,
+            Change {
+                dep,
+                target,
+                baseline,
+                lock_only,
+            },
+        );
+    }
+    if chosen.is_empty() {
+        return Err(fail("selected change missing from plan"));
+    }
+    let mut projects = BTreeMap::new();
+    for change in chosen.into_values() {
+        projects
+            .entry(change.dep.manifest.as_path())
+            .or_insert_with(Vec::new)
+            .push(change);
+    }
+    Ok(projects)
+}
+
+fn other_direct_versions(
+    inventory: &upkeep_core::Inventory,
+    changes: &[Change],
+) -> BTreeMap<Dependency, Vec<String>> {
+    let mut versions = BTreeMap::<Dependency, Vec<String>>::new();
+    for record in &inventory.resolved {
+        for dep in &record.declarations {
+            if !changes.iter().any(|c| {
+                c.dep.name == dep.name
+                    && c.dep.group == dep.group
+                    && (c.dep.requirement == dep.requirement || !c.lock_only)
+            }) {
+                versions
+                    .entry(dep.clone())
+                    .or_default()
+                    .push(record.version.clone());
+            }
+        }
+    }
+    for installed in versions.values_mut() {
+        installed.sort();
+    }
+    versions
+}
+
+fn prepare_project(
+    manifest: &Path,
+    changes: &[Change],
+    root: &Dir,
+    hashes: &BTreeMap<PathBuf, String>,
+    scratch: &Path,
+    cache: &Path,
+    image: &str,
+) -> Result<(), Failure> {
+    if !manifest
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(fail("invalid manifest path"));
+    }
+    let (filename, lockname, ecosystem) = match manifest.file_name().and_then(|n| n.to_str()) {
+        Some("package.json") => ("package.json", "package-lock.json", Ecosystem::Npm),
+        Some("pyproject.toml") => ("pyproject.toml", "uv.lock", Ecosystem::Python),
+        _ => return Err(fail("unsupported manifest path")),
+    };
+    let lockfile = manifest.with_file_name(lockname);
+    let sealed = |path: &Path| {
+        let bytes = read(root, path)?;
+        if hashes.get(path) != Some(&digest(&bytes)) {
+            return Err(fail("selected input missing or stale"));
+        }
+        Ok(bytes)
+    };
+    let original = sealed(manifest)?;
+    let original_lock = sealed(&lockfile)?;
+    let isolated = tempfile::tempdir().map_err(|_| fail("cannot create isolated project"))?;
+    let work = isolated.path();
+    let write = |name: &str, body: &str| {
+        fs::write(work.join(name), body).map_err(|_| fail("cannot stage resolver input"))
+    };
+    write(filename, &original)?;
+    write(lockname, &original_lock)?;
+    let inventory = || {
+        upkeep_managers::inventory(work, upkeep_managers::ScanOptions::default())
+            .map_err(|_| fail("cannot verify resolved inventory"))
+    };
+    let initial = inventory()?;
+    let mut edited = original.clone();
+    let mut targets = BTreeMap::new();
+    for change in changes {
+        let dep = change.dep;
+        if dep.ecosystem != ecosystem
+            || !initial.complete()
+            || !initial.resolved.iter().any(|r| {
+                r.version == change.baseline
+                    && r.declarations.iter().any(|d| {
+                        d.name == dep.name
+                            && d.group == dep.group
+                            && d.requirement == dep.requirement
+                            && d.constraint == dep.constraint
+                    })
+            })
+        {
+            return Err(fail("declaration or resolved baseline differs from plan"));
+        }
+        if targets
+            .insert(dep.name.clone(), change.target.to_owned())
+            .is_some_and(|v| v != change.target)
+        {
+            return Err(fail("conflicting targets in one project"));
+        }
+        if !change.lock_only {
+            edited = update_pin(&edited, dep, change.baseline, change.target)
+                .map_err(|e| Failure::new(5, e.to_string()))?;
+        }
+    }
+    let targets: Vec<_> = targets.into_iter().collect();
+    let ranges: Vec<_> = changes
+        .iter()
+        .filter(|c| c.lock_only && ecosystem == Ecosystem::Npm)
+        .collect();
+    let mut provisional = edited.clone();
+    for change in &ranges {
+        provisional = constrain_npm(&provisional, change.dep, change.target)
+            .map_err(|e| Failure::new(5, e.to_string()))?;
+    }
+    write(filename, &provisional)?;
+    let resolve = || resolver::resolve(work, cache, image, ecosystem, &targets);
+    resolve()?;
+    let dir = Dir::open_ambient_dir(work, ambient_authority())
+        .map_err(|_| fail("cannot validate resolver output"))?;
+    if read(&dir, Path::new(filename))? != provisional {
+        return Err(fail("resolver changed manifest unexpectedly"));
+    }
+    if !ranges.is_empty() {
+        let mut lock = read(&dir, Path::new(lockname))?;
+        for change in ranges {
+            lock = restore_npm_range(&lock, change.dep, change.target)
+                .map_err(|e| Failure::new(5, e.to_string()))?;
+        }
+        write(filename, &edited)?;
+        write(lockname, &lock)?;
+        resolve()?;
+    }
+    if read(&dir, Path::new(filename))? != edited
+        || fs::read_dir(work)
+            .map_err(|_| fail("cannot verify isolated files"))?
+            .count()
+            != 2
+    {
+        return Err(fail("unexpected resolver output"));
+    }
+    let final_state = inventory()?;
+    if !final_state.complete()
+        || !changes.iter().all(|c| {
+            final_state.resolved.iter().any(|r| {
+                r.name == c.dep.name
+                    && r.version == c.target
+                    && r.declarations.iter().any(|d| d.group == c.dep.group)
+            })
+        })
+    {
+        return Err(fail("resolver did not produce every planned version"));
+    }
+    if other_direct_versions(&initial, changes) != other_direct_versions(&final_state, changes) {
+        return Err(fail("resolver changed an unselected direct dependency"));
+    }
+    let final_lock = read(&dir, Path::new(lockname))?;
+    for (side, manifest_data, lock_data) in [
+        ("a", &original, &original_lock),
+        ("b", &edited, &final_lock),
+    ] {
+        let path = scratch.join(side).join(manifest);
+        let parent = path.parent().ok_or_else(|| fail("invalid manifest path"))?;
+        fs::create_dir_all(parent)
+            .and_then(|()| fs::write(&path, manifest_data))
+            .and_then(|()| fs::write(parent.join(lockname), lock_data))
+            .map_err(|_| fail("cannot stage verified patch"))?;
+    }
     Ok(())
 }

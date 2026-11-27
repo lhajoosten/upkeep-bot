@@ -8,6 +8,7 @@ The CLI composes configuration validation and local Python and TypeScript/npm di
 | `upkeep-core` | Dependency models and domain rules, without I/O |
 | `upkeep-config` | Configuration schema, defaults, and validation |
 | `upkeep-managers` | Python and npm manifest discovery and parsing |
+| `upkeep-edit` | Minimal edits of verified declarations in memory |
 | `upkeep-registry` | Bounded registry reads, PyPI/npm release decoding and release-age evidence |
 
 The CLI depends on config, core, managers and registry. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.

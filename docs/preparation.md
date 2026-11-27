@@ -1,6 +1,6 @@
 # Local change preparation
 
-Save a complete JSON plan from the root of a Git checkout. Select a proposed entry by its manifest, declaration group, package and target. The initial implementation supports individual npm and Python updates with an adjacent package-lock.json or uv.lock.
+Save a complete JSON plan from the root of a Git checkout. Select a proposed entry by its manifest, declaration group, package and target. The command supports individual and grouped npm and Python updates with an adjacent package-lock.json or uv.lock.
 
 ```sh
 upkeep plan --path . --format json > /tmp/update-plan.json
@@ -16,3 +16,7 @@ The operator supplies a trusted, locally installed Linux image by its full sha25
 The CLI checks the Git revision and the SHA-256 of the plan inputs before staging two files in a new directory. The resolver runs as the staging directory owner with a read-only root filesystem, a read-only cache mount, network disabled, all capabilities dropped, one CPU, 512 MiB memory, 64 processes and a 90-second execution timeout. Its writable mounts are the staged project and a bounded temporary filesystem. npm lifecycle scripts and uv source builds are disabled.
 
 Exact updates change the selected declaration. For npm updates within a range, resolution uses a temporary exact pin, then restores the original range and runs the offline resolver again. Python uses a package-specific upgrade constraint. Prepare checks the final inventory, expected version, declaration group and allowed file set. It writes a new Git patch outside the checkout after verification. Failures discard the working copy. An existing output file is preserved.
+
+Use `--update-group NAME` in place of the individual manifest, declaration group, package and target options to prepare a named group. For each declaration, the group selects its highest proposed release using the ecosystem version order. Each owning project resolves its members together. Preparation verifies all projects before publishing one patch. A missing member, conflicting target, changed unselected direct resolution or failed resolver discards the entire staged group. Transitive changes appear in the resulting lockfile diff for review.
+
+To rehearse a multi-project group locally, run `python3 scripts/check-group-preparation.py --cli target/debug/upkeep --resolver-image "$RESOLVER_IMAGE_ID"` with a uv image configured to use the offline wheel index at `file:///seed/index`. The rehearsal builds synthetic wheels, exercises failure in the second project, applies the complete patch to a disposable clone and checks the resulting inventory.
