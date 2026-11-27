@@ -346,22 +346,17 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 };
                 writeln!(
                     out,
-                    "{} [{}] {} — {}",
-                    entry.declaration.manifest.display(),
+                    "{:?} [{:?}] {:?} — {}",
+                    entry.declaration.manifest,
                     entry.declaration.group,
                     entry.declaration.name,
-                    detail
+                    detail.escape_debug()
                 )
                 .map_err(write_error)?;
             }
             for diagnostic in &scan.diagnostics {
-                writeln!(
-                    out,
-                    "{} — {}",
-                    diagnostic.manifest.display(),
-                    diagnostic.message
-                )
-                .map_err(write_error)?;
+                writeln!(out, "{:?} — {:?}", diagnostic.manifest, diagnostic.message)
+                    .map_err(write_error)?;
             }
         }
     }

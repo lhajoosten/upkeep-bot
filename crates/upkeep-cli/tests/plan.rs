@@ -163,3 +163,28 @@ fn unresolved_range_is_incomplete_even_when_every_candidate_is_too_young() {
     assert_eq!(report["entries"][0]["action"], "missing_baseline");
     assert!(report["entries"][0]["candidate"].is_null());
 }
+
+#[cfg(unix)]
+#[test]
+fn human_plan_escapes_multiline_manifest_paths_in_entries_and_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("test\nproject");
+    fs::create_dir(&nested).unwrap();
+    fs::write(
+        nested.join("package.json"),
+        r#"{"dependencies":{"pkg":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(nested.join("pyproject.toml"), "[").unwrap();
+    let replay = json!({"npm":{"pkg":{"name":"pkg","versions":{"1.0.1":{}},"time":{"1.0.1":"2023-01-01T00:00:00Z"}}}});
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["plan", "--stdin"])
+        .write_stdin(replay.to_string())
+        .assert()
+        .code(4);
+    let human = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    assert!(!human.contains("test\nproject"));
+    assert!(human.contains(r"test\nproject/package.json"));
+    assert!(human.contains(r"test\nproject/pyproject.toml"));
+}
