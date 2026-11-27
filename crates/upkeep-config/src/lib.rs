@@ -1,4 +1,7 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
+mod policy;
+use policy::Updates;
+pub use policy::{Action, Policy};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -11,6 +14,7 @@ pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Config {
     managers: Vec<String>,
+    updates: Updates,
 }
 
 #[derive(Deserialize)]
@@ -19,6 +23,8 @@ struct RawConfig {
     version: u32,
     #[serde(default = "default_managers")]
     managers: Vec<String>,
+    #[serde(default)]
+    updates: Updates,
 }
 
 fn default_managers() -> Vec<String> {
@@ -43,6 +49,9 @@ pub enum ConfigError {
     /// Repeated managers usually indicate a configuration mistake.
     #[error("duplicate manager; list each manager once")]
     DuplicateManager,
+    /// Invalid or duplicated normalized Python policy key.
+    #[error("invalid or duplicate Python package override")]
+    PackageOverride,
 }
 
 impl Config {
@@ -71,7 +80,7 @@ impl Config {
                 max_total_scalar_bytes: MAX_CONFIG_BYTES,
             },
         };
-        let config: RawConfig = serde_saphyr::from_str_with_options(input, options)?;
+        let mut config: RawConfig = serde_saphyr::from_str_with_options(input, options)?;
         if config.version != 1 {
             return Err(ConfigError::Version(config.version));
         }
@@ -90,9 +99,16 @@ impl Config {
         {
             return Err(ConfigError::DuplicateManager);
         }
+        config.updates.normalize()?;
         Ok(Self {
             managers: config.managers,
+            updates: config.updates,
         })
+    }
+
+    /// Effective policy for a normalized name in the given manager.
+    pub fn policy(&self, manager: &str, name: &str) -> Policy {
+        self.updates.effective(manager, name)
     }
 
     /// Whether Python discovery is enabled. An empty manager list disables it.
@@ -109,6 +125,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             managers: default_managers(),
+            updates: Updates::default(),
         }
     }
 }

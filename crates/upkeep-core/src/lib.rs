@@ -75,6 +75,7 @@ impl ScanReport {
         self.diagnostics.sort();
     }
 }
+pub mod planning;
 
 /// Observed package installation from a supported lockfile.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
