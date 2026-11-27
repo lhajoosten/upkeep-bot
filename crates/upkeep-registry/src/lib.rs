@@ -25,3 +25,11 @@ pub(crate) fn source_link(raw: Option<&str>) -> Option<String> {
         && url.fragment().is_none())
     .then(|| url.to_string())
 }
+
+/// Revalidate a registry-supplied release-notes URL before displaying it for review.
+pub fn review_link(raw: &str) -> Option<String> {
+    if raw.len() > 4096 || !raw.starts_with("https://") || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    source_link(Some(raw))
+}

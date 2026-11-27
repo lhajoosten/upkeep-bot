@@ -52,6 +52,7 @@ enum Decision {
         footprint: Footprint,
         target: String,
         category: UpdateKind,
+        release_notes: Option<String>,
         policy: Action,
         baseline: String,
     },
@@ -147,14 +148,14 @@ fn releases(
 fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     pin: Option<&V>,
     footprint: Footprint,
-    candidates: impl Iterator<Item = (&'a V, &'a str)>,
+    candidates: impl Iterator<Item = (&'a V, &'a str, Option<&'a str>)>,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
 ) -> Vec<Decision> {
     let mut seen = Vec::new();
     let mut results = Vec::new();
     let mut eligible = false;
-    for (version, name) in candidates {
+    for (version, name, notes) in candidates {
         eligible = true;
         let Some(pin) = pin else {
             return vec![Decision::MissingBaseline {
@@ -177,6 +178,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         results.push(Decision::UpdateCandidate {
             footprint,
             target: name.to_owned(),
+            release_notes: notes.map(str::to_owned),
             baseline: pin.to_string(),
             category,
             policy: action,
@@ -237,7 +239,13 @@ fn select(
                 } else {
                     Footprint::ManifestAndLockfile
                 },
-                best.map(|r| (&r.version, r.published_version.as_str())),
+                best.map(|r| {
+                    (
+                        &r.version,
+                        r.published_version.as_str(),
+                        r.release_notes.as_deref(),
+                    )
+                }),
                 policy,
                 npm_update,
             )
@@ -267,7 +275,13 @@ fn select(
                 } else {
                     Footprint::ManifestAndLockfile
                 },
-                best.map(|r| (&r.version, r.published_version.as_str())),
+                best.map(|r| {
+                    (
+                        &r.version,
+                        r.published_version.as_str(),
+                        r.release_notes.as_deref(),
+                    )
+                }),
                 policy,
                 python_update,
             )
@@ -482,6 +496,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                         baseline,
                         category,
                         policy,
+                        ..
                     } => {
                         format!("{baseline} -> {target} ({category:?}, {policy:?}, {footprint:?})")
                     }
