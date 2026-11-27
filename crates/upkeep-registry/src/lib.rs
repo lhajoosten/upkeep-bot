@@ -8,3 +8,20 @@ pub mod pypi;
 pub const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
 pub mod fetch;
+
+pub mod cargo;
+
+/// Accept only absolute credential-free HTTPS repository links supplied by a registry.
+/// The returned URL is display evidence and is never fetched.
+pub(crate) fn source_link(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let raw = raw.strip_prefix("git+").unwrap_or(raw);
+    let url = url::Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.to_string())
+}

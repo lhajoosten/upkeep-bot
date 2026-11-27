@@ -15,6 +15,12 @@ pub struct PythonRelease {
     pub version: Version,
     /// Upload timestamps of all non-yanked files, including unknown times.
     pub uploads: Vec<Option<String>>,
+    /// True if every distribution has been yanked.
+    pub yanked: bool,
+    /// Whether the registry lists any files for this version.
+    pub has_files: bool,
+    /// Registry-supplied project source link.
+    pub source: Option<std::sync::Arc<str>>,
 }
 
 /// Errors exclude response contents and URLs.
@@ -43,6 +49,7 @@ struct Project {
 #[derive(Deserialize)]
 struct Info {
     name: PackageName,
+    project_urls: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +60,19 @@ struct Distribution {
 
 /// Decode available releases in ascending PEP 440 order.
 pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<PythonRelease>, MetadataError> {
+    decode(package, body, false)
+}
+
+/// Decode the inspection inventory including unavailable versions.
+pub fn inspect_releases(package: &str, body: &[u8]) -> Result<Vec<PythonRelease>, MetadataError> {
+    decode(package, body, true)
+}
+
+fn decode(
+    package: &str,
+    body: &[u8],
+    include_unavailable: bool,
+) -> Result<Vec<PythonRelease>, MetadataError> {
     if body.len() > MAX_METADATA_BYTES {
         return Err(MetadataError::TooLarge);
     }
@@ -65,16 +85,30 @@ pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<PythonRelease>, 
     {
         return Err(MetadataError::PackageMismatch);
     }
+    let source: Option<std::sync::Arc<str>> = project
+        .info
+        .project_urls
+        .iter()
+        .flatten()
+        .filter(|(key, _)| {
+            ["source", "source code", "repository"]
+                .iter()
+                .any(|s| key.eq_ignore_ascii_case(s))
+        })
+        .find_map(|(_, url)| crate::source_link(Some(url)))
+        .map(Into::into);
     let mut releases = Vec::new();
     for (published_version, files) in project.releases {
-        let uploads: Vec<_> = files
-            .into_iter()
-            .filter(|file| !file.yanked)
-            .map(|file| file.upload_time_iso_8601)
-            .collect();
-        if uploads.is_empty() {
+        let has_files = !files.is_empty();
+        let yanked = has_files && files.iter().all(|f| f.yanked);
+        if !include_unavailable && (!has_files || yanked) {
             continue;
         }
+        let uploads: Vec<_> = files
+            .into_iter()
+            .filter(|file| yanked || !file.yanked)
+            .map(|file| file.upload_time_iso_8601)
+            .collect();
         let version = published_version
             .parse()
             .map_err(|_| MetadataError::InvalidVersion)?;
@@ -82,6 +116,9 @@ pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<PythonRelease>, 
             published_version,
             version,
             uploads,
+            yanked,
+            has_files,
+            source: source.clone(),
         });
     }
     // Stable sort retains lexical key order for equivalent public versions.

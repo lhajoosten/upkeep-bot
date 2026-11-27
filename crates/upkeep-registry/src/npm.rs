@@ -2,7 +2,7 @@
 
 use node_semver::Version;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
+
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -17,6 +17,8 @@ pub struct NpmRelease {
     pub version: Version,
     /// Original registry timestamp when present. Callers must parse it before comparing ages.
     pub published_at: Option<String>,
+    /// Validated upstream repository URL from the release metadata.
+    pub source: Option<String>,
 }
 
 /// Failure to decode an npm package response.
@@ -39,8 +41,13 @@ pub enum MetadataError {
 #[derive(Deserialize)]
 struct PackageMetadata {
     name: String,
-    versions: BTreeMap<String, IgnoredAny>,
+    versions: BTreeMap<String, VersionRecord>,
     time: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct VersionRecord {
+    repository: Option<serde_json::Value>,
 }
 
 /// Return releases in npm version order from a full metadata response for `package`.
@@ -60,10 +67,14 @@ pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<NpmRelease>, Met
 
     let mut times = metadata.time;
     let mut releases = Vec::with_capacity(metadata.versions.len());
-    for (published_version, _) in metadata.versions {
+    for (published_version, record) in metadata.versions {
         let version =
             Version::parse(&published_version).map_err(|_| MetadataError::InvalidVersion)?;
         releases.push(NpmRelease {
+            source: record
+                .repository
+                .as_ref()
+                .and_then(|r| crate::source_link(r.as_str().or_else(|| r.get("url")?.as_str()))),
             published_at: times.remove(&published_version),
             published_version,
             version,

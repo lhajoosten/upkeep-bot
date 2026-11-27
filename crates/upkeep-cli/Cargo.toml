@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 upkeep-registry.workspace = true
 jiff.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 upkeep-core.workspace = true
 upkeep-config.workspace = true
 upkeep-managers.workspace = true

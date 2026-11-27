@@ -395,3 +395,117 @@ fn inspect_replays_publication_evidence_and_rejects_package_mismatch() {
         .code(4)
         .stdout("");
 }
+
+#[test]
+fn inspect_crate_reports_yanks_missing_time_and_sanitized_source() {
+    let body = br#"{"crate":{"id":"example-lib"},"versions":[
+        {"crate":"example-lib","num":"1.10.0","created_at":"2023-07-15T11:00:00Z","yanked":true,"repository":"https://user:secret@example.org/lib"},
+        {"crate":"example-lib","num":"1.9.0","yanked":false,"repository":"https://example.org/lib"}]}"#;
+    let result = cargo_bin_cmd!("upkeep")
+        .args([
+            "inspect",
+            "crates-io",
+            "Example_Lib",
+            "--stdin",
+            "--as-of",
+            "2024-07-15T11:00:00Z",
+            "--minimum-days",
+            "3",
+        ])
+        .write_stdin(body.as_slice())
+        .assert()
+        .success();
+    let rows: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(rows[0]["version"], "1.9.0");
+    assert_eq!(rows[0]["source"], "https://example.org/lib");
+    assert_eq!(rows[0]["age"], "unknown");
+    assert_eq!(rows[1]["availability"], "yanked");
+    assert!(rows[1]["source"].is_null());
+    cargo_bin_cmd!("upkeep")
+        .args(["inspect", "crates-io", "wrong", "--stdin"])
+        .write_stdin(body.as_slice())
+        .assert()
+        .code(4)
+        .stdout("");
+}
+
+#[test]
+fn inspect_distinguishes_fileless_and_yanked_python_releases() {
+    let body = br#"{"info":{"name":"example","project_urls":{"Source":"https://example.org/project"}},"releases":{
+        "1":[],"2":[{"yanked":true}],"3":[{"yanked":false},{"yanked":true}]}}"#;
+    let result = cargo_bin_cmd!("upkeep")
+        .args(["inspect", "pypi", "example", "--stdin"])
+        .write_stdin(body.as_slice())
+        .assert()
+        .success();
+    let rows: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(rows[0]["availability"], "no_files");
+    assert_eq!(rows[1]["availability"], "yanked");
+    assert_eq!(rows[2]["availability"], "available");
+    assert_eq!(rows[2]["source"], "https://example.org/project");
+}
+
+#[test]
+fn cli_replays_the_three_registry_http_contracts() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+    let cases: &[(&str, &str, &str, &[u8], usize)] = &[
+        (
+            "npm",
+            "is-number",
+            "/is-number",
+            include_bytes!("../../../tests/fixtures/registry/npm/is-number.json"),
+            3,
+        ),
+        (
+            "pypi",
+            "SampleProject",
+            "/pypi/sampleproject/json",
+            include_bytes!("../../../tests/fixtures/registry/pypi/sampleproject.json"),
+            2,
+        ),
+        (
+            "crates-io",
+            "foo_show",
+            "/api/v1/crates/foo_show",
+            include_bytes!("../../../tests/fixtures/registry/cargo/foo_show.json"),
+            3,
+        ),
+    ];
+    for &(registry, name, path, body, count) in cases {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = server.local_addr().unwrap().port().to_string();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines();
+                assert_eq!(
+                    lines.next().unwrap().unwrap(),
+                    format!("GET {path} HTTP/1.1")
+                );
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                socket.write_all(body).unwrap();
+            });
+            let result = cargo_bin_cmd!("upkeep")
+                .args(["inspect", registry, name, "--replay-port", &port])
+                .assert()
+                .success();
+            let rows: Vec<serde_json::Value> =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            assert_eq!(rows.len(), count);
+        });
+    }
+}

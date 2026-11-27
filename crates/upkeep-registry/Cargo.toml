@@ -17,3 +17,5 @@ thiserror.workspace = true
 pep508_rs.workspace = true
 jiff.workspace = true
 ureq.workspace = true
+semver.workspace = true
+url.workspace = true

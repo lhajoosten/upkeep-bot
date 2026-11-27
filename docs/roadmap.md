@@ -24,3 +24,13 @@ The first milestone is complete. The inspect command supports both registries, b
 | Additional platforms | Run a second Git provider through the same dry-run and reconciliation scenarios before extracting shared interfaces. |
 
 Implement reviewable planning against the registry and discovery results next. Each subsequent stage consumes the preceding stage through its public interface.
+
+## GitHub issue sequence
+
+The open specifications supply the detailed acceptance criteria for these milestones.
+
+1. Finish public registry evidence in #19. Add inventory and coverage (#31) and explicit private-feed routing (#30) as separate increments.
+2. Use the package policy in #20 and local preview contract in #29 for the first reviewable plans. Apply #32 exceptions and #24 grouping after individual candidates can be explained.
+3. Implement isolated change preparation (#21) before publishing patches. Supply structured PR context (#22) and verified remediation evidence (#25).
+4. Rehearse Azure delivery (#23), then scheduling (#27), reconciliation (#33), rollout controls (#34) and notifications (#26).
+5. Use #28 for additional platform adapters. Deliver pinned workflow and template updates (#43) through the same discovery, planning and delivery contracts.

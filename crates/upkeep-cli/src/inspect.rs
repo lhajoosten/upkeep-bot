@@ -14,6 +14,8 @@ use upkeep_registry::{
 enum Registry {
     Npm,
     Pypi,
+    #[value(name = "crates-io")]
+    Cargo,
 }
 
 #[derive(clap::Args)]
@@ -25,6 +27,9 @@ pub(super) struct Args {
     /// Read the registry response body from standard input.
     #[arg(long)]
     stdin: bool,
+    /// Replay the registry GET against a recording server on 127.0.0.1.
+    #[arg(long, conflicts_with = "stdin")]
+    replay_port: Option<u16>,
     /// Evaluate publication times at this instant (defaults to now).
     #[arg(long)]
     as_of: Option<Timestamp>,
@@ -38,6 +43,8 @@ struct Row {
     version: String,
     publication_times: Vec<Option<String>>,
     age: ReleaseAge,
+    availability: &'static str,
+    source: Option<std::sync::Arc<str>>,
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
@@ -50,14 +57,17 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
             .map_err(|_| Failure::new(4, "cannot read registry response"))?;
         body
     } else {
+        use upkeep_registry::fetch::Registry as Endpoint;
         match args.registry {
-            Registry::Npm => upkeep_registry::fetch::npm(&args.package),
-            Registry::Pypi => upkeep_registry::fetch::pypi(&args.package),
+            Registry::Npm => Endpoint::Npm,
+            Registry::Pypi => Endpoint::Pypi,
+            Registry::Cargo => Endpoint::Cargo,
         }
+        .fetch(&args.package, args.replay_port)
         .map_err(|error| Failure::new(4, error.to_string()))?
     };
     let now = args.as_of.unwrap_or_else(Timestamp::now);
-    let row = |version, publication_times: Vec<Option<String>>| Row {
+    let row = |version, publication_times: Vec<Option<String>>, availability, source| Row {
         age: assess(
             publication_times.iter().map(Option::as_deref),
             now,
@@ -65,17 +75,51 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         ),
         version,
         publication_times,
+        availability,
+        source,
     };
     let rows: Vec<Row> = match args.registry {
+        Registry::Cargo => upkeep_registry::cargo::parse_releases(&args.package, &body)
+            .map_err(|e| Failure::new(4, e.to_string()))?
+            .into_iter()
+            .map(|r| {
+                row(
+                    r.version.to_string(),
+                    vec![r.published_at],
+                    if r.yanked { "yanked" } else { "available" },
+                    r.source,
+                )
+            })
+            .collect(),
         Registry::Npm => npm::parse_releases(&args.package, &body)
             .map_err(|e| Failure::new(4, e.to_string()))?
             .into_iter()
-            .map(|r| row(r.published_version, vec![r.published_at]))
+            .map(|r| {
+                row(
+                    r.published_version,
+                    vec![r.published_at],
+                    "available",
+                    r.source.map(Into::into),
+                )
+            })
             .collect(),
-        Registry::Pypi => pypi::parse_releases(&args.package, &body)
+        Registry::Pypi => pypi::inspect_releases(&args.package, &body)
             .map_err(|e| Failure::new(4, e.to_string()))?
             .into_iter()
-            .map(|r| row(r.published_version, r.uploads))
+            .map(|r| {
+                row(
+                    r.published_version,
+                    r.uploads,
+                    if r.yanked {
+                        "yanked"
+                    } else if !r.has_files {
+                        "no_files"
+                    } else {
+                        "available"
+                    },
+                    r.source,
+                )
+            })
             .collect(),
     };
     let mut stdout = io::stdout().lock();

@@ -10,6 +10,15 @@ pub enum FetchError {
     /// Unsupported package identifier.
     #[error("invalid registry package name")]
     InvalidName,
+    /// Registry has no such package.
+    #[error("package missing from registry")]
+    Missing,
+    /// A response crossed the body-size budget.
+    #[error("registry response exceeds the 8 MiB limit")]
+    TooLarge,
+    /// A deadline, throttle or server failure may clear on retry.
+    #[error("temporary registry failure")]
+    Temporary,
     /// Registry was unreachable or rejected the request.
     #[error("registry request failed")]
     Request,
@@ -40,44 +49,149 @@ fn npm_path(name: &str) -> Result<String, FetchError> {
     Err(FetchError::InvalidName)
 }
 
+/// Public registry endpoint and its package-path conventions.
+#[derive(Debug, Copy, Clone)]
+pub enum Registry {
+    /// npm full packument.
+    Npm,
+    /// PyPI project JSON.
+    Pypi,
+    /// crates.io package detail.
+    Cargo,
+}
+
+impl Registry {
+    fn endpoint(self, name: &str) -> Result<(&'static str, String), FetchError> {
+        match self {
+            Self::Npm => Ok((
+                "https://registry.npmjs.org",
+                format!("/{}", npm_path(name)?),
+            )),
+            Self::Pypi => {
+                let name: PackageName = name.parse().map_err(|_| FetchError::InvalidName)?;
+                Ok(("https://pypi.org", format!("/pypi/{name}/json")))
+            }
+            Self::Cargo
+                if !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) =>
+            {
+                Ok(("https://crates.io", format!("/api/v1/crates/{name}")))
+            }
+            Self::Cargo => Err(FetchError::InvalidName),
+        }
+    }
+
+    /// Fetch metadata from the public origin or a loopback-only recording server.
+    pub fn fetch(self, name: &str, replay_port: Option<u16>) -> Result<Vec<u8>, FetchError> {
+        let (origin, path) = self.endpoint(name)?;
+        let url = match replay_port {
+            Some(port) => format!("http://127.0.0.1:{port}{path}"),
+            None => format!("{origin}{path}"),
+        };
+        get(&url, Duration::from_secs(15))
+    }
+}
+
 /// Fetch full npm metadata, including its publication-time map.
 pub fn npm(name: &str) -> Result<Vec<u8>, FetchError> {
-    get(
-        &format!("https://registry.npmjs.org/{}", npm_path(name)?),
-        Duration::from_secs(15),
-    )
+    Registry::Npm.fetch(name, None)
 }
 
 /// Fetch PyPI project metadata under the normalized project identity.
 pub fn pypi(name: &str) -> Result<Vec<u8>, FetchError> {
-    let name: PackageName = name.parse().map_err(|_| FetchError::InvalidName)?;
-    get(
-        &format!("https://pypi.org/pypi/{name}/json"),
-        Duration::from_secs(15),
-    )
+    Registry::Pypi.fetch(name, None)
+}
+
+fn transport_error(error: ureq::Error) -> FetchError {
+    match error {
+        ureq::Error::StatusCode(404) => FetchError::Missing,
+        ureq::Error::BodyExceedsLimit(_) => FetchError::TooLarge,
+        ureq::Error::Timeout(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::StatusCode(408 | 429 | 500..=599) => FetchError::Temporary,
+        ureq::Error::Io(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            FetchError::Temporary
+        }
+        _ => FetchError::Request,
+    }
 }
 
 fn get(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .proxy(None)
-        .max_redirects(0)
-        .build()
-        .new_agent();
-    let mut response = agent
-        .get(url)
-        .header("Accept", "application/json")
-        .call()
-        .map_err(|_| FetchError::Request)?;
-    if response.status().as_u16() != 200 {
-        return Err(FetchError::Request);
+    let deadline = std::time::Instant::now() + timeout;
+    let request = |remaining| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(remaining))
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .new_agent()
+            .get(url)
+            .header("Accept", "application/json")
+            .header(
+                "User-Agent",
+                "upkeep (https://github.com/lhajoosten/upkeep-bot)",
+            )
+            .call()
+            .map_err(transport_error)
+    };
+    let mut response = request(timeout)?;
+    // Retry one transient gateway failure within the original wall-clock budget.
+    // Leave server-directed backoff to the caller's next scheduled run.
+    if matches!(response.status().as_u16(), 502..=504)
+        && !response.headers().contains_key("Retry-After")
+    {
+        drop(response);
+        let wait = Duration::from_millis(100);
+        if deadline.saturating_duration_since(std::time::Instant::now()) <= wait {
+            return Err(FetchError::Temporary);
+        }
+        std::thread::sleep(wait);
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or(FetchError::Temporary)?;
+        response = request(remaining)?;
     }
+    if response.status().as_u16() != 200 {
+        return Err(transport_error(ureq::Error::StatusCode(
+            response.status().as_u16(),
+        )));
+    }
+    if response
+        .headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_METADATA_BYTES as u64)
+    {
+        return Err(FetchError::TooLarge);
+    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
     response
         .body_mut()
-        .with_config()
-        .limit(MAX_METADATA_BYTES as u64)
-        .read_to_vec()
-        .map_err(|_| FetchError::Body)
+        .as_reader()
+        .take(MAX_METADATA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| match transport_error(e.into()) {
+            FetchError::Request => FetchError::Body,
+            other => other,
+        })?;
+    if bytes.len() > MAX_METADATA_BYTES {
+        return Err(FetchError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -155,17 +269,45 @@ mod tests {
     }
 
     #[test]
+    fn retries_gateway_failure_once() -> Result<(), Box<dyn std::error::Error>> {
+        let server = TcpListener::bind(("127.0.0.1", 0))?;
+        let addr = server.local_addr()?;
+        let handle = thread::spawn(move || -> std::io::Result<()> {
+            for status in ["503 Unavailable", "200 OK"] {
+                let (mut stream, _) = server.accept()?;
+                for line in BufReader::new(&stream).lines() {
+                    if line?.is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+                )?;
+            }
+            Ok(())
+        });
+        let data = get(&format!("http://{addr}/package"), Duration::from_secs(3))?;
+        handle.join().map_err(|_| "fixture server failed")??;
+        assert_eq!(data, b"[]");
+        Ok(())
+    }
+
+    #[test]
     fn rejects_non_success_oversize_and_stalled_body() -> Result<(), Box<dyn std::error::Error>> {
         assert!(matches!(
             replay("404 Not Found", 0, b"", false)?,
-            Err(FetchError::Request)
+            Err(FetchError::Missing)
         ));
         assert!(matches!(
             replay("200 OK", MAX_METADATA_BYTES + 1, b"", false)?,
-            Err(FetchError::Body)
+            Err(FetchError::TooLarge)
         ));
         let start = std::time::Instant::now();
-        assert!(replay("200 OK", 1, b"", true)?.is_err());
+        assert!(matches!(
+            replay("200 OK", 1, b"", true)?,
+            Err(FetchError::Temporary)
+        ));
         assert!(start.elapsed() < Duration::from_secs(3));
         Ok(())
     }

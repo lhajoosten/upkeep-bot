@@ -48,3 +48,5 @@ node-semver = "2.2.0"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 upkeep-registry = { version = "0.1.0", path = "crates/upkeep-registry" }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+semver = "1.0.28"
+url = "2.5.9"
