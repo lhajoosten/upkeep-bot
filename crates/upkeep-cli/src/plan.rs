@@ -417,6 +417,10 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     }
     entries.sort_by_key(|entry| entry.declaration);
     let complete = scan.diagnostics.is_empty()
+        && inventory
+            .diagnostics
+            .iter()
+            .all(|d| d.diagnostic.code == upkeep_core::DiagnosticCode::MissingLockfile)
         && entries.iter().all(|e| e.matched_groups.len() <= 1)
         && !entries.iter().any(|e| {
             matches!(
@@ -498,7 +502,11 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 )
                 .map_err(write_error)?;
             }
-            for diagnostic in &scan.diagnostics {
+            for diagnostic in scan
+                .diagnostics
+                .iter()
+                .chain(inventory.diagnostics.iter().map(|d| &d.diagnostic))
+            {
                 writeln!(out, "{:?} — {:?}", diagnostic.manifest, diagnostic.message)
                     .map_err(write_error)?;
             }

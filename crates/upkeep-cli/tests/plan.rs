@@ -356,3 +356,24 @@ fn absent_optional_peer_has_no_update_even_with_an_exact_requirement() {
     assert_eq!(report["entries"][0]["action"], "not_installed");
     assert!(report["entries"][0].get("target").is_none());
 }
+
+#[test]
+fn broken_lockfile_in_empty_project_marks_preview_incomplete() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    fs::write(root.path().join("package-lock.json"), "{").unwrap();
+    let run = |format| {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args(["plan", "--stdin", "--format", format])
+            .write_stdin("{}")
+            .assert()
+            .code(4)
+    };
+    let json = run("json");
+    let report: Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
+    assert_eq!(report["complete"], false);
+    assert_eq!(report["entries"], json!([]));
+    let human = run("human");
+    assert!(String::from_utf8_lossy(&human.get_output().stdout).contains("invalid npm lockfile"));
+}
