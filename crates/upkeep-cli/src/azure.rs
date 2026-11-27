@@ -11,13 +11,20 @@ use std::{
 
 #[derive(ClapArgs)]
 #[group(id = "AzurePreview")]
+pub(super) struct PreviewArgs {
+    /// Check remote base, source ref and active pull requests using read-only requests.
+    #[arg(long)]
+    pub(super) inspect: bool,
+    #[command(flatten)]
+    pub(super) delivery: Args,
+}
+
+#[derive(ClapArgs)]
+#[group(id = "AzureDelivery")]
 pub(super) struct Args {
     /// Operator-owned target descriptor with organization, project ID, repository ID and base branch.
     #[arg(long)]
     target: Option<PathBuf>,
-    /// Check remote base, source ref and active pull requests using read-only requests.
-    #[arg(long)]
-    inspect: bool,
     /// Replay Azure responses on loopback without credentials.
     #[arg(long)]
     replay_port: Option<u16>,
@@ -64,8 +71,16 @@ fn branch_name(branch: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_/.".contains(&b))
 }
 
-pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
-    if args.replay_port.is_some() && !publish && !args.inspect {
+pub(super) enum Operation {
+    OfflinePreview,
+    Inspect,
+    Publish,
+}
+
+pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
+    let publish = matches!(operation, Operation::Publish);
+    let inspect = matches!(operation, Operation::Inspect);
+    if args.replay_port.is_some() && !publish && !inspect {
         return Err(Failure::new(5, "replay requires remote inspection"));
     }
     let target_path = args
@@ -132,7 +147,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     );
     let base = format!("refs/heads/{}", target.branch);
     let draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
-    let remote = if publish || args.inspect {
+    let remote = if publish || inspect {
         Some(remote::Remote::new(&target, args.replay_port)?)
     } else {
         None
