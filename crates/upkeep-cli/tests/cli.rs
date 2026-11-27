@@ -444,3 +444,68 @@ fn inspect_distinguishes_fileless_and_yanked_python_releases() {
     assert_eq!(rows[2]["availability"], "available");
     assert_eq!(rows[2]["source"], "https://example.org/project");
 }
+
+#[test]
+fn cli_replays_the_three_registry_http_contracts() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+    let cases: &[(&str, &str, &str, &[u8], usize)] = &[
+        (
+            "npm",
+            "is-number",
+            "/is-number",
+            include_bytes!("../../../tests/fixtures/registry/npm/is-number.json"),
+            3,
+        ),
+        (
+            "pypi",
+            "SampleProject",
+            "/pypi/sampleproject/json",
+            include_bytes!("../../../tests/fixtures/registry/pypi/sampleproject.json"),
+            2,
+        ),
+        (
+            "crates-io",
+            "foo_show",
+            "/api/v1/crates/foo_show",
+            include_bytes!("../../../tests/fixtures/registry/cargo/foo_show.json"),
+            3,
+        ),
+    ];
+    for &(registry, name, path, body, count) in cases {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = server.local_addr().unwrap().port().to_string();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines();
+                assert_eq!(
+                    lines.next().unwrap().unwrap(),
+                    format!("GET {path} HTTP/1.1")
+                );
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                socket.write_all(body).unwrap();
+            });
+            let result = cargo_bin_cmd!("upkeep")
+                .args(["inspect", registry, name, "--replay-port", &port])
+                .assert()
+                .success();
+            let rows: Vec<serde_json::Value> =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            assert_eq!(rows.len(), count);
+        });
+    }
+}

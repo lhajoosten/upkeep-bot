@@ -27,6 +27,9 @@ pub(super) struct Args {
     /// Read the registry response body from standard input.
     #[arg(long)]
     stdin: bool,
+    /// Replay the registry GET against a recording server on 127.0.0.1.
+    #[arg(long, conflicts_with = "stdin")]
+    replay_port: Option<u16>,
     /// Evaluate publication times at this instant (defaults to now).
     #[arg(long)]
     as_of: Option<Timestamp>,
@@ -54,11 +57,13 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
             .map_err(|_| Failure::new(4, "cannot read registry response"))?;
         body
     } else {
+        use upkeep_registry::fetch::Registry as Endpoint;
         match args.registry {
-            Registry::Cargo => upkeep_registry::fetch::cargo(&args.package),
-            Registry::Npm => upkeep_registry::fetch::npm(&args.package),
-            Registry::Pypi => upkeep_registry::fetch::pypi(&args.package),
+            Registry::Npm => Endpoint::Npm,
+            Registry::Pypi => Endpoint::Pypi,
+            Registry::Cargo => Endpoint::Cargo,
         }
+        .fetch(&args.package, args.replay_port)
         .map_err(|error| Failure::new(4, error.to_string()))?
     };
     let now = args.as_of.unwrap_or_else(Timestamp::now);

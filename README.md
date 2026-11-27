@@ -53,3 +53,5 @@ upkeep inspect pypi sampleproject --stdin --as-of 2024-11-07T00:00:00Z --minimum
 Online inspection uses a direct HTTPS request with a 15-second deadline and an 8 MiB body limit. Local discovery remains offline.
 
 Use `upkeep inspect crates-io <crate-name>` for explicit Cargo registry lookup. All three registries report source links from package metadata when a credential-free HTTPS repository URL is supplied. The CLI reports unavailable releases separately from timestamp eligibility. Check both `availability` and `age` when evaluating a version. PyPI distinguishes empty releases from fully yanked ones. Cargo inspection does not require a Cargo manifest.
+
+To run HTTP contract tests against recorded responses, pass `--replay-port PORT` to `inspect`. The client sends its normal registry request path to the IPv4 loopback server. Each lookup runs synchronously with one 15-second total budget. A 502, 503 or 504 response without a Retry-After header permits one retry within that budget.
