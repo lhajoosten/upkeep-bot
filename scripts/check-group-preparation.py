@@ -73,6 +73,22 @@ def rehearse(cli, image, root):
     assert preview["title"] == "Update dependency group tools"
     assert preview["body"].count("Release notes unavailable") == 3
     assert "Offline resolution verified" in preview["body"]
+    azure_target = root / "azure-target.json"
+    target = {"organization":"fixture","project_id":"00000000-0000-4000-8000-000000000001",
+              "repository_id":"00000000-0000-4000-8000-000000000002","branch":"main"}
+    azure_target.write_text(json.dumps(target))
+    delivery = [cli, "azure-preview", "--report", report_file, "--patch", output, "--target", azure_target]
+    request = json.loads(run(*delivery, cwd=repo))
+    assert request == json.loads(run(*delivery, cwd=repo))
+    assert request["expected_base"] == run("git","rev-parse","HEAD",cwd=repo).strip()
+    assert request["pull_request"]["title"] == preview["title"]
+    assert request["pull_request"]["description"] == preview["body"]
+    assert request["pull_request"]["isDraft"] and request["pull_request"]["targetRefName"] == "refs/heads/main"
+    branch = request["pull_request"]["sourceRefName"]
+    assert branch.startswith("refs/heads/upkeep/")
+    target["branch"] = "release/maintenance"
+    azure_target.write_text(json.dumps(target))
+    assert json.loads(run(*delivery, cwd=repo))["pull_request"]["sourceRefName"] != branch
     template = root / "template.json"
     template.write_text(json.dumps({"title": "deps - {{summary}}", "body": "{{validation}}\n{{updates}}"}))
     assert json.loads(run(*render, "--template", template, cwd=repo))["title"] == "deps - Update dependency group tools"

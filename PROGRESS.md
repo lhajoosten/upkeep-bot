@@ -13,3 +13,5 @@ For #21, individual npm and Python changes passed offline resolver rehearsals fo
 Grouped preparation for #21 and #24 passed a reproducible two-project uv rehearsal. The group contained two exact declarations and one range. An unavailable wheel in the second project blocked the group and preserved both checkouts. After seeding the wheel, one patch applied cleanly and all three resolved versions matched the group. Platform PR reconciliation remains open.
 
 For #22, the public CLI rendered default and custom PR text from an actual grouped preparation report and patch. The rehearsal rejected a modified patch and an unknown template placeholder. Advisory context depends on #25 and publication depends on #23.
+
+For #23, the Azure preview reuses verified PR rendering and binds its draft request to an explicit Azure repository, base branch and logical update identity. Remote ownership checks, branch writes, retry recovery and PR reconciliation remain open.

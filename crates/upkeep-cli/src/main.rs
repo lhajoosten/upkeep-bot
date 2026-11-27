@@ -1,4 +1,5 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
+mod azure;
 mod inspect;
 mod plan;
 mod pr_context;
@@ -33,6 +34,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Preview Azure Repos delivery for a verified patch using an explicit target.
+    AzurePreview(azure::Args),
     /// Preview the title and description of a verified dependency update PR.
     RenderPr(pr_context::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
@@ -109,6 +112,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::AzurePreview(args) => azure::preview(args),
         Command::RenderPr(args) => pr_context::run(args),
         Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Plan(args) => plan::run(args, cli.config),
