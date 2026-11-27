@@ -36,3 +36,29 @@
 - Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-features`, and `cargo build --workspace --release`. Run `cargo deny --locked check` for dependency policy as well. Report only actual results and explicit blockers.
 - Update README/configuration documentation when behavior changes. Record durable choices as concise ADRs in `docs/decisions/`; distinguish implemented capabilities from roadmap items.
 - Use the relevant available workflow skill selectively for debugging, reviews, PR writing, documentation routing, or handoffs; load only the needed references.
+
+## Pull Requests
+
+Follow the repository's pull request template.
+
+- Use Conventional Commits syntax for pull request titles.
+- Explain the motivation and intended outcome.
+- Describe significant behavioural and architectural changes.
+- Avoid restating the Git diff or listing every modified file.
+- Report verification commands and their actual results.
+- Disclose failed checks, unverified behaviour and known limitations.
+- Explicitly identify breaking changes and migration requirements.
+- Never mark checklist items as completed without supporting evidence.
+- Do not claim successful verification based on assumptions.
+- Keep descriptions concise, factual and free of promotional language.
+- Exclude unrelated implementation details and conversational commentary.
+
+### Example PR titles
+
+- feat(skills): introduce autonomous delivery skill
+- fix(install): prevent overwriting existing configuration
+- refactor(validation): simplify skill discovery
+- test(architecture): enforce module boundaries
+- docs(contributing): establish engineering conventions
+- chore(deps): update development dependencies
+- perf(discovery): reduce redundant filesystem traversal

@@ -1,20 +1,33 @@
 ## Summary
 
-Describe what changed and why. Use a scoped conventional PR title, such as `feat(registry): inspect npm releases`.
+<!-- Describe what changed and why. Include relevant context. -->
 
-<!--
-Optional release context. To include it, remove the surrounding comment and complete the block.
-Fill in the summary and impact. Use `internal` for changes outside user-facing release notes. Set `required_action` to a string when readers must take action.
+## Changes
 
-```release-log
-version: 1
-audience: users
-summary: ""
-impact: ""
-required_action: null
-```
--->
+<!-- List the significant changes. Focus on behaviour rather than individual files. -->
 
-## Verification
+-
 
-List the checks you ran and their results.
+## Validation
+
+<!-- Describe how the changes were verified. Include relevant tests, commands and results. -->
+
+-
+
+## Risks & Impact
+
+<!-- Describe breaking changes, architectural implications, migrations or potential regressions. Write "None" if not applicable. -->
+
+## Related Issues
+
+<!-- Reference related issues or work items. -->
+
+## Checklist
+
+- [ ] Changes are within the intended scope.
+- [ ] Implementation follows established architectural and coding conventions.
+- [ ] No unnecessary complexity, duplication or dependencies introduced.
+- [ ] Relevant tests have been added or updated.
+- [ ] Applicable quality checks pass.
+- [ ] Documentation has been updated where necessary.
+- [ ] Changes have been self-reviewed.
