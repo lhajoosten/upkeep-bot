@@ -320,6 +320,20 @@ fn select<'a>(
     Ok(projects)
 }
 
+fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
+    if candidate.group != planned.group
+        || candidate.name != planned.name
+        || candidate.ecosystem != planned.ecosystem
+    {
+        return false;
+    }
+    if planned.ecosystem == Ecosystem::Npm || candidate.requirement == planned.requirement {
+        return true;
+    }
+    let parse = |dep: &Dependency| dep.requirement.parse::<pep508_rs::Requirement>().ok();
+    matches!((parse(candidate), parse(planned)), (Some(a), Some(b)) if a.marker == b.marker && a.extras == b.extras)
+}
+
 fn other_direct_versions(
     inventory: &upkeep_core::Inventory,
     changes: &[Change],
@@ -327,11 +341,7 @@ fn other_direct_versions(
     let mut versions = BTreeMap::<Dependency, Vec<String>>::new();
     for record in &inventory.resolved {
         for dep in &record.declarations {
-            if !changes.iter().any(|c| {
-                c.dep.name == dep.name
-                    && c.dep.group == dep.group
-                    && (c.dep.requirement == dep.requirement || !c.lock_only)
-            }) {
+            if !changes.iter().any(|c| same_declaration(dep, c.dep)) {
                 versions
                     .entry(dep.clone())
                     .or_default()
@@ -458,7 +468,7 @@ fn prepare_project(
             final_state.resolved.iter().any(|r| {
                 r.name == c.dep.name
                     && r.version == c.target
-                    && r.declarations.iter().any(|d| d.group == c.dep.group)
+                    && r.declarations.iter().any(|d| same_declaration(d, c.dep))
             })
         })
     {
@@ -480,4 +490,34 @@ fn prepare_project(
             .map_err(|_| fail("cannot stage verified patch"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partitioned_python_declarations_retain_their_identity_after_editing() {
+        let dep = |requirement: &str| Dependency {
+            manifest: "pyproject.toml".into(),
+            group: "project".into(),
+            name: "widget".into(),
+            ecosystem: Ecosystem::Python,
+            requirement: requirement.into(),
+            constraint: None,
+        };
+        let original = dep("widget[cli]==1.0; python_version < '3.12'");
+        assert!(same_declaration(
+            &original,
+            &dep("widget[cli]==1.1; python_version < '3.12'")
+        ));
+        assert!(!same_declaration(
+            &original,
+            &dep("widget[cli]==1.1; python_version >= '3.12'")
+        ));
+        assert!(!same_declaration(
+            &original,
+            &dep("widget==1.1; python_version < '3.12'")
+        ));
+    }
 }
