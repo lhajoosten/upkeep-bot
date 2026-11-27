@@ -1352,6 +1352,7 @@ dependencies = [
  "cap-std",
  "node-semver",
  "pep508_rs",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

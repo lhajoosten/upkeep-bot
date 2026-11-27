@@ -61,3 +61,7 @@ updates:
 ```
 
 For exact pins the planner reports the highest eligible candidate in each update category. The first, second and third numeric component changes map to major, minor and patch even below 1.0. Special PEP 440 transitions and numeric versions with more than three components use the other policy. The default reports them for review. Range declarations without a resolution baseline show the best matching candidate and a missing-baseline decision. Group filters match declaration sections.
+
+### Named update groups
+
+Under `updates.groups`, give each rule a name, an `ecosystem` of `npm` or `python`, and a nonempty list of `packages`. Optional `exclude` patterns remove package names. Optional `manifests` patterns restrict the repository-relative path. A pattern is literal text with at most one `*`, matching zero or more characters including slashes. Rules apply to proposed updates after category and package policy. Overlapping rules produce an incomplete preview with all matching names.

@@ -31,12 +31,26 @@ pub(super) fn issue(path: &Path, code: DiagnosticCode, message: &str) -> Diagnos
     }
 }
 
+fn sha256(input: &str) -> String {
+    use std::fmt::Write;
+    let hash = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in hash.as_ref() {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
 /// Collect declarations and package-lock v2/v3 resolutions without executing a manager.
 pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanError> {
     let (root_path, root) = super::open_root(path)?;
-    let discovery = scan_directory(&root, root_path, options)?;
+    let mut input_sha256 = BTreeMap::new();
+    let discovery = scan_directory(&root, root_path, options, |path, body| {
+        input_sha256.insert(path.to_owned(), sha256(body));
+    })?;
     let mut result = Inventory {
         discovery,
+        input_sha256,
         ..Inventory::default()
     };
     if !options.python {
@@ -48,6 +62,12 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         result.excluded_ecosystems.push(upkeep_core::Ecosystem::Npm);
     }
     for manifest in &result.discovery.manifests {
+        let mut note = |diagnostic| {
+            result.diagnostics.push(upkeep_core::InventoryDiagnostic {
+                owner: manifest.clone(),
+                diagnostic,
+            })
+        };
         let python = manifest.file_name().is_some_and(|n| n == "pyproject.toml");
         let lockfile = manifest.with_file_name(if python {
             "uv.lock"
@@ -71,7 +91,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
             match root.symlink_metadata(&adjacent) {
                 Ok(_) => {
                     conflict = true;
-                    result.diagnostics.push(issue(
+                    note(issue(
                         &adjacent,
                         DiagnosticCode::Unsupported,
                         "unsupported or competing lockfile; resolution owner is unverified",
@@ -80,7 +100,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => {
                     conflict = true;
-                    result.diagnostics.push(issue(
+                    note(issue(
                         &adjacent,
                         DiagnosticCode::Filesystem,
                         "cannot inspect possible lockfile",
@@ -93,15 +113,15 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         }
         match root.symlink_metadata(&lockfile) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                result.diagnostics.push(issue(
+                note(issue(
                     manifest,
-                    DiagnosticCode::Unsupported,
+                    DiagnosticCode::MissingLockfile,
                     "no supported adjacent lockfile; resolution ownership unresolved",
                 ));
                 continue;
             }
             Err(_) => {
-                result.diagnostics.push(issue(
+                note(issue(
                     &lockfile,
                     DiagnosticCode::Filesystem,
                     "cannot inspect lockfile",
@@ -120,20 +140,26 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         let records = read_manifest(&root, &lockfile)
             .map_err(|(code, msg)| issue(&lockfile, code, msg))
             .and_then(|body| {
+                result.input_sha256.insert(lockfile.clone(), sha256(&body));
                 let remaining = MAX_RECORDS.saturating_sub(result.resolved.len());
+                let manifest_body = read_manifest(&root, manifest)
+                    .map_err(|(code, msg)| issue(manifest, code, msg))?;
+                if result.input_sha256.get(manifest) != Some(&sha256(&manifest_body)) {
+                    return Err(issue(
+                        manifest,
+                        DiagnosticCode::Filesystem,
+                        "manifest changed during inventory",
+                    ));
+                }
                 if python {
-                    super::uv_inventory::parse(&root, &lockfile, &body, &deps, remaining)
+                    super::uv_inventory::parse(&lockfile, &body, &manifest_body, &deps, remaining)
                 } else {
-                    {
-                        let manifest_body = read_manifest(&root, manifest)
-                            .map_err(|(code, msg)| issue(manifest, code, msg))?;
-                        parse(&lockfile, &body, &manifest_body, &deps, remaining)
-                    }
+                    parse(&lockfile, &body, &manifest_body, &deps, remaining)
                 }
             });
         match records {
             Ok(records) => result.resolved.extend(records),
-            Err(error) => result.diagnostics.push(error),
+            Err(error) => note(error),
         }
     }
     result.lockfiles.sort();

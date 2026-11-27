@@ -69,10 +69,55 @@ pub(crate) struct Updates {
     defaults: Overrides,
     python: BTreeMap<String, Overrides>,
     npm: BTreeMap<String, Overrides>,
+    groups: BTreeMap<String, Group>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    ecosystem: String,
+    packages: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    #[serde(default)]
+    manifests: Vec<String>,
+}
+
+fn matches(pattern: &str, value: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((prefix, suffix)) => value
+            .strip_prefix(prefix)
+            .is_some_and(|tail| tail.ends_with(suffix)),
+        None => pattern == value,
+    }
 }
 
 impl Updates {
     pub(super) fn normalize(&mut self) -> Result<(), super::ConfigError> {
+        for (name, group) in &self.groups {
+            if name.is_empty()
+                || name.len() > 80
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                || !matches!(group.ecosystem.as_str(), "python" | "npm")
+                || group.packages.is_empty()
+                || group
+                    .packages
+                    .iter()
+                    .chain(&group.exclude)
+                    .chain(&group.manifests)
+                    .any(|p| {
+                        p.is_empty()
+                            || p.len() > 512
+                            || p.matches('*').count() > 1
+                            || p.contains(['?', '[', ']'])
+                            || p.chars().any(char::is_control)
+                    })
+            {
+                return Err(super::ConfigError::UpdateGroup);
+            }
+        }
         for (name, rule) in std::mem::take(&mut self.python) {
             let name: pep508_rs::PackageName = name
                 .parse()
@@ -82,6 +127,19 @@ impl Updates {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn groups(&self, ecosystem: &str, package: &str, manifest: &str) -> Vec<&str> {
+        self.groups
+            .iter()
+            .filter(|(_, g)| {
+                g.ecosystem == ecosystem
+                    && g.packages.iter().any(|p| matches(p, package))
+                    && !g.exclude.iter().any(|p| matches(p, package))
+                    && (g.manifests.is_empty() || g.manifests.iter().any(|p| matches(p, manifest)))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect()
     }
 
     pub(super) fn effective(&self, manager: &str, name: &str) -> Policy {

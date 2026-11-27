@@ -48,13 +48,15 @@ pub(super) struct Args {
 #[derive(Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Decision {
-    PinCandidate {
+    UpdateCandidate {
+        footprint: Footprint,
         target: String,
         category: UpdateKind,
         policy: Action,
         baseline: String,
     },
     RetainPin,
+    NotInstalled,
     MissingBaseline {
         candidate: Option<String>,
     },
@@ -64,9 +66,25 @@ enum Decision {
     },
 }
 
+#[derive(Serialize, Copy, Clone, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Footprint {
+    ManifestAndLockfile,
+    LockfileOnly,
+}
+
+#[derive(Serialize)]
+struct Resolution<'a> {
+    lockfile: &'a std::path::Path,
+    location: &'a str,
+    version: &'a str,
+}
+
 #[derive(Serialize)]
 struct Entry<'a> {
     declaration: &'a Dependency,
+    resolution: Option<Resolution<'a>>,
+    matched_groups: Vec<&'a str>,
     #[serde(flatten)]
     decision: Decision,
 }
@@ -128,6 +146,7 @@ fn releases(
 
 fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     pin: Option<&V>,
+    footprint: Footprint,
     candidates: impl Iterator<Item = (&'a V, &'a str)>,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
@@ -155,7 +174,8 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
             UpdateKind::Patch => policy.patch,
             _ => policy.other,
         };
-        results.push(Decision::PinCandidate {
+        results.push(Decision::UpdateCandidate {
+            footprint,
             target: name.to_owned(),
             baseline: pin.to_string(),
             category,
@@ -178,6 +198,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
 fn select(
     dep: &Dependency,
     releases: &Releases,
+    resolved: Option<&str>,
     args: &Args,
     now: Timestamp,
     policy: Policy,
@@ -205,8 +226,17 @@ fn select(
                     && (pin.is_some() || r.version.satisfies(&range))
                     && eligible_age(assess([r.published_at.as_deref()], now, args.minimum_days))
             });
+            let installed = resolved
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| invalid())?;
             decisions(
-                pin.as_ref(),
+                installed.as_ref().or(pin.as_ref()),
+                if pin.is_none() {
+                    Footprint::LockfileOnly
+                } else {
+                    Footprint::ManifestAndLockfile
+                },
                 best.map(|r| (&r.version, r.published_version.as_str())),
                 policy,
                 npm_update,
@@ -226,8 +256,17 @@ fn select(
                         args.minimum_days,
                     ))
             });
+            let installed = resolved
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| invalid())?;
             decisions(
-                pin.as_ref(),
+                installed.as_ref().or(pin.as_ref()),
+                if pin.is_none() {
+                    Footprint::LockfileOnly
+                } else {
+                    Footprint::ManifestAndLockfile
+                },
                 best.map(|r| (&r.version, r.published_version.as_str())),
                 policy,
                 python_update,
@@ -242,13 +281,41 @@ fn select(
     Ok(results)
 }
 
+/// Bind previews in Git checkouts to the current commit without invoking hooks or helpers.
+fn revision(root: &std::path::Path) -> Option<String> {
+    let gitdir = root.canonicalize().ok()?.join(".git");
+    if !gitdir.exists() {
+        return None;
+    }
+    let output = std::process::Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("--git-dir")
+        .arg(gitdir)
+        .args(["rev-parse", "--verify", "HEAD^{commit}"])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let id = std::str::from_utf8(&output.stdout).ok()?.trim();
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| id.to_owned())
+}
+
 pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
     let optional = config_path.is_none();
     let config = read_config(
         &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
         optional,
     )?;
-    let scan = upkeep_managers::scan_with_options(
+    let base_revision = revision(&args.path);
+    let inventory = upkeep_managers::inventory(
         &args.path,
         upkeep_managers::ScanOptions {
             python: config.python_enabled(),
@@ -256,6 +323,13 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         },
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
+    let scan = &inventory.discovery;
+    let mut locked = BTreeMap::<&Dependency, Vec<&upkeep_core::ResolvedPackage>>::new();
+    for record in &inventory.resolved {
+        for declaration in &record.declarations {
+            locked.entry(declaration).or_default().push(record);
+        }
+    }
     let catalog = args.stdin.then(catalog).transpose()?;
     let now = args.as_of.unwrap_or_else(Timestamp::now);
     let mut grouped = BTreeMap::new();
@@ -269,29 +343,85 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     }
     let mut entries = Vec::new();
     for ((ecosystem, name), deps) in grouped {
-        let all = releases(ecosystem, name, catalog.as_ref());
+        let mut releases_for_package = None;
         for declaration in deps {
-            let policy = config.policy(
-                match ecosystem {
-                    Ecosystem::Npm => "npm",
-                    Ecosystem::Python => "python",
-                },
-                name,
-            );
-            let decisions = match &all {
-                Ok(all) => select(declaration, all, &args, now, policy)?,
-                Err(error) => vec![Decision::Incomplete {
-                    reason: error.message.clone(),
+            let manager = match ecosystem {
+                Ecosystem::Npm => "npm",
+                Ecosystem::Python => "python",
+            };
+            let policy = config.policy(manager, name);
+            let manifest = declaration
+                .manifest
+                .iter()
+                .map(|s| s.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
+            let record = records.first().copied();
+            let owner_error = inventory.diagnostics.iter().find(|d| {
+                d.owner == declaration.manifest
+                    && d.diagnostic.code != upkeep_core::DiagnosticCode::MissingLockfile
+            });
+            let decisions = match (records, owner_error) {
+                (_, Some(error)) => vec![Decision::Incomplete {
+                    reason: error.diagnostic.message.clone(),
                 }],
+                ([_, _, ..], _) => vec![Decision::Incomplete {
+                    reason: "multiple locked installations match the declaration".into(),
+                }],
+                ([], None)
+                    if !inventory
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.owner == declaration.manifest) =>
+                {
+                    vec![Decision::NotInstalled]
+                }
+                _ => match releases_for_package
+                    .get_or_insert_with(|| releases(ecosystem, name, catalog.as_ref()))
+                {
+                    Ok(all) => select(
+                        declaration,
+                        all,
+                        record.map(|r| r.version.as_str()),
+                        &args,
+                        now,
+                        policy,
+                    )?,
+                    Err(error) => vec![Decision::Incomplete {
+                        reason: error.message.clone(),
+                    }],
+                },
             };
             entries.extend(decisions.into_iter().map(|decision| Entry {
                 declaration,
+                matched_groups: if matches!(
+                    decision,
+                    Decision::UpdateCandidate {
+                        policy: Action::Propose,
+                        ..
+                    }
+                ) {
+                    config.update_groups(manager, name, &manifest)
+                } else {
+                    Vec::new()
+                },
                 decision,
+                resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
+                    lockfile: &r.lockfile,
+                    location: &r.location,
+                    version: &r.version,
+                }),
             }));
         }
     }
     entries.sort_by_key(|entry| entry.declaration);
     let complete = scan.diagnostics.is_empty()
+        && inventory
+            .diagnostics
+            .iter()
+            .all(|d| d.diagnostic.code == upkeep_core::DiagnosticCode::MissingLockfile)
+        && entries.iter().all(|e| e.matched_groups.len() <= 1)
         && !entries.iter().any(|e| {
             matches!(
                 e.decision,
@@ -305,17 +435,23 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             #[derive(Serialize)]
             struct Report<'a> {
                 schema_version: u32,
+                base_revision: Option<String>,
+                input_sha256: &'a BTreeMap<PathBuf, String>,
                 complete: bool,
                 entries: &'a [Entry<'a>],
                 diagnostics: &'a [upkeep_core::Diagnostic],
+                inventory_diagnostics: &'a [upkeep_core::InventoryDiagnostic],
             }
             serde_json::to_writer_pretty(
                 &mut out,
                 &Report {
                     schema_version: 1,
+                    base_revision,
+                    input_sha256: &inventory.input_sha256,
                     complete,
                     entries: &entries,
                     diagnostics: &scan.diagnostics,
+                    inventory_diagnostics: &inventory.diagnostics,
                 },
             )
             .map_err(|_| Failure::new(1, "cannot write plan"))?;
@@ -329,13 +465,25 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             )
             .map_err(write_error)?;
             for entry in entries {
+                if !entry.matched_groups.is_empty() {
+                    let label = if entry.matched_groups.len() == 1 {
+                        "update group"
+                    } else {
+                        "ambiguous update groups"
+                    };
+                    writeln!(out, "{label} {:?}", entry.matched_groups).map_err(write_error)?;
+                }
                 let detail = match entry.decision {
-                    Decision::PinCandidate {
+                    Decision::UpdateCandidate {
                         target,
+                        footprint,
                         baseline,
                         category,
                         policy,
-                    } => format!("{baseline} -> {target} ({category:?}, {policy:?})"),
+                    } => {
+                        format!("{baseline} -> {target} ({category:?}, {policy:?}, {footprint:?})")
+                    }
+                    Decision::NotInstalled => "no active installation for this declaration".into(),
                     Decision::RetainPin => "retain pin".into(),
                     Decision::MissingBaseline { candidate } => candidate.map_or_else(
                         || "missing resolution baseline (no eligible candidate)".into(),
@@ -354,7 +502,11 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 )
                 .map_err(write_error)?;
             }
-            for diagnostic in &scan.diagnostics {
+            for diagnostic in scan
+                .diagnostics
+                .iter()
+                .chain(inventory.diagnostics.iter().map(|d| &d.diagnostic))
+            {
                 writeln!(out, "{:?} — {:?}", diagnostic.manifest, diagnostic.message)
                     .map_err(write_error)?;
             }

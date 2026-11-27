@@ -10,6 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+ring.workspace = true
 upkeep-core.workspace = true
 pep508_rs.workspace = true
 node-semver.workspace = true
