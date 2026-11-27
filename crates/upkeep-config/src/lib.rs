@@ -1,4 +1,7 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
+mod policy;
+use policy::Updates;
+pub use policy::{Action, Policy};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -11,6 +14,7 @@ pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Config {
     managers: Vec<String>,
+    updates: Updates,
 }
 
 #[derive(Deserialize)]
@@ -19,6 +23,8 @@ struct RawConfig {
     version: u32,
     #[serde(default = "default_managers")]
     managers: Vec<String>,
+    #[serde(default)]
+    updates: Updates,
 }
 
 fn default_managers() -> Vec<String> {
@@ -92,7 +98,13 @@ impl Config {
         }
         Ok(Self {
             managers: config.managers,
+            updates: config.updates,
         })
+    }
+
+    /// Effective policy for a normalized name in the given manager.
+    pub fn policy(&self, manager: &str, name: &str) -> Policy {
+        self.updates.effective(manager, name)
     }
 
     /// Whether Python discovery is enabled. An empty manager list disables it.
@@ -109,6 +121,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             managers: default_managers(),
+            updates: Updates::default(),
         }
     }
 }
