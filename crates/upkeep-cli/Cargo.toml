@@ -10,6 +10,8 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+node-semver.workspace = true
+pep508_rs.workspace = true
 upkeep-registry.workspace = true
 jiff.workspace = true
 serde = { workspace = true, features = ["rc"] }

@@ -1,5 +1,6 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod inspect;
+mod plan;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -29,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Produce a reviewable JSON update plan for a discovered repository.
+    Plan(plan::Args),
     /// Report registry releases and age eligibility as JSON.
     Inspect(inspect::Args),
     /// Create upkeep.yaml in the current directory.
@@ -93,6 +96,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::Plan(args) => plan::run(args, cli.config),
         Command::Inspect(args) => {
             if cli.config.is_some() {
                 return Err(Failure::new(2, "--config applies to check and scan"));
