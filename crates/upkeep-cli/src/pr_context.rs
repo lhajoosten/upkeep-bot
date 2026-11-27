@@ -11,12 +11,20 @@ use upkeep_core::Dependency;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Prepared {
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<PathBuf, FileEvidence>,
     pub schema_version: u32,
     pub base_revision: String,
     pub patch_sha256: String,
     pub resolver_image: String,
     pub update_group: Option<String>,
     pub updates: Vec<Member>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct FileEvidence {
+    pub before: String,
+    pub after: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,7 +45,7 @@ pub(super) struct Args {
     report: PathBuf,
     /// Verified Git patch emitted by the same run.
     #[arg(long)]
-    patch: PathBuf,
+    pub(super) patch: PathBuf,
     /// Optional repository JSON template containing title and body strings.
     #[arg(long)]
     template: Option<PathBuf>,

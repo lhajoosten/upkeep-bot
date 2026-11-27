@@ -1,4 +1,5 @@
 //! Deterministic Azure Repos delivery preview from trusted operator settings.
+mod files;
 mod remote;
 use super::{Failure, digest_bytes, pr_context};
 use clap::Args as ClapArgs;
@@ -20,6 +21,9 @@ pub(super) struct Args {
     /// Replay Azure responses on loopback without credentials.
     #[arg(long, requires = "inspect")]
     replay_port: Option<u16>,
+    /// Git checkout containing the prepared base revision.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
     #[command(flatten)]
     evidence: pr_context::Args,
 }
@@ -98,6 +102,7 @@ pub(super) fn preview(args: Args) -> Result<(), Failure> {
     {
         return Err(Failure::new(5, "Azure Repos requires a SHA-1 base commit"));
     }
+    let changes = files::apply(&args.path, &report, &args.evidence.patch)?;
     let key = serde_json::to_vec(&(&target, &identity))
         .map_err(|_| Failure::new(5, "invalid target identity"))?;
     let id = digest_bytes(&key);
@@ -117,7 +122,7 @@ pub(super) fn preview(args: Args) -> Result<(), Failure> {
         None
     };
     let preview = serde_json::json!({
-        "mode":"dry_run","observation":observation,"target":target,"expected_base":report.base_revision,"patch_sha256":report.patch_sha256,
+        "mode":"dry_run","files":changes.keys().collect::<Vec<_>>(),"observation":observation,"target":target,"expected_base":report.base_revision,"patch_sha256":report.patch_sha256,
         "pull_request_endpoint":endpoint,
         "pull_request":{"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true}
     });

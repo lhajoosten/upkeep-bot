@@ -128,6 +128,14 @@ def rehearse(cli, image, root):
     delivery = [cli, "azure-preview", "--report", report_file, "--patch", output, "--target", azure_target]
     request = json.loads(run(*delivery, cwd=repo))
     assert request == json.loads(run(*delivery, cwd=repo))
+    assert request["files"] == ["a/pyproject.toml", "a/uv.lock", "b/pyproject.toml", "b/uv.lock"]
+    evidence = json.loads(report_file.read_text())
+    altered = root / "incorrect-base.json"
+    evidence["files"]["b/uv.lock"]["before"] = "0"*64
+    altered.write_text(json.dumps(evidence))
+    bad_base = subprocess.run([cli,"azure-preview","--report",altered,"--patch",output,"--target",azure_target],
+                              cwd=repo, capture_output=True, text=True)
+    assert bad_base.returncode == 5 and "committed base" in bad_base.stderr
     assert request["expected_base"] == run("git","rev-parse","HEAD",cwd=repo).strip()
     assert request["pull_request"]["title"] == preview["title"]
     assert request["pull_request"]["description"] == preview["body"]

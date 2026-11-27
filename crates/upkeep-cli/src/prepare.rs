@@ -252,8 +252,31 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
                 }
             })
             .collect();
+        let mut files = BTreeMap::new();
+        for m in &updates {
+            let m: &super::pr_context::Member = m;
+            for path in [&m.declaration.manifest, &m.lockfile] {
+                if files.contains_key(path) {
+                    continue;
+                }
+                let before = plan
+                    .input_sha256
+                    .get(path)
+                    .ok_or_else(|| fail("missing preparation input"))?
+                    .clone();
+                let after = super::digest_bytes(
+                    &fs::read(scratch.path().join("b").join(path))
+                        .map_err(|_| fail("cannot read verified output"))?,
+                );
+                files.insert(
+                    path.clone(),
+                    super::pr_context::FileEvidence { before, after },
+                );
+            }
+        }
         let report = super::pr_context::Prepared {
             schema_version: 1,
+            files,
             base_revision: plan
                 .base_revision
                 .ok_or_else(|| fail("missing Git revision"))?,
