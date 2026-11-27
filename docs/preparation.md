@@ -1,6 +1,6 @@
 # Local change preparation
 
-Save a complete JSON plan from the root of a Git checkout. Select a proposed entry by its manifest, declaration group, package and target. The command supports individual and grouped npm and Python updates with an adjacent package-lock.json or uv.lock.
+Save a complete JSON plan from a trusted planning run at the root of a Git checkout. Select a proposed entry by its manifest, declaration group, package and target. The command supports individual and grouped npm and Python updates with an adjacent package-lock.json or uv.lock.
 
 ```sh
 upkeep plan --path . --format json > /tmp/update-plan.json
@@ -12,6 +12,8 @@ git apply --check /tmp/widget.patch
 ```
 
 The operator supplies a trusted, locally installed Linux image by its full sha256 image ID. The image must contain a POSIX shell, cp, and the selected manager. Python resolution also needs a compatible interpreter. Prepare requires Git and access to the local Docker socket. Use a dedicated cache outside the checkout containing the selected packages and their metadata. For npm, use npm's cache layout. For uv, use its cache or configure the pinned image to read a wheel index under /seed. Never place credentials in the image or cache.
+
+When planning with an explicit configuration file, supply the same configuration to prepare with `--config`. A changed configuration or a newly created default configuration makes the plan stale. Regenerate previews produced before configuration fingerprints were recorded.
 
 The CLI checks the Git revision and the SHA-256 of the plan inputs before staging two files in a new directory. The resolver runs as the staging directory owner with a read-only root filesystem, a read-only cache mount, network disabled, all capabilities dropped, one CPU, 512 MiB memory, 64 processes and a 90-second execution timeout. Its writable mounts are the staged project and a bounded temporary filesystem. npm lifecycle scripts and uv source builds are disabled.
 

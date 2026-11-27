@@ -1,5 +1,5 @@
 //! Consume a bound plan and emit a patch only after isolated resolution succeeds.
-use super::{Failure, plan::revision, resolver};
+use super::{Failure, config_snapshot, digest, plan::revision, resolver};
 use cap_std::{ambient_authority, fs::Dir};
 use clap::Args as ClapArgs;
 use serde::Deserialize;
@@ -65,6 +65,7 @@ pub(super) struct Args {
 #[derive(Deserialize)]
 struct Report {
     schema_version: u32,
+    config_fingerprint: String,
     complete: bool,
     base_revision: Option<String>,
     input_sha256: BTreeMap<PathBuf, String>,
@@ -101,13 +102,6 @@ fn read(root: &Dir, path: &Path) -> Result<String, Failure> {
     }
     Ok(data)
 }
-fn digest(data: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, data.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|v| format!("{v:02x}"))
-        .collect()
-}
 fn verify_inputs(root: &Dir, inputs: &BTreeMap<PathBuf, String>) -> Result<(), Failure> {
     for (path, hash) in inputs {
         if !path.components().all(|c| matches!(c, Component::Normal(_)))
@@ -137,11 +131,6 @@ fn read_plan(path: &Path) -> Result<Report, Failure> {
 }
 
 pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
-    if config.is_some() {
-        return Err(fail(
-            "prepare consumes the policy decision in the selected plan",
-        ));
-    }
     let plan = read_plan(&args.plan)?;
     let checkout = args
         .path
@@ -156,6 +145,16 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             "preparation requires a complete plan bound to the current Git revision",
         ));
     }
+    let optional_config = config.is_none();
+    let config_path = config.unwrap_or_else(|| checkout.join("upkeep.yaml"));
+    let check_config = || {
+        let (_, observed) = config_snapshot(&config_path, optional_config)?;
+        if observed != plan.config_fingerprint {
+            return Err(fail("plan configuration changed; regenerate the preview"));
+        }
+        Ok(())
+    };
+    check_config()?;
     let output_parent = args
         .output
         .parent()
@@ -195,6 +194,7 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
         )?;
     }
     verify_inputs(&root, &plan.input_sha256)?;
+    check_config()?;
     if revision(&checkout) != plan.base_revision {
         return Err(fail("checkout changed during preparation"));
     }

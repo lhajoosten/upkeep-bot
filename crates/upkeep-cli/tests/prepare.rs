@@ -62,30 +62,32 @@ fn changed_lockfile_rejects_the_saved_plan_and_preserves_the_checkout() {
     fs::write(&saved, &plan.get_output().stdout).unwrap();
     let changed = format!("{lock}\n");
     fs::write(root.join("package-lock.json"), &changed).unwrap();
-    let rejected = cargo_bin_cmd!("upkeep")
-        .current_dir(root)
-        .args([
-            "prepare",
-            "--manifest",
-            "package.json",
-            "--group",
-            "dependencies",
-            "--package",
-            "widget",
-            "--target",
-            "1.0.1",
-            "--resolver-image",
-            "unneeded",
-            "--resolver-cache",
-        ])
-        .arg(operator.path())
-        .arg("--plan")
-        .arg(saved)
-        .arg("--output")
-        .arg(&patch)
-        .assert()
-        .code(5);
-    assert!(String::from_utf8_lossy(&rejected.get_output().stderr).contains("plan input changed"));
+    let reject = || {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args([
+                "prepare",
+                "--manifest",
+                "package.json",
+                "--group",
+                "dependencies",
+                "--package",
+                "widget",
+                "--target",
+                "1.0.1",
+                "--resolver-image",
+                "unneeded",
+                "--resolver-cache",
+            ])
+            .arg(operator.path())
+            .arg("--plan")
+            .arg(&saved)
+            .arg("--output")
+            .arg(&patch)
+            .assert()
+            .code(5)
+    };
+    assert!(String::from_utf8_lossy(&reject().get_output().stderr).contains("plan input changed"));
     assert!(!patch.exists());
     assert_eq!(
         fs::read_to_string(root.join("package.json")).unwrap(),
@@ -95,4 +97,15 @@ fn changed_lockfile_rejects_the_saved_plan_and_preserves_the_checkout() {
         fs::read_to_string(root.join("package-lock.json")).unwrap(),
         changed
     );
+    fs::write(root.join("package-lock.json"), &lock).unwrap();
+    fs::write(
+        root.join("upkeep.yaml"),
+        "version: 1\nupdates:\n  defaults:\n    patch: skip\n",
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8_lossy(&reject().get_output().stderr)
+            .contains("plan configuration changed")
+    );
+    assert!(!patch.exists());
 }

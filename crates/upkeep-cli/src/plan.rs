@@ -1,5 +1,5 @@
 //! Compose discovery, registry evidence and constraint selection.
-use super::{Failure, Format, read_config};
+use super::{Failure, Format, config_snapshot};
 use clap::Args as ClapArgs;
 use jiff::Timestamp;
 use node_semver::{Range, Version as NpmVersion};
@@ -310,7 +310,7 @@ pub(super) fn revision(root: &std::path::Path) -> Option<String> {
 
 pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
     let optional = config_path.is_none();
-    let config = read_config(
+    let (config, config_fingerprint) = config_snapshot(
         &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
         optional,
     )?;
@@ -435,6 +435,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             #[derive(Serialize)]
             struct Report<'a> {
                 schema_version: u32,
+                config_fingerprint: String,
                 base_revision: Option<String>,
                 input_sha256: &'a BTreeMap<PathBuf, String>,
                 complete: bool,
@@ -446,6 +447,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 &mut out,
                 &Report {
                     schema_version: 1,
+                    config_fingerprint,
                     base_revision,
                     input_sha256: &inventory.input_sha256,
                     complete,

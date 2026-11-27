@@ -193,12 +193,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
 }
 
 fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {
+    config_snapshot(path, allow_missing).map(|(config, _)| config)
+}
+
+fn digest(data: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect()
+}
+
+fn config_snapshot(path: &Path, allow_missing: bool) -> Result<(Config, String), Failure> {
     let fail =
         |message: String| Failure::new(3, format!("configuration {}: {message}", path.display()));
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Config::default());
+            return Ok((Config::default(), "built_in_defaults".to_owned()));
         }
         Err(error) => {
             return Err(fail(format!(
@@ -216,7 +228,10 @@ fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {
     file.take(MAX_CONFIG_BYTES as u64 + 1)
         .read_to_string(&mut input)
         .map_err(|error| fail(error.to_string()))?;
-    Config::parse(&input).map_err(|error| fail(error.to_string()))
+    Ok((
+        Config::parse(&input).map_err(|error| fail(error.to_string()))?,
+        digest(&input),
+    ))
 }
 
 fn init(force: bool) -> Result<(), Failure> {
