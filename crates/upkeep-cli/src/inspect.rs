@@ -14,6 +14,8 @@ use upkeep_registry::{
 enum Registry {
     Npm,
     Pypi,
+    #[value(name = "crates-io")]
+    Cargo,
 }
 
 #[derive(clap::Args)]
@@ -38,6 +40,8 @@ struct Row {
     version: String,
     publication_times: Vec<Option<String>>,
     age: ReleaseAge,
+    availability: &'static str,
+    source: Option<std::sync::Arc<str>>,
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
@@ -51,13 +55,14 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         body
     } else {
         match args.registry {
+            Registry::Cargo => upkeep_registry::fetch::cargo(&args.package),
             Registry::Npm => upkeep_registry::fetch::npm(&args.package),
             Registry::Pypi => upkeep_registry::fetch::pypi(&args.package),
         }
         .map_err(|error| Failure::new(4, error.to_string()))?
     };
     let now = args.as_of.unwrap_or_else(Timestamp::now);
-    let row = |version, publication_times: Vec<Option<String>>| Row {
+    let row = |version, publication_times: Vec<Option<String>>, availability, source| Row {
         age: assess(
             publication_times.iter().map(Option::as_deref),
             now,
@@ -65,17 +70,51 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         ),
         version,
         publication_times,
+        availability,
+        source,
     };
     let rows: Vec<Row> = match args.registry {
+        Registry::Cargo => upkeep_registry::cargo::parse_releases(&args.package, &body)
+            .map_err(|e| Failure::new(4, e.to_string()))?
+            .into_iter()
+            .map(|r| {
+                row(
+                    r.version.to_string(),
+                    vec![r.published_at],
+                    if r.yanked { "yanked" } else { "available" },
+                    r.source,
+                )
+            })
+            .collect(),
         Registry::Npm => npm::parse_releases(&args.package, &body)
             .map_err(|e| Failure::new(4, e.to_string()))?
             .into_iter()
-            .map(|r| row(r.published_version, vec![r.published_at]))
+            .map(|r| {
+                row(
+                    r.published_version,
+                    vec![r.published_at],
+                    "available",
+                    r.source.map(Into::into),
+                )
+            })
             .collect(),
-        Registry::Pypi => pypi::parse_releases(&args.package, &body)
+        Registry::Pypi => pypi::inspect_releases(&args.package, &body)
             .map_err(|e| Failure::new(4, e.to_string()))?
             .into_iter()
-            .map(|r| row(r.published_version, r.uploads))
+            .map(|r| {
+                row(
+                    r.published_version,
+                    r.uploads,
+                    if r.yanked {
+                        "yanked"
+                    } else if !r.has_files {
+                        "no_files"
+                    } else {
+                        "available"
+                    },
+                    r.source,
+                )
+            })
             .collect(),
     };
     let mut stdout = io::stdout().lock();

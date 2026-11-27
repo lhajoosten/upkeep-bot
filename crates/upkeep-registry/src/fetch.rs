@@ -10,6 +10,15 @@ pub enum FetchError {
     /// Unsupported package identifier.
     #[error("invalid registry package name")]
     InvalidName,
+    /// Registry has no such package.
+    #[error("package missing from registry")]
+    Missing,
+    /// A response crossed the body-size budget.
+    #[error("registry response exceeds the 8 MiB limit")]
+    TooLarge,
+    /// A deadline, throttle or server failure may clear on retry.
+    #[error("temporary registry failure")]
+    Temporary,
     /// Registry was unreachable or rejected the request.
     #[error("registry request failed")]
     Request,
@@ -57,6 +66,34 @@ pub fn pypi(name: &str) -> Result<Vec<u8>, FetchError> {
     )
 }
 
+/// Fetch crates.io metadata for an explicitly named crate.
+pub fn cargo(name: &str) -> Result<Vec<u8>, FetchError> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(FetchError::InvalidName);
+    }
+    get(
+        &format!("https://crates.io/api/v1/crates/{name}"),
+        Duration::from_secs(15),
+    )
+}
+
+fn transport_error(error: ureq::Error) -> FetchError {
+    match error {
+        ureq::Error::StatusCode(404) => FetchError::Missing,
+        ureq::Error::BodyExceedsLimit(_) => FetchError::TooLarge,
+        ureq::Error::Timeout(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::StatusCode(408 | 429 | 500..=599) => FetchError::Temporary,
+        _ => FetchError::Request,
+    }
+}
+
 fn get(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -67,17 +104,41 @@ fn get(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
     let mut response = agent
         .get(url)
         .header("Accept", "application/json")
+        .header(
+            "User-Agent",
+            "upkeep (https://github.com/lhajoosten/upkeep-bot)",
+        )
         .call()
-        .map_err(|_| FetchError::Request)?;
+        .map_err(transport_error)?;
     if response.status().as_u16() != 200 {
         return Err(FetchError::Request);
     }
+    if response
+        .headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_METADATA_BYTES as u64)
+    {
+        return Err(FetchError::TooLarge);
+    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
     response
         .body_mut()
-        .with_config()
-        .limit(MAX_METADATA_BYTES as u64)
-        .read_to_vec()
-        .map_err(|_| FetchError::Body)
+        .as_reader()
+        .take(MAX_METADATA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::UnexpectedEof => FetchError::Temporary,
+            _ => FetchError::Body,
+        })?;
+    if bytes.len() > MAX_METADATA_BYTES {
+        return Err(FetchError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -158,11 +219,11 @@ mod tests {
     fn rejects_non_success_oversize_and_stalled_body() -> Result<(), Box<dyn std::error::Error>> {
         assert!(matches!(
             replay("404 Not Found", 0, b"", false)?,
-            Err(FetchError::Request)
+            Err(FetchError::Missing)
         ));
         assert!(matches!(
             replay("200 OK", MAX_METADATA_BYTES + 1, b"", false)?,
-            Err(FetchError::Body)
+            Err(FetchError::TooLarge)
         ));
         let start = std::time::Instant::now();
         assert!(replay("200 OK", 1, b"", true)?.is_err());
