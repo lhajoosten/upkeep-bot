@@ -29,3 +29,5 @@ No trait hierarchy or async runtime is required for these local adapters. Future
 The inventory command composes ordinary discovery with bounded, capability-relative lockfile reads. The first reader verifies adjacent npm package-lock v2/v3 root declarations and installed versions. Installation paths preserve separate copies of transitive dependencies. Workspace links and unverified owners yield incomplete coverage.
 
 The Python inventory reader accepts single-project uv.lock v1 through revision 5. It verifies the adjacent project identity, matches its root and optional dependency edges, and checks selected versions with PEP 440. Ambiguous edges and unsupported sources produce incomplete coverage. The Python fixture was created by uv 0.13.1 using an offline wheel index.
+
+The upkeep-edit crate locates the exact JSON token or TOML string span for one verified declaration. It returns edited bytes to the CLI. The prepare command owns the isolated working copy, offline resolver container, inventory verification and patch output.

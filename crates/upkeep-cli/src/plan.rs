@@ -282,7 +282,7 @@ fn select(
 }
 
 /// Bind previews in Git checkouts to the current commit without invoking hooks or helpers.
-fn revision(root: &std::path::Path) -> Option<String> {
+pub(super) fn revision(root: &std::path::Path) -> Option<String> {
     let gitdir = root.canonicalize().ok()?.join(".git");
     if !gitdir.exists() {
         return None;

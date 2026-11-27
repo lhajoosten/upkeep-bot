@@ -10,6 +10,9 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+upkeep-edit.workspace = true
+cap-std.workspace = true
+ring.workspace = true
 node-semver.workspace = true
 pep508_rs.workspace = true
 upkeep-registry.workspace = true

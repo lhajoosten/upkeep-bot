@@ -1,6 +1,8 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod inspect;
 mod plan;
+mod prepare;
+mod resolver;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -30,6 +32,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Resolve one proposed change in an isolated copy and emit a verified Git patch.
+    Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
     Plan(plan::Args),
     /// Inventory declared and locked dependencies with resolution diagnostics in JSON.
@@ -102,6 +106,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Plan(args) => plan::run(args, cli.config),
         Command::Inventory { path } => {
             let config_path = cli
