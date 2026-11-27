@@ -1,4 +1,5 @@
 //! Deterministic Azure Repos delivery preview from trusted operator settings.
+mod remote;
 use super::{Failure, digest_bytes, pr_context};
 use clap::Args as ClapArgs;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,12 @@ pub(super) struct Args {
     /// Operator-owned target descriptor with organization, project ID, repository ID and base branch.
     #[arg(long)]
     target: PathBuf,
+    /// Check remote base, source ref and active pull requests using read-only requests.
+    #[arg(long)]
+    inspect: bool,
+    /// Replay Azure responses on loopback without credentials.
+    #[arg(long, requires = "inspect")]
+    replay_port: Option<u16>,
     #[command(flatten)]
     evidence: pr_context::Args,
 }
@@ -99,10 +106,20 @@ pub(super) fn preview(args: Args) -> Result<(), Failure> {
         "https://dev.azure.com/{}/{}/_apis/git/repositories/{}/pullrequests?api-version=7.1",
         target.organization, target.project_id, target.repository_id
     );
+    let base = format!("refs/heads/{}", target.branch);
+    let observation = if args.inspect {
+        Some(remote::Remote::new(&target, args.replay_port)?.observe(
+            &base,
+            &source,
+            &report.base_revision,
+        )?)
+    } else {
+        None
+    };
     let preview = serde_json::json!({
-        "mode":"dry_run","target":target,"expected_base":report.base_revision,"patch_sha256":report.patch_sha256,
+        "mode":"dry_run","observation":observation,"target":target,"expected_base":report.base_revision,"patch_sha256":report.patch_sha256,
         "pull_request_endpoint":endpoint,
-        "pull_request":{"sourceRefName":source,"targetRefName":format!("refs/heads/{}",target.branch),"title":title,"description":description,"isDraft":true}
+        "pull_request":{"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true}
     });
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &preview)

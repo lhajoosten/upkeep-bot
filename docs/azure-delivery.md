@@ -17,3 +17,5 @@ upkeep azure-preview --target azure-target.json \
 ```
 
 The output includes the expected base commit, verified patch digest, REST endpoint and proposed draft fields. The branch name is derived from the organization, project ID, repository ID, base branch and logical update identity. Group membership and target versions can change while retaining the same source branch. The report describes local intent. Remote ownership checks, branch updates and PR reconciliation are pending. [Azure Repos create pull request API](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/create?view=azure-devops-rest-7.1)
+
+Add `--inspect` to read the target and source refs and look for an active PR for that exact branch pair. Supply a repository-scoped read token from the runner through `UPKEEP_AZURE_TOKEN`. The adapter calls the fixed Azure DevOps HTTPS origin, disables redirects and applies time and response-size limits. A moved base requires preparation against the new revision. An observed PR or source branch still requires ownership verification before publication.

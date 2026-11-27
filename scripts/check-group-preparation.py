@@ -2,6 +2,9 @@
 
 import argparse
 import json
+import http.server
+import threading
+import urllib.parse
 import os
 from pathlib import Path
 import subprocess
@@ -24,6 +27,51 @@ def wheel(index, name, version):
         archive.writestr(f"{metadata}/RECORD", "")
     with (package / "index.html").open("a") as page:
         page.write(f'<a href="{filename}">{filename}</a>\n')
+
+
+def inspect_azure(delivery, target, source, base, repo):
+    requests = []
+
+    class Azure(http.server.BaseHTTPRequestHandler):
+        head = base
+
+        def do_GET(self):
+            url = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(url.query)
+            requests.append((url.path, query, self.headers.get("Authorization")))
+            if url.path.endswith("/refs"):
+                name = "refs/" + query["filter"][0]
+                rows = [{"name": name, "objectId": self.head if name == "refs/heads/main" else "a"*40}]
+            else:
+                rows = [{"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}]
+            body = json.dumps({"count":len(rows),"value":rows}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Azure) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            command = [*delivery, "--inspect", "--replay-port", str(server.server_port)]
+            env = dict(os.environ, UPKEEP_AZURE_TOKEN="fixture-must-stay-local")
+            observed = json.loads(run(*command, cwd=repo, env=env))["observation"]
+            assert observed == {"base_head":base,"source_head":"a"*40,"active_pull_request":17}
+            prefix = "/{organization}/{project_id}/_apis/git/repositories/{repository_id}/".format(**target)
+            assert [path for path, _, _ in requests] == [prefix+"refs",prefix+"refs",prefix+"pullrequests"]
+            assert all(auth is None and query["api-version"] == ["7.1"] for _,query,auth in requests)
+            assert requests[-1][1]["searchCriteria.sourceRefName"] == [source]
+            Azure.head = "f"*40
+            changed = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+            assert changed.returncode == 5 and "base advanced" in changed.stderr
+            assert len(requests) == 4
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def rehearse(cli, image, root):
@@ -86,6 +134,7 @@ def rehearse(cli, image, root):
     assert request["pull_request"]["isDraft"] and request["pull_request"]["targetRefName"] == "refs/heads/main"
     branch = request["pull_request"]["sourceRefName"]
     assert branch.startswith("refs/heads/upkeep/")
+    inspect_azure(delivery, target, branch, request["expected_base"], repo)
     target["branch"] = "release/maintenance"
     azure_target.write_text(json.dumps(target))
     assert json.loads(run(*delivery, cwd=repo))["pull_request"]["sourceRefName"] != branch
