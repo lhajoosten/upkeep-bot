@@ -8,9 +8,9 @@ The CLI composes configuration validation and local Python and TypeScript/npm di
 | `upkeep-core` | Dependency models and domain rules, without I/O |
 | `upkeep-config` | Configuration schema, defaults, and validation |
 | `upkeep-managers` | Python and npm manifest discovery and parsing |
-| `upkeep-registry` | Offline decoding of npm registry release metadata |
+| `upkeep-registry` | Bounded registry reads, PyPI/npm release decoding and release-age evidence |
 
-The CLI depends on config, core, and managers. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
+The CLI depends on config, core, managers and registry. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
 
 Discovery extracts Python `pyproject.toml` dependencies and npm `package.json` dependency sections used by TypeScript/JavaScript projects. Registry queries, manifest edits, and Azure DevOps pull requests remain outside that goal.
 
@@ -24,4 +24,4 @@ No trait hierarchy or async runtime is required for these local adapters. Future
 
 `python.rs` and `npm.rs` implement concrete adapters behind the same traversal/report flow. node-semver validates npm ranges while preserving their original text; it is not used for Python. Scanning nested package.json files does not require interpreting workspace globs or running package-manager scripts. A second parser still needs no dynamic dispatch or generic manager hierarchy.
 
-`upkeep-registry` takes a requested package name and an npm metadata response body. It checks the body size and package identity, then returns the published versions in npm version order with any available raw publication timestamps. The crate is currently independent of the CLI and the other workspace crates.
+`upkeep-registry` takes a requested package name and an npm metadata response body. It checks the body size and package identity, then returns the published versions in npm version order with any available raw publication timestamps. The PyPI decoder validates normalized identity and retains the timestamps of all available non-yanked distributions. The inspect command accepts either a bounded stdin recording or a request to the fixed public registry. It evaluates all timestamps against a single instant.

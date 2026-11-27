@@ -6,8 +6,7 @@ use serde::de::IgnoredAny;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-/// Maximum accepted size of an npm metadata response body.
-pub const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
+pub use crate::MAX_METADATA_BYTES;
 
 /// A version published in the npm registry.
 #[derive(Debug, Clone)]

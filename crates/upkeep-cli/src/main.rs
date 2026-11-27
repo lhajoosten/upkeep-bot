@@ -1,4 +1,5 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
+mod inspect;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -28,6 +29,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Report registry releases and age eligibility as JSON.
+    Inspect(inspect::Args),
     /// Create upkeep.yaml in the current directory.
     Init {
         /// Atomically replace an existing regular configuration file.
@@ -90,6 +93,12 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::Inspect(args) => {
+            if cli.config.is_some() {
+                return Err(Failure::new(2, "--config applies to check and scan"));
+            }
+            inspect::run(args)
+        }
         Command::Init { force } => {
             if cli.config.is_some() {
                 return Err(Failure::new(
