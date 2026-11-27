@@ -58,6 +58,9 @@ pub(super) struct Args {
     /// Operator-provided offline resolver cache outside the checkout.
     #[arg(long)]
     resolver_cache: PathBuf,
+    /// Write structured validation evidence as JSON to stdout.
+    #[arg(long)]
+    report: bool,
     /// New patch file. Existing paths are refused.
     #[arg(long)]
     output: PathBuf,
@@ -80,6 +83,8 @@ struct Entry {
     baseline: Option<String>,
     footprint: Option<String>,
     matched_groups: Vec<String>,
+    category: Option<String>,
+    release_notes: Option<String>,
 }
 
 fn fail(message: &str) -> Failure {
@@ -182,10 +187,10 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     verify_inputs(&root, &plan.input_sha256)?;
     let projects = select(&args, &plan.entries)?;
     let scratch = tempfile::tempdir().map_err(|_| fail("cannot create isolated copy"))?;
-    for (manifest, entries) in projects {
+    for (manifest, entries) in &projects {
         prepare_project(
             manifest,
-            &entries,
+            entries,
             &root,
             &plan.input_sha256,
             scratch.path(),
@@ -227,11 +232,48 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     output
         .persist_noclobber(output_path)
         .map_err(|_| fail("cannot publish patch to the requested local path"))?;
+    if args.report {
+        let updates = projects
+            .into_values()
+            .flatten()
+            .map(|c| {
+                let lockfile = c.dep.manifest.with_file_name(match c.dep.ecosystem {
+                    Ecosystem::Npm => "package-lock.json",
+                    Ecosystem::Python => "uv.lock",
+                });
+                super::pr_context::Member {
+                    declaration: c.dep.clone(),
+                    baseline: c.baseline.into(),
+                    target: c.target.into(),
+                    category: c.category.into(),
+                    release_notes: c.notes.and_then(upkeep_registry::review_link),
+                    lockfile,
+                    lockfile_only: c.lock_only,
+                }
+            })
+            .collect();
+        let report = super::pr_context::Prepared {
+            schema_version: 1,
+            base_revision: plan
+                .base_revision
+                .ok_or_else(|| fail("missing Git revision"))?,
+            patch_sha256: super::digest_bytes(&patch.stdout),
+            resolver_image: args.resolver_image,
+            update_group: args.update_group,
+            updates,
+        };
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer_pretty(&mut stdout, &report)
+            .map_err(|_| fail("cannot write preparation evidence"))?;
+        writeln!(stdout).map_err(|_| fail("cannot write preparation evidence"))?;
+    }
     Ok(())
 }
 
 struct Change<'a> {
     dep: &'a Dependency,
+    category: &'a str,
+    notes: Option<&'a str>,
     target: &'a str,
     baseline: &'a str,
     lock_only: bool,
@@ -309,6 +351,11 @@ fn select<'a>(
             dep,
             Change {
                 dep,
+                category: e
+                    .category
+                    .as_deref()
+                    .ok_or_else(|| fail("missing update category"))?,
+                notes: e.release_notes.as_deref(),
                 target,
                 baseline,
                 lock_only,
