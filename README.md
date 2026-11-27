@@ -65,3 +65,5 @@ Plans use verified adjacent lockfile records as resolution baselines. An eligibl
 Use `upkeep prepare` to produce a verified local Git patch from an individually proposed update. See [local change preparation](docs/preparation.md) for the isolated runner, required cache and rollback behavior.
 
 Preview dependency PR titles and descriptions from a verified patch with `upkeep render-pr`. See [PR context and templates](docs/pr-context.md).
+
+Preview or publish a verified update from the Upkeep container with an Azure Pipelines federated service connection. See [Azure Repos delivery](docs/azure-delivery.md).

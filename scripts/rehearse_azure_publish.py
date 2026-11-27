@@ -1,0 +1,164 @@
+"""Exercise Azure publication against an in-memory service using the actual delivery image."""
+
+import hashlib
+import http.server
+import json
+import os
+import subprocess
+import threading
+import urllib.parse
+
+
+def publish(image, directory, repo, target, draft, patch):
+    bot = "2b311f22-6cf8-409a-8668-680d1e81d3cd"
+    base = draft["expected_base"]
+    source = draft["pull_request"]["sourceRefName"]
+    head = "3" * 40
+    state = {"branch": None, "pr": None, "marker": None, "actor": bot, "writes": []}
+    report = json.loads((directory / "prepared.json").read_text())
+
+    class Azure(http.server.BaseHTTPRequestHandler):
+        def reply(self, data, status=200):
+            body = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            url = urllib.parse.urlsplit(self.path)
+            q = urllib.parse.parse_qs(url.query)
+            assert "Authorization" not in self.headers
+            if url.path.endswith("/connectionData"):
+                return self.reply({"authenticatedUser": {"id": bot}})
+            if url.path.endswith("/items"):
+                assert q["versionDescriptor.version"] == [base]
+                name = q["path"][0]
+                return self.reply({"path": name, "gitObjectType": "blob", "content": (repo / name[1:]).read_text()})
+            if url.path.endswith("/refs"):
+                name = "refs/" + q["filter"][0]
+                oid = base if name == "refs/heads/main" else state["branch"]
+                rows = [{"name": name, "objectId": oid,"creator":{"id": bot}}] if oid else []
+            elif url.path.endswith("/pullrequests"):
+                rows = [state["pr"]] if state["pr"] else []
+            elif url.path.endswith("/pushes"):
+                rows = [{"pushedBy": {"id": state["actor"]}, "refUpdates": [{"name":source,"newObjectId":head}]}]
+            elif url.path.endswith("/commits/" + head):
+                return self.reply({"commitId":head,"parents":[base],"comment":state["marker"]})
+            else:
+                return self.reply({}, 404)
+            self.reply({"count":len(rows),"value":rows})
+
+        def do_POST(self):
+            assert "Authorization" not in self.headers
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            path = urllib.parse.urlsplit(self.path).path
+            if path.endswith("/refs"):
+                assert state["branch"] is None and body == [{"name":source,"oldObjectId":"0"*40,"newObjectId":base}]
+                state["branch"]=base
+                state["writes"].append("reserve")
+                return self.reply({"value":[{"name":source,"newObjectId":base,"success":True}]})
+            if path.endswith("/pushes"):
+                assert state["branch"] == base and body["refUpdates"] == [{"name":source,"oldObjectId":base}]
+                commit, = body["commits"]
+                paths = []
+                for edit in commit["changes"]:
+                    name = edit["item"]["path"][1:]
+                    contents = edit["newContent"]["content"]
+                    assert hashlib.sha256(contents.encode()).hexdigest() == report["files"][name]["after"]
+                    paths.append(name)
+                assert sorted(paths) == draft["files"]
+                state["branch"], state["marker"] = head, commit["comment"]
+                state["writes"].append("push")
+                return self.reply({"commits":[{"commitId":head}]},201)
+            if path.endswith("/pullrequests"):
+                assert body == draft["pull_request"] and state["pr"] is None
+                if state["writes"] == ["reserve","push"]:
+                    state["writes"].append("interrupted")
+                    return self.reply({},503)
+                state["pr"] = {**body,"createdBy":{"id":bot},"pullRequestId":17,"status":"active"}
+                state["writes"].append("pr")
+                return self.reply(state["pr"],201)
+            self.reply({},404)
+
+        def log_message(self, *args):
+            pass
+
+    directory.chmod(0o755)
+    (directory / "prepared.json").chmod(0o644)
+    patch.chmod(0o644)
+    with http.server.ThreadingHTTPServer(("127.0.0.1",0),Azure) as server:
+        thread=threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            args = ["docker","run","--rm","--network=host","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+                    "--env","UPKEEP_AZURE_TOKEN","--env","UPKEEP_AZURE_REPOSITORY_ID","--env","UPKEEP_AZURE_BOT_ID",
+                    "--mount",f"type=bind,src={target},dst=/workspace/.upkeep/azure.json,readonly",
+                    "--mount",f"type=bind,src={directory},dst=/evidence,readonly",image,"azure-publish",
+                    "--report","/evidence/prepared.json","--patch","/evidence/update.patch","--replay-port",str(server.server_port)]
+            env=dict(os.environ,UPKEEP_AZURE_TOKEN="fixture-token",UPKEEP_AZURE_BOT_ID=bot,
+                     UPKEEP_AZURE_REPOSITORY_ID=json.loads(target.read_text())["repository_id"])
+            def invoke():
+                return subprocess.run(args, env=env, capture_output=True,text=True)
+            interrupted = invoke()
+            assert interrupted.returncode == 5 and "503" in interrupted.stderr, interrupted.stderr
+            for expected in ("created","unchanged"):
+                result=invoke()
+                assert result.returncode==0,result.stderr
+                assert json.loads(result.stdout)["result"]==expected
+            state["actor"]="44444444-4444-4444-8444-444444444444"
+            foreign=invoke()
+            assert foreign.returncode==5 and "outside the verified update" in foreign.stderr,foreign.stderr
+            assert state["writes"]==["reserve","push","interrupted","pr"]
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def smoke(image, root):
+    """Run the distribution's Azure entry points with a fixed, two-file receipt."""
+    from pathlib import Path
+    import difflib
+
+    repo = root / "repo"
+    bundle = root / "bundle"
+    repo.mkdir()
+    bundle.mkdir()
+    target = root / "azure.json"
+    target.write_text(json.dumps({"organization":"fixture","project_id":"00000000-0000-4000-8000-000000000001",
+                                  "repository_id":"00000000-0000-4000-8000-000000000002","branch":"main"}))
+    manifest = '{"dependencies":{"widget":"1.0.0"}}\n'
+    lock = '{"lockfileVersion":3,"packages":{"":{"dependencies":{"widget":"1.0.0"}},"node_modules/widget":{"version":"1.0.0"}}}\n'
+    files = {}
+    diff = []
+    digest = lambda data: hashlib.sha256(data.encode()).hexdigest()
+    for name, before in [("package.json",manifest),("package-lock.json",lock)]:
+        after = before.replace("1.0.0","1.0.1")
+        (repo / name).write_text(before)
+        files[name] = {"before":digest(before),"after":digest(after),"content":after}
+        diff.extend(difflib.unified_diff(before.splitlines(True),after.splitlines(True),"a/"+name,"b/"+name))
+    patch = bundle / "update.patch"
+    patch.write_text("".join(diff))
+    report = {"schema_version":1,"base_revision":"b"*40,"resolver_image":"sha256:"+"1"*64,"patch_sha256":digest(patch.read_text()),
+              "update_group":None,"files":files,"updates":[{
+                  "declaration":{"manifest":"package.json","ecosystem":"npm","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},
+                  "baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":None,"lockfile":"package-lock.json","lockfile_only":False}]}
+    (bundle / "prepared.json").write_text(json.dumps(report))
+    draft=json.loads(subprocess.check_output(["docker","run","--rm","--network=none","--read-only","--cap-drop","ALL",
+        "--mount",f"type=bind,src={bundle},dst=/evidence,readonly",
+        "--mount",f"type=bind,src={target},dst=/workspace/.upkeep/azure.json,readonly",
+        image,"azure-preview","--report","/evidence/prepared.json","--patch","/evidence/update.patch"],text=True))
+    assert draft["files"]==sorted(files)
+    publish(image,bundle,repo,target,draft,patch)
+
+
+if __name__ == "__main__":
+    import argparse
+    import tempfile
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as temporary:
+        smoke(args.image, Path(temporary))
+    print("Azure container publication and recovery passed.")

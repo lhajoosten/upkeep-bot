@@ -74,7 +74,7 @@ def inspect_azure(delivery, target, source, base, repo):
             thread.join()
 
 
-def rehearse(cli, image, root):
+def rehearse(cli, image, root, delivery_image=None):
     cache = root / "cache"
     index = cache / "index"
     index.mkdir(parents=True)
@@ -143,6 +143,15 @@ def rehearse(cli, image, root):
     branch = request["pull_request"]["sourceRefName"]
     assert branch.startswith("refs/heads/upkeep/")
     inspect_azure(delivery, target, branch, request["expected_base"], repo)
+    if delivery_image:
+        from runpy import run_path
+        publish = run_path(str(Path(__file__).with_name("rehearse_azure_publish.py")))["publish"]
+        directory = root / "delivery"
+        directory.mkdir()
+        patch = directory / "update.patch"
+        cmd = [*prepare[:-1], patch, "--delivery-report"]
+        (directory / "prepared.json").write_text(run(*cmd,cwd=repo))
+        publish(delivery_image,directory,repo,azure_target,request,patch)
     target["branch"] = "release/maintenance"
     azure_target.write_text(json.dumps(target))
     assert json.loads(run(*delivery, cwd=repo))["pull_request"]["sourceRefName"] != branch
@@ -175,7 +184,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--resolver-image", required=True, help="local sha256 image ID with uv and UV_DEFAULT_INDEX=file:///seed/index")
+    parser.add_argument("--delivery-image", help="locally built Upkeep image for the Azure publication rehearsal")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        rehearse(args.cli.resolve(), args.resolver_image, Path(temporary))
+        rehearse(args.cli.resolve(), args.resolver_image, Path(temporary), args.delivery_image)
     print("Grouped resolution, rollback, and patch application passed.")
