@@ -83,6 +83,7 @@ struct Resolution<'a> {
 struct Entry<'a> {
     declaration: &'a Dependency,
     resolution: Option<Resolution<'a>>,
+    matched_groups: Vec<&'a str>,
     #[serde(flatten)]
     decision: Decision,
 }
@@ -343,13 +344,17 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     for ((ecosystem, name), deps) in grouped {
         let all = releases(ecosystem, name, catalog.as_ref());
         for declaration in deps {
-            let policy = config.policy(
-                match ecosystem {
-                    Ecosystem::Npm => "npm",
-                    Ecosystem::Python => "python",
-                },
-                name,
-            );
+            let manager = match ecosystem {
+                Ecosystem::Npm => "npm",
+                Ecosystem::Python => "python",
+            };
+            let policy = config.policy(manager, name);
+            let manifest = declaration
+                .manifest
+                .iter()
+                .map(|s| s.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
             let record = records.first().copied();
             let owner_error = inventory.diagnostics.iter().find(|d| {
@@ -377,6 +382,17 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             };
             entries.extend(decisions.into_iter().map(|decision| Entry {
                 declaration,
+                matched_groups: if matches!(
+                    decision,
+                    Decision::UpdateCandidate {
+                        policy: Action::Propose,
+                        ..
+                    }
+                ) {
+                    config.update_groups(manager, name, &manifest)
+                } else {
+                    Vec::new()
+                },
                 decision,
                 resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
                     lockfile: &r.lockfile,
@@ -388,6 +404,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     }
     entries.sort_by_key(|entry| entry.declaration);
     let complete = scan.diagnostics.is_empty()
+        && entries.iter().all(|e| e.matched_groups.len() <= 1)
         && !entries.iter().any(|e| {
             matches!(
                 e.decision,
@@ -431,6 +448,14 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             )
             .map_err(write_error)?;
             for entry in entries {
+                if !entry.matched_groups.is_empty() {
+                    let label = if entry.matched_groups.len() == 1 {
+                        "update group"
+                    } else {
+                        "ambiguous update groups"
+                    };
+                    writeln!(out, "{label} {:?}", entry.matched_groups).map_err(write_error)?;
+                }
                 let detail = match entry.decision {
                     Decision::UpdateCandidate {
                         target,

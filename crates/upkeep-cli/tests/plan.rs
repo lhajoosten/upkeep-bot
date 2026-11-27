@@ -284,3 +284,54 @@ fn plan_binds_the_checkout_revision_and_actual_input_bytes() {
     assert_eq!(before["base_revision"], after["base_revision"]);
     assert_ne!(before["input_sha256"], after["input_sha256"]);
 }
+
+#[test]
+fn update_groups_select_proposals_after_policy_and_report_overlaps() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("packages/app");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("package.json"),
+        r#"{"dependencies":{"lib-a":"1.0.0","lib-b":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let mut cfg = String::from(
+        "version: 1\nupdates:\n  groups:\n    libraries:\n      ecosystem: npm\n      packages: ['lib-*']\n      exclude: ['lib-b']\n      manifests: ['packages/*/package.json']\n",
+    );
+    let mut packages = serde_json::Map::new();
+    for name in ["lib-b", "lib-a"] {
+        packages.insert(
+            name.into(),
+            json!({"name":name,"versions":{"1.0.1":{},"2.0.0":{}},
+        "time":{"1.0.1":"2024-01-01T00:00:00Z","2.0.0":"2024-02-01T00:00:00Z"}}),
+        );
+    }
+    let run = |cfg: &str, code: i32| {
+        fs::write(root.path().join("upkeep.yaml"), cfg).unwrap();
+        let result = cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args([
+                "plan",
+                "--stdin",
+                "--format",
+                "json",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+            ])
+            .write_stdin(json!({"npm":packages}).to_string())
+            .assert()
+            .code(code);
+        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()
+    };
+    let first = run(&cfg, 0);
+    assert_eq!(first["entries"][0]["matched_groups"], json!([]));
+    assert_eq!(first["entries"][1]["matched_groups"], json!(["libraries"]));
+    assert_eq!(first["entries"][3]["matched_groups"], json!([]));
+    cfg.push_str("    overlapping:\n      ecosystem: npm\n      packages: ['lib-a']\n");
+    let ambiguous = run(&cfg, 4);
+    assert_eq!(
+        ambiguous["entries"][1]["matched_groups"],
+        json!(["libraries", "overlapping"])
+    );
+    assert_eq!(ambiguous["complete"], false);
+}

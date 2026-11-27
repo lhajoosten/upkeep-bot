@@ -52,6 +52,9 @@ pub enum ConfigError {
     /// Invalid or duplicated normalized Python policy key.
     #[error("invalid or duplicate Python package override")]
     PackageOverride,
+    /// Invalid group name, ecosystem or match pattern.
+    #[error("invalid update group name, ecosystem or match pattern")]
+    UpdateGroup,
 }
 
 impl Config {
@@ -104,6 +107,11 @@ impl Config {
             managers: config.managers,
             updates: config.updates,
         })
+    }
+
+    /// Matching update group names, in deterministic order. Multiple matches are ambiguous.
+    pub fn update_groups(&self, ecosystem: &str, package: &str, manifest: &str) -> Vec<&str> {
+        self.updates.groups(ecosystem, package, manifest)
     }
 
     /// Effective policy for a normalized name in the given manager.
