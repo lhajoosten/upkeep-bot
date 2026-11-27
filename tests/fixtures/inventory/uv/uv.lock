@@ -1,0 +1,22 @@
+version = 1
+revision = 5
+requires-python = ">=3.11"
+
+[[package]]
+name = "inventory-fixture"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "widget" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "widget", specifier = ">=1,<2" }]
+
+[[package]]
+name = "widget"
+version = "1.2.3"
+source = { registry = "../fixture-index" }
+wheels = [
+    { path = "../fixture-index/widget/widget-1.2.3-py3-none-any.whl" },
+]

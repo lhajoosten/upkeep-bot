@@ -23,7 +23,7 @@ struct Package {
     fields: BTreeMap<String, serde_json::Value>,
 }
 
-fn issue(path: &Path, code: DiagnosticCode, message: &str) -> Diagnostic {
+pub(super) fn issue(path: &Path, code: DiagnosticCode, message: &str) -> Diagnostic {
     Diagnostic {
         manifest: path.to_owned(),
         code,
@@ -52,21 +52,55 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         result.excluded_ecosystems.push(upkeep_core::Ecosystem::Npm);
     }
     for manifest in &result.discovery.manifests {
-        if manifest.file_name().is_none_or(|n| n != "package.json") {
-            result.diagnostics.push(issue(
-                manifest,
-                DiagnosticCode::Unsupported,
-                "Python resolution requires a supported lockfile reader",
-            ));
+        let python = manifest.file_name().is_some_and(|n| n == "pyproject.toml");
+        let lockfile = manifest.with_file_name(if python {
+            "uv.lock"
+        } else {
+            "package-lock.json"
+        });
+        let other_formats: &[&str] = if python {
+            &["poetry.lock", "pdm.lock", "pylock.toml"]
+        } else {
+            &[
+                "npm-shrinkwrap.json",
+                "yarn.lock",
+                "pnpm-lock.yaml",
+                "bun.lock",
+                "bun.lockb",
+            ]
+        };
+        let mut conflict = false;
+        for file in other_formats {
+            let adjacent = manifest.with_file_name(file);
+            match root.symlink_metadata(&adjacent) {
+                Ok(_) => {
+                    conflict = true;
+                    result.diagnostics.push(issue(
+                        &adjacent,
+                        DiagnosticCode::Unsupported,
+                        "unsupported or competing lockfile; resolution owner is unverified",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    conflict = true;
+                    result.diagnostics.push(issue(
+                        &adjacent,
+                        DiagnosticCode::Filesystem,
+                        "cannot inspect possible lockfile",
+                    ));
+                }
+            }
+        }
+        if conflict {
             continue;
         }
-        let lockfile = manifest.with_file_name("package-lock.json");
         match root.symlink_metadata(&lockfile) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 result.diagnostics.push(issue(
                     manifest,
                     DiagnosticCode::Unsupported,
-                    "no adjacent package-lock.json; workspace ownership unresolved",
+                    "no supported adjacent lockfile; resolution ownership unresolved",
                 ));
                 continue;
             }
@@ -90,12 +124,12 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         let records = read_manifest(&root, &lockfile)
             .map_err(|(code, msg)| issue(&lockfile, code, msg))
             .and_then(|body| {
-                parse(
-                    &lockfile,
-                    &body,
-                    &deps,
-                    MAX_RECORDS.saturating_sub(result.resolved.len()),
-                )
+                let remaining = MAX_RECORDS.saturating_sub(result.resolved.len());
+                if python {
+                    super::uv_inventory::parse(&root, &lockfile, &body, &deps, remaining)
+                } else {
+                    parse(&lockfile, &body, &deps, remaining)
+                }
             });
         match records {
             Ok(records) => result.resolved.extend(records),

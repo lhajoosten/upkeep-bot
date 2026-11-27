@@ -73,3 +73,67 @@ fn disabled_manager_and_empty_repository_have_explicit_coverage() {
     assert_eq!(report["excluded_ecosystems"], json!(["npm"]));
     assert_eq!(report["summary"]["lockfiles"], 0);
 }
+
+#[test]
+fn uv_lock_matches_root_edges_and_rejects_stale_or_ambiguous_baselines() {
+    let root = tempfile::tempdir().unwrap();
+    let lock = include_str!("../../../tests/fixtures/inventory/uv/uv.lock");
+    let manifest = include_str!("../../../tests/fixtures/inventory/uv/pyproject.toml");
+    fs::write(root.path().join("pyproject.toml"), manifest).unwrap();
+    fs::write(root.path().join("uv.lock"), lock).unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["resolved"][0]["version"], "1.2.3");
+    assert_eq!(
+        report["resolved"][0]["declarations"][0]["requirement"],
+        "widget>=1,<2"
+    );
+    fs::write(root.path().join("uv.lock"),format!("{lock}\n[[package]]\nname='widget'\nversion='1.3'\nsource={{registry='https://example.invalid/simple'}}\n")).unwrap();
+    assert_eq!(inventory(root.path(), 4)["resolved"], json!([]));
+    fs::write(root.path().join("uv.lock"), lock.replace("1.2.3", "2.0")).unwrap();
+    assert_eq!(inventory(root.path(), 4)["resolved"], json!([]));
+}
+
+#[test]
+fn mixed_nested_coverage_retains_valid_resolution_and_reports_competing_lockfiles() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("frontend");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("package.json"), "{}").unwrap();
+    fs::write(
+        nested.join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+    )
+    .unwrap();
+    fs::write(nested.join("npm-shrinkwrap.json"), "{}").unwrap();
+    fs::write(
+        root.path().join("pyproject.toml"),
+        include_bytes!("../../../tests/fixtures/inventory/uv/pyproject.toml"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("uv.lock"),
+        include_bytes!("../../../tests/fixtures/inventory/uv/uv.lock"),
+    )
+    .unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(report["summary"]["manifests"], 2);
+    assert_eq!(report["resolved"][0]["name"], "widget");
+    assert_eq!(
+        report["diagnostics"][0]["manifest"],
+        "frontend/npm-shrinkwrap.json"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_lockfile_is_reported_without_reading_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    let lock = external.path().join("outside");
+    fs::write(&lock, r#"{"lockfileVersion":3,"packages":{"":{}}}"#).unwrap();
+    std::os::unix::fs::symlink(&lock, root.path().join("package-lock.json")).unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(report["diagnostics"][0]["code"], "filesystem");
+    assert_eq!(report["resolved"], json!([]));
+}

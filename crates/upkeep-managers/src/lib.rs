@@ -11,6 +11,7 @@ mod inventory;
 pub use inventory::inventory;
 mod npm;
 mod python;
+mod uv_inventory;
 
 /// Maximum bytes read from one manifest (1 MiB).
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
