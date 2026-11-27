@@ -1,6 +1,5 @@
 //! Read a single-project uv v1 lockfile and trace direct declarations through its root edges.
-use super::{inventory::issue, read_manifest};
-use cap_std::fs::Dir;
+use super::inventory::issue;
 use pep508_rs::{
     ExtraName, MarkerTree, PackageName, Requirement,
     pep440_rs::{Version, VersionSpecifiers},
@@ -66,9 +65,9 @@ fn marker<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<MarkerTre
 }
 
 pub(super) fn parse(
-    root: &Dir,
     path: &Path,
     body: &str,
+    manifest_body: &str,
     deps: &[&Dependency],
     remaining: usize,
 ) -> Result<Vec<ResolvedPackage>, Diagnostic> {
@@ -85,11 +84,8 @@ pub(super) fn parse(
             "resolved package record limit exceeded",
         ));
     }
-    let manifest = path.with_file_name("pyproject.toml");
-    let contents =
-        read_manifest(root, &manifest).map_err(|(code, msg)| issue(&manifest, code, msg))?;
-    let project: toml::Table =
-        toml::from_str(&contents).map_err(|_| invalid("cannot verify Python project identity"))?;
+    let project: toml::Table = toml::from_str(manifest_body)
+        .map_err(|_| invalid("cannot verify Python project identity"))?;
     let owner_name: PackageName = project
         .get("project")
         .and_then(|p| p.get("name"))

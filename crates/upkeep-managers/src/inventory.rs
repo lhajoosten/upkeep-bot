@@ -142,14 +142,19 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
             .and_then(|body| {
                 result.input_sha256.insert(lockfile.clone(), sha256(&body));
                 let remaining = MAX_RECORDS.saturating_sub(result.resolved.len());
+                let manifest_body = read_manifest(&root, manifest)
+                    .map_err(|(code, msg)| issue(manifest, code, msg))?;
+                if result.input_sha256.get(manifest) != Some(&sha256(&manifest_body)) {
+                    return Err(issue(
+                        manifest,
+                        DiagnosticCode::Filesystem,
+                        "manifest changed during inventory",
+                    ));
+                }
                 if python {
-                    super::uv_inventory::parse(&root, &lockfile, &body, &deps, remaining)
+                    super::uv_inventory::parse(&lockfile, &body, &manifest_body, &deps, remaining)
                 } else {
-                    {
-                        let manifest_body = read_manifest(&root, manifest)
-                            .map_err(|(code, msg)| issue(manifest, code, msg))?;
-                        parse(&lockfile, &body, &manifest_body, &deps, remaining)
-                    }
+                    parse(&lockfile, &body, &manifest_body, &deps, remaining)
                 }
             });
         match records {

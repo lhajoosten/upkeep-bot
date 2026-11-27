@@ -335,3 +335,24 @@ fn update_groups_select_proposals_after_policy_and_report_overlaps() {
     );
     assert_eq!(ambiguous["complete"], false);
 }
+
+#[test]
+fn absent_optional_peer_has_no_update_even_with_an_exact_requirement() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = json!({"peerDependencies":{"peer":"1.0.0"},"peerDependenciesMeta":{"peer":{"optional":true}}});
+    fs::write(root.path().join("package.json"), manifest.to_string()).unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        json!({"lockfileVersion":3,"packages":{"":manifest}}).to_string(),
+    )
+    .unwrap();
+    let plan = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["plan", "--format", "json", "--stdin"])
+        .write_stdin("{}")
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&plan.get_output().stdout).unwrap();
+    assert_eq!(report["entries"][0]["action"], "not_installed");
+    assert!(report["entries"][0].get("target").is_none());
+}

@@ -56,6 +56,7 @@ enum Decision {
         baseline: String,
     },
     RetainPin,
+    NotInstalled,
     MissingBaseline {
         candidate: Option<String>,
     },
@@ -342,7 +343,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     }
     let mut entries = Vec::new();
     for ((ecosystem, name), deps) in grouped {
-        let all = releases(ecosystem, name, catalog.as_ref());
+        let mut releases_for_package = None;
         for declaration in deps {
             let manager = match ecosystem {
                 Ecosystem::Npm => "npm",
@@ -361,24 +362,36 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 d.owner == declaration.manifest
                     && d.diagnostic.code != upkeep_core::DiagnosticCode::MissingLockfile
             });
-            let decisions = match (&all, records, owner_error) {
-                (_, _, Some(error)) => vec![Decision::Incomplete {
+            let decisions = match (records, owner_error) {
+                (_, Some(error)) => vec![Decision::Incomplete {
                     reason: error.diagnostic.message.clone(),
                 }],
-                (_, [_, _, ..], _) => vec![Decision::Incomplete {
+                ([_, _, ..], _) => vec![Decision::Incomplete {
                     reason: "multiple locked installations match the declaration".into(),
                 }],
-                (Ok(all), _, _) => select(
-                    declaration,
-                    all,
-                    record.map(|r| r.version.as_str()),
-                    &args,
-                    now,
-                    policy,
-                )?,
-                (Err(error), _, _) => vec![Decision::Incomplete {
-                    reason: error.message.clone(),
-                }],
+                ([], None)
+                    if !inventory
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.owner == declaration.manifest) =>
+                {
+                    vec![Decision::NotInstalled]
+                }
+                _ => match releases_for_package
+                    .get_or_insert_with(|| releases(ecosystem, name, catalog.as_ref()))
+                {
+                    Ok(all) => select(
+                        declaration,
+                        all,
+                        record.map(|r| r.version.as_str()),
+                        &args,
+                        now,
+                        policy,
+                    )?,
+                    Err(error) => vec![Decision::Incomplete {
+                        reason: error.message.clone(),
+                    }],
+                },
             };
             entries.extend(decisions.into_iter().map(|decision| Entry {
                 declaration,
@@ -466,6 +479,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                     } => {
                         format!("{baseline} -> {target} ({category:?}, {policy:?}, {footprint:?})")
                     }
+                    Decision::NotInstalled => "no active installation for this declaration".into(),
                     Decision::RetainPin => "retain pin".into(),
                     Decision::MissingBaseline { candidate } => candidate.map_or_else(
                         || "missing resolution baseline (no eligible candidate)".into(),
