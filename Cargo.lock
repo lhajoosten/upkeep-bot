@@ -1313,6 +1313,8 @@ dependencies = [
  "assert_cmd",
  "clap",
  "jiff",
+ "node-semver",
+ "pep508_rs",
  "serde",
  "serde_json",
  "tempfile",
@@ -1328,6 +1330,7 @@ dependencies = [
 name = "upkeep-config"
 version = "0.1.0"
 dependencies = [
+ "pep508_rs",
  "serde",
  "serde-saphyr",
  "thiserror 2.0.21",
@@ -1337,6 +1340,8 @@ dependencies = [
 name = "upkeep-core"
 version = "0.1.0"
 dependencies = [
+ "node-semver",
+ "pep508_rs",
  "serde",
 ]
 

@@ -38,3 +38,26 @@ Fixed limits: 100,000 entries; 64 traversal levels including root; 1,000 manifes
 Tags (latest/next), workspace/catalog protocols, aliases, and file/Git/URL dependencies are unsupported and produce diagnostics without echoing values. Malformed range syntax is `invalid_dependency`; wrong section types/JSON are `invalid_manifest`. Top-level overrides/resolutions are diagnosed as unsupported. Other package metadata is ignored. Names are validated as ASCII npm identifiers with optional `@scope/`; no registry lookup verifies name existence.
 
 TypeScript compatibility means package-manifest discovery; `.ts` imports, tsconfig paths, yarn/pnpm extensions, lockfiles, script execution, and workspace dependency resolution are outside scope. Package.json shares traversal, manifest, requirement, and report budgets with Python. JSON parser recursion guards stay enabled. Select only `python` or `npm` in configuration to skip the other ecosystem's manifests.
+
+## Update policy
+
+The plan command looks up the ecosystem and normalized package name from discovery. Each package inherits the repository defaults and overrides just the fields it sets.
+
+```yaml
+version: 1
+updates:
+  defaults:
+    major: report
+    minor: propose
+    patch: propose
+    other: report
+    prereleases: false
+  npm:
+    is-number:
+      major: skip
+  python:
+    sampleproject:
+      prereleases: true
+```
+
+For exact pins the planner reports the highest eligible candidate in each update category. The first, second and third numeric component changes map to major, minor and patch even below 1.0. Special PEP 440 transitions and numeric versions with more than three components use the other policy. The default reports them for review. Range declarations without a resolution baseline show the best matching candidate and a missing-baseline decision. Group filters match declaration sections.

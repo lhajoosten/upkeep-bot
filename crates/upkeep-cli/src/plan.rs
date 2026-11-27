@@ -1,0 +1,368 @@
+//! Compose discovery, registry evidence and constraint selection.
+use super::{Failure, Format, read_config};
+use clap::Args as ClapArgs;
+use jiff::Timestamp;
+use node_semver::{Range, Version as NpmVersion};
+use pep508_rs::pep440_rs::{Version as PythonVersion, VersionSpecifiers};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+    path::PathBuf,
+};
+use upkeep_config::{Action, Policy};
+use upkeep_core::{
+    Dependency, Ecosystem,
+    planning::{UpdateKind, npm_update, python_update},
+};
+use upkeep_registry::{
+    age::{ReleaseAge, assess},
+    fetch, npm, pypi,
+};
+
+#[derive(ClapArgs)]
+pub(super) struct Args {
+    /// Repository root to scan.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Render for interactive review or machine consumption.
+    #[arg(long, value_enum, default_value = "human")]
+    format: Format,
+    /// Read a JSON catalog from stdin, keyed by ecosystem then package.
+    #[arg(long)]
+    stdin: bool,
+    /// Include only these manifest groups (repeatable).
+    #[arg(long)]
+    group: Vec<String>,
+    /// Permit prerelease candidates subject to ecosystem range semantics.
+    #[arg(long)]
+    prereleases: bool,
+    /// Minimum age of each available distribution in elapsed days.
+    #[arg(long, default_value_t = 0)]
+    minimum_days: u32,
+    /// Evaluate releases at this instant.
+    #[arg(long)]
+    as_of: Option<Timestamp>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Decision {
+    PinCandidate {
+        target: String,
+        category: UpdateKind,
+        policy: Action,
+        baseline: String,
+    },
+    RetainPin,
+    MissingBaseline {
+        candidate: Option<String>,
+    },
+    NoEligibleRelease,
+    Incomplete {
+        reason: String,
+    },
+}
+
+#[derive(Serialize)]
+struct Entry<'a> {
+    declaration: &'a Dependency,
+    #[serde(flatten)]
+    decision: Decision,
+}
+
+type Catalog = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
+
+fn catalog() -> Result<Catalog, Failure> {
+    const LIMIT: usize = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::new(4, "cannot read registry catalog"))?;
+    if bytes.len() > LIMIT {
+        return Err(Failure::new(4, "registry catalog exceeds 32 MiB"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Failure::new(4, "invalid registry catalog"))
+}
+
+enum Releases {
+    Python(Vec<pypi::PythonRelease>),
+    Npm(Vec<npm::NpmRelease>),
+}
+
+fn releases(
+    ecosystem: Ecosystem,
+    name: &str,
+    catalog: Option<&Catalog>,
+) -> Result<Releases, Failure> {
+    let body = if let Some(catalog) = catalog {
+        let key = match ecosystem {
+            Ecosystem::Python => "pypi",
+            Ecosystem::Npm => "npm",
+        };
+        let value = catalog
+            .get(key)
+            .and_then(|group| group.get(name))
+            .ok_or_else(|| {
+                Failure::new(4, format!("registry catalog lacks {key} package {name}"))
+            })?;
+        serde_json::to_vec(value).map_err(|_| Failure::new(4, "invalid registry catalog entry"))?
+    } else {
+        match ecosystem {
+            Ecosystem::Python => fetch::pypi(name),
+            Ecosystem::Npm => fetch::npm(name),
+        }
+        .map_err(|e| Failure::new(4, e.to_string()))?
+    };
+    match ecosystem {
+        Ecosystem::Python => pypi::parse_releases(name, &body)
+            .map(Releases::Python)
+            .map_err(|e| Failure::new(4, e.to_string())),
+        Ecosystem::Npm => npm::parse_releases(name, &body)
+            .map(Releases::Npm)
+            .map_err(|e| Failure::new(4, e.to_string())),
+    }
+}
+
+fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
+    pin: Option<&V>,
+    candidates: impl Iterator<Item = (&'a V, &'a str)>,
+    policy: Policy,
+    classify: impl Fn(&V, &V) -> Option<UpdateKind>,
+) -> Vec<Decision> {
+    let mut seen = Vec::new();
+    let mut results = Vec::new();
+    let mut eligible = false;
+    for (version, name) in candidates {
+        eligible = true;
+        let Some(pin) = pin else {
+            return vec![Decision::MissingBaseline {
+                candidate: Some(name.to_owned()),
+            }];
+        };
+        let Some(category) = classify(pin, version) else {
+            continue;
+        };
+        if seen.contains(&category) {
+            continue;
+        }
+        seen.push(category);
+        let action = match category {
+            UpdateKind::Major => policy.major,
+            UpdateKind::Minor => policy.minor,
+            UpdateKind::Patch => policy.patch,
+            _ => policy.other,
+        };
+        results.push(Decision::PinCandidate {
+            target: name.to_owned(),
+            baseline: pin.to_string(),
+            category,
+            policy: action,
+        });
+    }
+    if pin.is_none() {
+        return vec![Decision::MissingBaseline { candidate: None }];
+    }
+    if results.is_empty() {
+        results.push(if eligible {
+            Decision::RetainPin
+        } else {
+            Decision::NoEligibleRelease
+        });
+    }
+    results
+}
+
+fn select(
+    dep: &Dependency,
+    releases: &Releases,
+    args: &Args,
+    now: Timestamp,
+    policy: Policy,
+) -> Result<Vec<Decision>, Failure> {
+    let constraint = dep.constraint.as_deref().unwrap_or("");
+    let invalid = || Failure::new(4, "cannot interpret discovered version constraint");
+    let mut unknown_age = false;
+    let mut eligible_age = |age| {
+        if age == ReleaseAge::Unknown {
+            unknown_age = true;
+        }
+        age == ReleaseAge::Eligible
+    };
+    let mut results = match releases {
+        Releases::Npm(all) => {
+            let pin = NpmVersion::parse(constraint.trim_start_matches('=')).ok();
+            let range = Range::parse(if constraint.is_empty() {
+                "*"
+            } else {
+                constraint
+            })
+            .map_err(|_| invalid())?;
+            let best = all.iter().rev().filter(|r| {
+                (args.prereleases || policy.prereleases || !r.version.is_prerelease())
+                    && (pin.is_some() || r.version.satisfies(&range))
+                    && eligible_age(assess([r.published_at.as_deref()], now, args.minimum_days))
+            });
+            decisions(
+                pin.as_ref(),
+                best.map(|r| (&r.version, r.published_version.as_str())),
+                policy,
+                npm_update,
+            )
+        }
+        Releases::Python(all) => {
+            let pin = constraint
+                .strip_prefix("==")
+                .and_then(|s| s.parse::<PythonVersion>().ok());
+            let range: VersionSpecifiers = constraint.parse().map_err(|_| invalid())?;
+            let best = all.iter().rev().filter(|r| {
+                (args.prereleases || policy.prereleases || !r.version.any_prerelease())
+                    && (pin.is_some() || range.contains(&r.version))
+                    && eligible_age(assess(
+                        r.uploads.iter().map(Option::as_deref),
+                        now,
+                        args.minimum_days,
+                    ))
+            });
+            decisions(
+                pin.as_ref(),
+                best.map(|r| (&r.version, r.published_version.as_str())),
+                policy,
+                python_update,
+            )
+        }
+    };
+    if unknown_age {
+        results.push(Decision::Incomplete {
+            reason: "release age cannot be verified from publication metadata".into(),
+        });
+    }
+    Ok(results)
+}
+
+pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
+    let optional = config_path.is_none();
+    let config = read_config(
+        &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
+        optional,
+    )?;
+    let scan = upkeep_managers::scan_with_options(
+        &args.path,
+        upkeep_managers::ScanOptions {
+            python: config.python_enabled(),
+            npm: config.npm_enabled(),
+        },
+    )
+    .map_err(|e| Failure::new(4, e.to_string()))?;
+    let catalog = args.stdin.then(catalog).transpose()?;
+    let now = args.as_of.unwrap_or_else(Timestamp::now);
+    let mut grouped = BTreeMap::new();
+    for dep in &scan.dependencies {
+        if args.group.is_empty() || args.group.contains(&dep.group) {
+            grouped
+                .entry((dep.ecosystem, dep.name.as_str()))
+                .or_insert_with(Vec::new)
+                .push(dep);
+        }
+    }
+    let mut entries = Vec::new();
+    for ((ecosystem, name), deps) in grouped {
+        let all = releases(ecosystem, name, catalog.as_ref());
+        for declaration in deps {
+            let policy = config.policy(
+                match ecosystem {
+                    Ecosystem::Npm => "npm",
+                    Ecosystem::Python => "python",
+                },
+                name,
+            );
+            let decisions = match &all {
+                Ok(all) => select(declaration, all, &args, now, policy)?,
+                Err(error) => vec![Decision::Incomplete {
+                    reason: error.message.clone(),
+                }],
+            };
+            entries.extend(decisions.into_iter().map(|decision| Entry {
+                declaration,
+                decision,
+            }));
+        }
+    }
+    entries.sort_by_key(|entry| entry.declaration);
+    let complete = scan.diagnostics.is_empty()
+        && !entries.iter().any(|e| {
+            matches!(
+                e.decision,
+                Decision::Incomplete { .. } | Decision::MissingBaseline { .. }
+            )
+        });
+    let mut out = io::stdout().lock();
+    let write_error = |_| Failure::new(1, "cannot write plan");
+    match args.format {
+        Format::Json => {
+            #[derive(Serialize)]
+            struct Report<'a> {
+                schema_version: u32,
+                complete: bool,
+                entries: &'a [Entry<'a>],
+                diagnostics: &'a [upkeep_core::Diagnostic],
+            }
+            serde_json::to_writer_pretty(
+                &mut out,
+                &Report {
+                    schema_version: 1,
+                    complete,
+                    entries: &entries,
+                    diagnostics: &scan.diagnostics,
+                },
+            )
+            .map_err(|_| Failure::new(1, "cannot write plan"))?;
+            writeln!(out).map_err(write_error)?;
+        }
+        Format::Human => {
+            writeln!(
+                out,
+                "Update plan ({})",
+                if complete { "complete" } else { "incomplete" }
+            )
+            .map_err(write_error)?;
+            for entry in entries {
+                let detail = match entry.decision {
+                    Decision::PinCandidate {
+                        target,
+                        baseline,
+                        category,
+                        policy,
+                    } => format!("{baseline} -> {target} ({category:?}, {policy:?})"),
+                    Decision::RetainPin => "retain pin".into(),
+                    Decision::MissingBaseline { candidate } => candidate.map_or_else(
+                        || "missing resolution baseline (no eligible candidate)".into(),
+                        |v| format!("missing resolution baseline (matching candidate {v})"),
+                    ),
+                    Decision::NoEligibleRelease => "no eligible release".into(),
+                    Decision::Incomplete { reason } => reason,
+                };
+                writeln!(
+                    out,
+                    "{:?} [{:?}] {:?} — {}",
+                    entry.declaration.manifest,
+                    entry.declaration.group,
+                    entry.declaration.name,
+                    detail.escape_debug()
+                )
+                .map_err(write_error)?;
+            }
+            for diagnostic in &scan.diagnostics {
+                writeln!(out, "{:?} — {:?}", diagnostic.manifest, diagnostic.message)
+                    .map_err(write_error)?;
+            }
+        }
+    }
+    if complete {
+        Ok(())
+    } else {
+        Err(Failure::new(4, "update plan is incomplete; see report"))
+    }
+}

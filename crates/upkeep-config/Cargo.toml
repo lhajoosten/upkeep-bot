@@ -10,6 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+pep508_rs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 thiserror.workspace = true
