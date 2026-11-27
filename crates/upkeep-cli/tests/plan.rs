@@ -377,3 +377,37 @@ fn broken_lockfile_in_empty_project_marks_preview_incomplete() {
     let human = run("human");
     assert!(String::from_utf8_lossy(&human.get_output().stdout).contains("invalid npm lockfile"));
 }
+
+#[test]
+fn plans_carry_only_explicit_safe_release_note_links() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        "[project]\ndependencies=['widget==1.0.0']\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let catalog = json!({
+        "pypi":{"widget":{"info":{"name":"widget","project_urls":{"Changelog":"https://docs.example.org/changes/"}},
+            "releases":{"1.0.1":[{"yanked":false,"upload_time_iso_8601":"2024-01-01T00:00:00Z"}]}}},
+        "npm":{"tool":{"name":"tool","versions":{"1.0.1":{"changelog":"https://user:secret@example.org/history","repository":"https://example.org/src"}},
+            "time":{"1.0.1":"2024-01-01T00:00:00Z"}}}
+    });
+    let plan = cargo_bin_cmd!("upkeep")
+        .current_dir(dir.path())
+        .args(["plan", "--stdin", "--format", "json"])
+        .write_stdin(catalog.to_string())
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&plan.get_output().stdout).unwrap();
+    assert_eq!(report["entries"][0]["release_notes"], Value::Null);
+    assert_eq!(
+        report["entries"][1]["release_notes"],
+        "https://docs.example.org/changes/"
+    );
+    assert!(!String::from_utf8_lossy(&plan.get_output().stdout).contains("secret"));
+}

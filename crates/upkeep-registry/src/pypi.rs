@@ -19,6 +19,8 @@ pub struct PythonRelease {
     pub yanked: bool,
     /// Whether the registry lists any files for this version.
     pub has_files: bool,
+    /// Explicit release notes or changelog link supplied in project metadata.
+    pub release_notes: Option<std::sync::Arc<str>>,
     /// Registry-supplied project source link.
     pub source: Option<std::sync::Arc<str>>,
 }
@@ -85,18 +87,18 @@ fn decode(
     {
         return Err(MetadataError::PackageMismatch);
     }
-    let source: Option<std::sync::Arc<str>> = project
-        .info
-        .project_urls
-        .iter()
-        .flatten()
-        .filter(|(key, _)| {
-            ["source", "source code", "repository"]
-                .iter()
-                .any(|s| key.eq_ignore_ascii_case(s))
-        })
-        .find_map(|(_, url)| crate::source_link(Some(url)))
-        .map(Into::into);
+    let link = |labels: &[&str]| -> Option<std::sync::Arc<str>> {
+        project
+            .info
+            .project_urls
+            .iter()
+            .flatten()
+            .filter(|(key, _)| labels.iter().any(|s| key.eq_ignore_ascii_case(s)))
+            .find_map(|(_, url)| crate::source_link(Some(url)))
+            .map(Into::into)
+    };
+    let source = link(&["source", "source code", "repository"]);
+    let release_notes = link(&["changelog", "change log", "changes", "release notes"]);
     let mut releases = Vec::new();
     for (published_version, files) in project.releases {
         let has_files = !files.is_empty();
@@ -119,6 +121,7 @@ fn decode(
             yanked,
             has_files,
             source: source.clone(),
+            release_notes: release_notes.clone(),
         });
     }
     // Stable sort retains lexical key order for equivalent public versions.

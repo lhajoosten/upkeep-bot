@@ -1,6 +1,7 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod inspect;
 mod plan;
+mod pr_context;
 mod prepare;
 mod resolver;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
@@ -32,6 +33,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Preview the title and description of a verified dependency update PR.
+    RenderPr(pr_context::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
@@ -106,6 +109,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::RenderPr(args) => pr_context::run(args),
         Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Plan(args) => plan::run(args, cli.config),
         Command::Inventory { path } => {
@@ -197,7 +201,11 @@ fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {
 }
 
 fn digest(data: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, data.as_bytes())
+    digest_bytes(data.as_bytes())
+}
+
+fn digest_bytes(data: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data)
         .as_ref()
         .iter()
         .map(|v| format!("{v:02x}"))

@@ -63,3 +63,5 @@ Run `upkeep inventory --path .` to report declarations together with resolutions
 Plans use verified adjacent lockfile records as resolution baselines. An eligible version inside a range produces a lockfile-only candidate. An exact pin change identifies both the manifest and lockfile. JSON records include the owning lockfile, installation location, SHA-256 hashes of the input files and the Git checkout revision when available. Plain directories still support local preview.
 
 Use `upkeep prepare` to produce a verified local Git patch from an individually proposed update. See [local change preparation](docs/preparation.md) for the isolated runner, required cache and rollback behavior.
+
+Preview dependency PR titles and descriptions from a verified patch with `upkeep render-pr`. See [PR context and templates](docs/pr-context.md).

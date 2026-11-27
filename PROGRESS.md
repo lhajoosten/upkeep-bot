@@ -11,3 +11,5 @@ PR #49 integrated npm and uv inventory into main. For #20 and #29, planning now 
 For #21, individual npm and Python changes passed offline resolver rehearsals for both exact pins and ranges. Each patch applied cleanly to a disposable Git clone and inventory reported the proposed version. For ranges, only package-lock.json or uv.lock changed. Both source checkouts stayed clean. An empty npm cache failed preparation without publishing a patch. Grouped preparation and automated resolver integration coverage remain open.
 
 Grouped preparation for #21 and #24 passed a reproducible two-project uv rehearsal. The group contained two exact declarations and one range. An unavailable wheel in the second project blocked the group and preserved both checkouts. After seeding the wheel, one patch applied cleanly and all three resolved versions matched the group. Platform PR reconciliation remains open.
+
+For #22, the public CLI rendered default and custom PR text from an actual grouped preparation report and patch. The rehearsal rejected a modified patch and an unknown template placeholder. Advisory context depends on #25 and publication depends on #23.

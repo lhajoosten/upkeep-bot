@@ -17,6 +17,8 @@ pub struct NpmRelease {
     pub version: Version,
     /// Original registry timestamp when present. Callers must parse it before comparing ages.
     pub published_at: Option<String>,
+    /// Explicit changelog URL when the package author supplied one in this release.
+    pub release_notes: Option<String>,
     /// Validated upstream repository URL from the release metadata.
     pub source: Option<String>,
 }
@@ -47,6 +49,7 @@ struct PackageMetadata {
 
 #[derive(Deserialize)]
 struct VersionRecord {
+    changelog: Option<serde_json::Value>,
     repository: Option<serde_json::Value>,
 }
 
@@ -71,6 +74,10 @@ pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<NpmRelease>, Met
         let version =
             Version::parse(&published_version).map_err(|_| MetadataError::InvalidVersion)?;
         releases.push(NpmRelease {
+            release_notes: record
+                .changelog
+                .as_ref()
+                .and_then(|v| crate::source_link(v.as_str())),
             source: record
                 .repository
                 .as_ref()

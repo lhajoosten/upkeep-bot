@@ -66,7 +66,24 @@ def rehearse(cli, image, root):
     assert not output.exists() and not run("git", "status", "--porcelain", cwd=repo)
     wheel(index, "wrench", "1.0.1")
     git_colors = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="color.ui", GIT_CONFIG_VALUE_0="always")
-    run(*prepare, cwd=repo, env=git_colors)
+    report_file = root / "prepared.json"
+    report_file.write_text(run(*prepare, "--report", cwd=repo, env=git_colors))
+    render = [cli, "render-pr", "--patch", output, "--report", report_file]
+    preview = json.loads(run(*render, cwd=repo))
+    assert preview["title"] == "Update dependency group tools"
+    assert preview["body"].count("Release notes unavailable") == 3
+    assert "Offline resolution verified" in preview["body"]
+    template = root / "template.json"
+    template.write_text(json.dumps({"title": "deps - {{summary}}", "body": "{{validation}}\n{{updates}}"}))
+    assert json.loads(run(*render, "--template", template, cwd=repo))["title"] == "deps - Update dependency group tools"
+    template.write_text(json.dumps({"title": "{{unknown}}", "body": "{{updates}}"}))
+    invalid = subprocess.run([*render, "--template", template], cwd=repo, capture_output=True, text=True)
+    assert invalid.returncode == 5 and "placeholder" in invalid.stderr
+    tampered = root / "tampered.patch"
+    tampered.write_bytes(output.read_bytes() + b"\n")
+    mismatch = subprocess.run([cli, "render-pr", "--patch", tampered, "--report", report_file],
+                              cwd=repo, capture_output=True, text=True)
+    assert mismatch.returncode == 5 and "do not match" in mismatch.stderr
     assert not run("git", "status", "--porcelain", cwd=repo)
     applied = root / "applied"
     run("git", "clone", "-q", repo, applied)
