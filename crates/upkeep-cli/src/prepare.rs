@@ -11,7 +11,7 @@ use std::{
     process::Command,
 };
 use upkeep_core::{Dependency, Ecosystem};
-use upkeep_edit::{constrain_npm, restore_npm_range, update_pin};
+use upkeep_edit::{constrain_npm, constrain_python, restore_npm_range, update_pin};
 
 #[derive(ClapArgs)]
 pub(super) struct Args {
@@ -205,6 +205,7 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
         .args([
             "diff",
             "--no-index",
+            "--no-color",
             "--no-prefix",
             "--no-ext-diff",
             "--no-textconv",
@@ -236,10 +237,17 @@ struct Change<'a> {
     lock_only: bool,
 }
 
-fn newer(ecosystem: Ecosystem, candidate: &str, baseline: &str) -> Result<bool, Failure> {
-    fn compare<V: Ord + std::str::FromStr>(a: &str, b: &str) -> Result<bool, Failure> {
+fn version_order(
+    ecosystem: Ecosystem,
+    candidate: &str,
+    baseline: &str,
+) -> Result<std::cmp::Ordering, Failure> {
+    fn compare<V: Ord + std::str::FromStr>(
+        a: &str,
+        b: &str,
+    ) -> Result<std::cmp::Ordering, Failure> {
         let parse = |s: &str| s.parse::<V>().map_err(|_| fail("invalid plan version"));
-        Ok(parse(a)? > parse(b)?)
+        Ok(parse(a)?.cmp(&parse(b)?))
     }
     match ecosystem {
         Ecosystem::Npm => compare::<node_semver::Version>(candidate, baseline),
@@ -282,7 +290,7 @@ fn select<'a>(
             Some("manifest_and_lockfile") => false,
             _ => return Err(fail("unsupported edit footprint")),
         };
-        if !newer(dep.ecosystem, target, baseline)? {
+        if !version_order(dep.ecosystem, target, baseline)?.is_gt() {
             return Err(fail("expected a strictly newer release"));
         }
         if let Some(previous) = chosen.get(dep) {
@@ -293,7 +301,7 @@ fn select<'a>(
             {
                 return Err(fail("ambiguous update plan"));
             }
-            if !newer(dep.ecosystem, target, previous.target)? {
+            if !version_order(dep.ecosystem, target, previous.target)?.is_gt() {
                 continue;
             }
         }
@@ -398,13 +406,12 @@ fn prepare_project(
     };
     let initial = inventory()?;
     let mut edited = original.clone();
-    let mut targets = BTreeMap::new();
     for change in changes {
         let dep = change.dep;
         if dep.ecosystem != ecosystem
             || !initial.complete()
             || !initial.resolved.iter().any(|r| {
-                r.version == change.baseline
+                version_order(ecosystem, &r.version, change.baseline).is_ok_and(|v| v.is_eq())
                     && r.declarations.iter().any(|d| {
                         d.name == dep.name
                             && d.group == dep.group
@@ -415,29 +422,22 @@ fn prepare_project(
         {
             return Err(fail("declaration or resolved baseline differs from plan"));
         }
-        if targets
-            .insert(dep.name.clone(), change.target.to_owned())
-            .is_some_and(|v| v != change.target)
-        {
-            return Err(fail("conflicting targets in one project"));
-        }
         if !change.lock_only {
             edited = update_pin(&edited, dep, change.baseline, change.target)
                 .map_err(|e| Failure::new(5, e.to_string()))?;
         }
     }
-    let targets: Vec<_> = targets.into_iter().collect();
-    let ranges: Vec<_> = changes
-        .iter()
-        .filter(|c| c.lock_only && ecosystem == Ecosystem::Npm)
-        .collect();
+    let ranges: Vec<_> = changes.iter().filter(|c| c.lock_only).collect();
     let mut provisional = edited.clone();
     for change in &ranges {
-        provisional = constrain_npm(&provisional, change.dep, change.target)
-            .map_err(|e| Failure::new(5, e.to_string()))?;
+        provisional = match ecosystem {
+            Ecosystem::Npm => constrain_npm(&provisional, change.dep, change.target),
+            Ecosystem::Python => constrain_python(&provisional, change.dep, change.target),
+        }
+        .map_err(|e| Failure::new(5, e.to_string()))?;
     }
     write(filename, &provisional)?;
-    let resolve = || resolver::resolve(work, cache, image, ecosystem, &targets);
+    let resolve = || resolver::resolve(work, cache, image, ecosystem);
     resolve()?;
     let dir = Dir::open_ambient_dir(work, ambient_authority())
         .map_err(|_| fail("cannot validate resolver output"))?;
@@ -446,7 +446,7 @@ fn prepare_project(
     }
     if !ranges.is_empty() {
         let mut lock = read(&dir, Path::new(lockname))?;
-        for change in ranges {
+        for change in ranges.into_iter().filter(|_| ecosystem == Ecosystem::Npm) {
             lock = restore_npm_range(&lock, change.dep, change.target)
                 .map_err(|e| Failure::new(5, e.to_string()))?;
         }
@@ -467,7 +467,7 @@ fn prepare_project(
         || !changes.iter().all(|c| {
             final_state.resolved.iter().any(|r| {
                 r.name == c.dep.name
-                    && r.version == c.target
+                    && version_order(ecosystem, &r.version, c.target).is_ok_and(|v| v.is_eq())
                     && r.declarations.iter().any(|d| same_declaration(d, c.dep))
             })
         })

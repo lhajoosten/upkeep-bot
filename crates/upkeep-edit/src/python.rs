@@ -18,12 +18,7 @@ struct Project {
     #[serde(rename = "optional-dependencies", default)]
     optional: BTreeMap<String, Vec<toml::Spanned<String>>>,
 }
-pub(super) fn replacement(
-    contents: &str,
-    dep: &Dependency,
-    baseline: &str,
-    target: &str,
-) -> Result<(Range<usize>, String), EditError> {
+fn declaration_span(contents: &str, dep: &Dependency) -> Result<Range<usize>, EditError> {
     let doc: Manifest = toml::from_str(contents).map_err(|_| EditError::Invalid)?;
     let group = if dep.group == "project" {
         &doc.project.dependencies
@@ -38,6 +33,44 @@ pub(super) fn replacement(
     if matches.next().is_some() {
         return Err(EditError::Stale);
     }
+    Ok(item.span())
+}
+
+/// Pin one declaration in the temporary resolver manifest while retaining its extras and marker.
+pub fn constrain_python(
+    contents: &str,
+    dep: &Dependency,
+    target: &str,
+) -> Result<String, EditError> {
+    let span = declaration_span(contents, dep)?;
+    let mut requirement: Requirement = dep.requirement.parse().map_err(|_| EditError::Invalid)?;
+    let version: Version = target.parse().map_err(|_| EditError::Version)?;
+    if requirement.name.as_ref() != dep.name
+        || match &requirement.version_or_url {
+            Some(VersionOrUrl::VersionSpecifier(specs)) => !specs.contains(&version),
+            Some(VersionOrUrl::Url(_)) => true,
+            None => false,
+        }
+    {
+        return Err(EditError::Stale);
+    }
+    requirement.version_or_url = Some(VersionOrUrl::VersionSpecifier(
+        format!("=={version}")
+            .parse()
+            .map_err(|_| EditError::Version)?,
+    ));
+    let literal = toml::Value::String(requirement.to_string()).to_string();
+    let mut edited = contents.to_owned();
+    edited.replace_range(span, &literal);
+    Ok(edited)
+}
+
+pub(super) fn replacement(
+    contents: &str,
+    dep: &Dependency,
+    baseline: &str,
+    target: &str,
+) -> Result<(Range<usize>, String), EditError> {
     let req: Requirement = dep.requirement.parse().map_err(|_| EditError::Invalid)?;
     if req.name.as_ref() != dep.name {
         return Err(EditError::Stale);
@@ -55,7 +88,7 @@ pub(super) fn replacement(
     {
         return Err(EditError::Version);
     }
-    let item_span = item.span();
+    let item_span = declaration_span(contents, dep)?;
     let raw = contents.get(item_span.clone()).ok_or(EditError::Invalid)?;
     let requirement = raw.split(';').next().ok_or(EditError::Invalid)?;
     let (_, after) = requirement.split_once("==").ok_or(EditError::Invalid)?;

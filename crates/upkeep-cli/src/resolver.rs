@@ -60,7 +60,6 @@ pub(super) fn resolve(
     cache: &Path,
     image: &str,
     ecosystem: Ecosystem,
-    targets: &[(String, String)],
 ) -> Result<(), Failure> {
     let fail = |msg| Failure::new(5, msg);
     if !cfg!(target_os = "linux") {
@@ -140,13 +139,7 @@ pub(super) fn resolve(
             create.arg("mkdir -p /tmp/cache && cp -R /seed/. /tmp/cache/ && exec npm install --offline --ignore-scripts --no-audit --no-fund --package-lock-only --cache /tmp/cache --no-update-notifier");
         }
         Ecosystem::Python => {
-            create.arg("mkdir -p /tmp/cache && cp -R /seed/. /tmp/cache/ && exec uv lock --offline --no-build --no-config --no-python-downloads --cache-dir /tmp/cache \"$@\"")
-                .arg("upkeep-uv");
-            for (name, target) in targets {
-                create
-                    .arg("--upgrade-package")
-                    .arg(format!("{name}=={target}"));
-            }
+            create.arg("mkdir -p /tmp/cache && cp -R /seed/. /tmp/cache/ && exec uv lock --offline --no-build --no-config --no-python-downloads --cache-dir /tmp/cache");
         }
     }
     let deadline = Instant::now() + Duration::from_secs(90);

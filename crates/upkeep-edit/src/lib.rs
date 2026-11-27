@@ -5,6 +5,7 @@ use upkeep_core::{Dependency, Ecosystem};
 
 mod npm;
 mod python;
+pub use python::constrain_python;
 
 /// Failure to locate or safely edit the planned declaration.
 #[derive(Debug, Error, PartialEq, Eq)]

@@ -33,10 +33,11 @@ def rehearse(cli, image, root):
     packages = ("widget", "wrench")
     for name in packages:
         wheel(index, name, "1.0.0")
+    wheel(index, "widget", "2.0.0")
     repo = root / "repo"
     repo.mkdir()
     (repo / "upkeep.yaml").write_text("version: 1\nupdates:\n  groups:\n    tools:\n      ecosystem: python\n      packages: ['*']\n")
-    for project, requirements in [("a", ["widget==1.0.0"]), ("b", ["widget>=1,<2", "wrench==1.0.0"])]:
+    for project, requirements in [("a", ["widget==1.0.0"]), ("b", ["widget>=1,<2 ; python_version < '3.12'", "widget==2.0.0 ; python_version >= '3.12'", "wrench==1.0.0"])]:
         work = repo / project
         work.mkdir()
         (work / "pyproject.toml").write_text(
@@ -52,7 +53,7 @@ def rehearse(cli, image, root):
     run("git", "add", ".", cwd=repo)
     run("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "-c", "commit.gpgsign=false", "commit", "-qm", "seed", cwd=repo)
-    catalog = {"pypi": {name: {"info": {"name": name}, "releases": {"1.0.1": [
+    catalog = {"pypi": {name: {"info": {"name": name}, "releases": {"01.00.01": [
         {"yanked": False, "upload_time_iso_8601": "2024-01-01T00:00:00Z"}]}} for name in packages}}
     plan = root / "plan.json"
     plan.write_text(run(cli, "plan", "--stdin", "--format", "json", cwd=repo, input=json.dumps(catalog)))
@@ -64,7 +65,8 @@ def rehearse(cli, image, root):
     assert failed.returncode == 5 and "isolated resolution failed" in failed.stderr, failed.stderr
     assert not output.exists() and not run("git", "status", "--porcelain", cwd=repo)
     wheel(index, "wrench", "1.0.1")
-    run(*prepare, cwd=repo)
+    git_colors = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="color.ui", GIT_CONFIG_VALUE_0="always")
+    run(*prepare, cwd=repo, env=git_colors)
     assert not run("git", "status", "--porcelain", cwd=repo)
     applied = root / "applied"
     run("git", "clone", "-q", repo, applied)
@@ -76,7 +78,7 @@ def rehearse(cli, image, root):
     inventory = json.loads(run(cli, "inventory", cwd=applied))
     assert inventory["complete"]
     assert sorted((r["lockfile"], r["name"], r["version"]) for r in inventory["resolved"]) == [
-        ("a/uv.lock", "widget", "1.0.1"), ("b/uv.lock", "widget", "1.0.1"), ("b/uv.lock", "wrench", "1.0.1")]
+        ("a/uv.lock", "widget", "1.0.1"), ("b/uv.lock", "widget", "1.0.1"), ("b/uv.lock", "widget", "2.0.0"), ("b/uv.lock", "wrench", "1.0.1")]
 
 
 if __name__ == "__main__":
