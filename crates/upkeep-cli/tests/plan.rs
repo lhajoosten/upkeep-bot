@@ -107,3 +107,29 @@ fn exact_pin_lists_patch_and_major_without_newer_or_prerelease_masking_patch() {
     let report: Value = serde_json::from_slice(&preview.get_output().stdout).unwrap();
     assert_eq!(report["entries"][0]["target"], "3.0.0-rc.1");
 }
+
+#[test]
+fn unknown_publication_time_marks_the_plan_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let replay = json!({"npm":{"tool":{"name":"tool","versions":{"1.1.0":{}},"time":{}}}});
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(dir.path())
+        .args(["plan", "--stdin", "--minimum-days", "1", "--format", "json"])
+        .write_stdin(replay.to_string())
+        .assert()
+        .code(4);
+    let report: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["complete"], false);
+    assert!(
+        report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["action"] == "incomplete")
+    );
+}

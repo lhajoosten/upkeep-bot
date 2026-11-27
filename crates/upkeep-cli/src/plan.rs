@@ -181,7 +181,14 @@ fn select(
 ) -> Result<Vec<Decision>, Failure> {
     let constraint = dep.constraint.as_deref().unwrap_or("");
     let invalid = || Failure::new(4, "cannot interpret discovered version constraint");
-    match releases {
+    let mut unknown_age = false;
+    let mut eligible_age = |age| {
+        if age == ReleaseAge::Unknown {
+            unknown_age = true;
+        }
+        age == ReleaseAge::Eligible
+    };
+    let mut results = match releases {
         Releases::Npm(all) => {
             let pin = NpmVersion::parse(constraint.trim_start_matches('=')).ok();
             let range = Range::parse(if constraint.is_empty() {
@@ -193,15 +200,14 @@ fn select(
             let best = all.iter().rev().filter(|r| {
                 (args.prereleases || policy.prereleases || !r.version.is_prerelease())
                     && (pin.is_some() || r.version.satisfies(&range))
-                    && assess([r.published_at.as_deref()], now, args.minimum_days)
-                        == ReleaseAge::Eligible
+                    && eligible_age(assess([r.published_at.as_deref()], now, args.minimum_days))
             });
-            Ok(decisions(
+            decisions(
                 pin.as_ref(),
                 best.map(|r| (&r.version, r.published_version.as_str())),
                 policy,
                 npm_update,
-            ))
+            )
         }
         Releases::Python(all) => {
             let pin = constraint
@@ -211,20 +217,26 @@ fn select(
             let best = all.iter().rev().filter(|r| {
                 (args.prereleases || policy.prereleases || !r.version.any_prerelease())
                     && (pin.is_some() || range.contains(&r.version))
-                    && assess(
+                    && eligible_age(assess(
                         r.uploads.iter().map(Option::as_deref),
                         now,
                         args.minimum_days,
-                    ) == ReleaseAge::Eligible
+                    ))
             });
-            Ok(decisions(
+            decisions(
                 pin.as_ref(),
                 best.map(|r| (&r.version, r.published_version.as_str())),
                 policy,
                 python_update,
-            ))
+            )
         }
+    };
+    if unknown_age {
+        results.push(Decision::Incomplete {
+            reason: "release age cannot be verified from publication metadata".into(),
+        });
     }
+    Ok(results)
 }
 
 pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
