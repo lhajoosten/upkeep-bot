@@ -133,3 +133,33 @@ fn unknown_publication_time_marks_the_plan_incomplete() {
             .any(|r| r["action"] == "incomplete")
     );
 }
+
+#[test]
+fn unresolved_range_is_incomplete_even_when_every_candidate_is_too_young() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"tool":"^1"}}"#,
+    )
+    .unwrap();
+    let replay = json!({"npm":{"tool":{"name":"tool","versions":{"1.2.0":{}},"time":{"1.2.0":"2025-01-01T00:00:00Z"}}}});
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args([
+            "plan",
+            "--stdin",
+            "--format",
+            "json",
+            "--minimum-days",
+            "7",
+            "--as-of",
+            "2025-01-02T00:00:00Z",
+        ])
+        .write_stdin(replay.to_string())
+        .assert()
+        .code(4);
+    let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(report["complete"], false);
+    assert_eq!(report["entries"][0]["action"], "missing_baseline");
+    assert!(report["entries"][0]["candidate"].is_null());
+}

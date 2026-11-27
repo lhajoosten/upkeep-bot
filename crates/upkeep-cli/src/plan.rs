@@ -56,7 +56,7 @@ enum Decision {
     },
     RetainPin,
     MissingBaseline {
-        candidate: String,
+        candidate: Option<String>,
     },
     NoEligibleRelease,
     Incomplete {
@@ -139,7 +139,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         eligible = true;
         let Some(pin) = pin else {
             return vec![Decision::MissingBaseline {
-                candidate: name.to_owned(),
+                candidate: Some(name.to_owned()),
             }];
         };
         let Some(category) = classify(pin, version) else {
@@ -161,6 +161,9 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
             category,
             policy: action,
         });
+    }
+    if pin.is_none() {
+        return vec![Decision::MissingBaseline { candidate: None }];
     }
     if results.is_empty() {
         results.push(if eligible {
@@ -334,9 +337,10 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                         policy,
                     } => format!("{baseline} -> {target} ({category:?}, {policy:?})"),
                     Decision::RetainPin => "retain pin".into(),
-                    Decision::MissingBaseline { candidate } => {
-                        format!("missing resolution baseline (matching candidate {candidate})")
-                    }
+                    Decision::MissingBaseline { candidate } => candidate.map_or_else(
+                        || "missing resolution baseline (no eligible candidate)".into(),
+                        |v| format!("missing resolution baseline (matching candidate {v})"),
+                    ),
                     Decision::NoEligibleRelease => "no eligible release".into(),
                     Decision::Incomplete { reason } => reason,
                 };
