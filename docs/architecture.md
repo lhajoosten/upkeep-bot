@@ -8,6 +8,7 @@ The CLI composes configuration validation and local Python and TypeScript/npm di
 | `upkeep-core` | Dependency models and domain rules, without I/O |
 | `upkeep-config` | Configuration schema, defaults, and validation |
 | `upkeep-managers` | Python and npm manifest discovery and parsing |
+| `upkeep-edit` | Minimal edits of verified declarations in memory |
 | `upkeep-registry` | Bounded registry reads, PyPI/npm release decoding and release-age evidence |
 
 The CLI depends on config, core, managers and registry. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
@@ -29,3 +30,5 @@ No trait hierarchy or async runtime is required for these local adapters. Future
 The inventory command composes ordinary discovery with bounded, capability-relative lockfile reads. The first reader verifies adjacent npm package-lock v2/v3 root declarations and installed versions. Installation paths preserve separate copies of transitive dependencies. Workspace links and unverified owners yield incomplete coverage.
 
 The Python inventory reader accepts single-project uv.lock v1 through revision 5. It verifies the adjacent project identity, matches its root and optional dependency edges, and checks selected versions with PEP 440. Ambiguous edges and unsupported sources produce incomplete coverage. The Python fixture was created by uv 0.13.1 using an offline wheel index.
+
+The upkeep-edit crate locates the exact JSON token or TOML string span for one verified declaration. It returns edited bytes to the CLI. The prepare command owns the isolated working copy, offline resolver container, inventory verification and patch output.

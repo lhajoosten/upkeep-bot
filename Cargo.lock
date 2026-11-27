@@ -1311,10 +1311,12 @@ name = "upkeep-cli"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "cap-std",
  "clap",
  "jiff",
  "node-semver",
  "pep508_rs",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
@@ -1322,6 +1324,7 @@ dependencies = [
  "tracing-subscriber",
  "upkeep-config",
  "upkeep-core",
+ "upkeep-edit",
  "upkeep-managers",
  "upkeep-registry",
 ]
@@ -1343,6 +1346,19 @@ dependencies = [
  "node-semver",
  "pep508_rs",
  "serde",
+]
+
+[[package]]
+name = "upkeep-edit"
+version = "0.1.0"
+dependencies = [
+ "node-semver",
+ "pep508_rs",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+ "upkeep-core",
 ]
 
 [[package]]

@@ -1,9 +1,9 @@
 //! Serializable discovery domain; no filesystem, registry, or process operations.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Implemented package ecosystems.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ecosystem {
     /// Python distributions with PEP 508 requirements and PEP 440 versions.
@@ -13,7 +13,7 @@ pub enum Ecosystem {
 }
 
 /// One static dependency declaration. No resolution or update eligibility is implied.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Dependency {
     /// Path relative to the scan root.
     pub manifest: PathBuf,

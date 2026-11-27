@@ -5,6 +5,7 @@ members = [
   "crates/upkeep-config",
   "crates/upkeep-managers",
   "crates/upkeep-registry",
+  "crates/upkeep-edit",
 ]
 resolver = "3"
 
@@ -51,3 +52,4 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 semver = "1.0.28"
 url = "2.5.9"
 ring = "0.17.14"
+upkeep-edit = { version = "0.1.0", path = "crates/upkeep-edit" }

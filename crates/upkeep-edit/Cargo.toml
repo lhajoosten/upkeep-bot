@@ -1,0 +1,19 @@
+[package]
+name = "upkeep-edit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+node-semver.workspace = true
+pep508_rs.workspace = true
+serde.workspace = true
+serde_json = {workspace = true, features = ["raw_value"]}
+toml.workspace = true
+thiserror.workspace = true
+upkeep-core.workspace = true
