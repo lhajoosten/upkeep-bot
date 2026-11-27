@@ -2,7 +2,7 @@
 use super::{inventory::issue, read_manifest};
 use cap_std::fs::Dir;
 use pep508_rs::{
-    PackageName,
+    ExtraName, MarkerTree, PackageName, Requirement,
     pep440_rs::{Version, VersionSpecifiers},
 };
 use serde::Deserialize;
@@ -26,11 +26,43 @@ struct Package {
     dependencies: Vec<Edge>,
     #[serde(default)]
     optional_dependencies: BTreeMap<String, Vec<Edge>>,
+    #[serde(default)]
+    metadata: Metadata,
 }
 #[derive(Deserialize)]
 struct Edge {
     name: PackageName,
     version: Option<Version>,
+    #[serde(default, deserialize_with = "marker")]
+    marker: MarkerTree,
+}
+
+#[derive(Default, Deserialize)]
+struct Metadata {
+    #[serde(default, rename = "requires-dist")]
+    requirements: Vec<LockedRequirement>,
+}
+
+#[derive(Deserialize)]
+struct LockedRequirement {
+    name: PackageName,
+    #[serde(default)]
+    extras: std::collections::BTreeSet<ExtraName>,
+    #[serde(default)]
+    specifier: VersionSpecifiers,
+    #[serde(default, deserialize_with = "marker")]
+    marker: MarkerTree,
+}
+
+fn marker<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<MarkerTree, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    if raw.len() > super::MAX_REQUIREMENT_BYTES || raw.matches('(').count() > 32 {
+        return Err(serde::de::Error::custom(
+            "lockfile marker exceeds parser limits",
+        ));
+    }
+    raw.parse()
+        .map_err(|_| serde::de::Error::custom("invalid lockfile marker"))
 }
 
 pub(super) fn parse(
@@ -132,8 +164,35 @@ pub(super) fn parse(
             .unwrap_or("")
             .parse()
             .map_err(|_| invalid("invalid Python constraint"))?;
+        let req: Requirement = dep
+            .requirement
+            .parse()
+            .map_err(|_| invalid("invalid Python declaration"))?;
+        let mut declared_marker = req.marker.clone();
+        if let Some(extra) = dep.group.strip_prefix("optional:") {
+            let extra: ExtraName = extra.parse().map_err(|_| invalid("invalid extra name"))?;
+            declared_marker.and(
+                format!("extra == '{extra}'")
+                    .parse()
+                    .map_err(|_| invalid("invalid optional group marker"))?,
+            );
+        }
+        let extras = req.extras.into_iter().collect();
+        if !owner.metadata.requirements.iter().any(|r| {
+            r.name == req.name
+                && r.extras == extras
+                && r.specifier == range
+                && r.marker == declared_marker
+        }) {
+            return Err(invalid(
+                "uv.lock declaration metadata differs from the manifest",
+            ));
+        }
         let mut matched = false;
-        for edge in edges.iter().filter(|edge| edge.name.as_ref() == dep.name) {
+        for edge in edges
+            .iter()
+            .filter(|edge| edge.name.as_ref() == dep.name && !edge.marker.is_disjoint(&req.marker))
+        {
             let versions = records
                 .get_mut(&edge.name)
                 .ok_or_else(|| invalid("uv.lock references an absent package"))?;

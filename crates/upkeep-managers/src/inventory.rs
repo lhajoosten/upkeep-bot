@@ -164,6 +164,16 @@ fn parse(
             "resolved package record limit exceeded",
         ));
     }
+    let optional: std::collections::BTreeSet<_> = deps
+        .iter()
+        .filter(|d| d.group == "optionalDependencies")
+        .map(|d| d.name.as_str())
+        .collect();
+    let deps = deps
+        .iter()
+        .copied()
+        .filter(|d| d.group != "dependencies" || !optional.contains(d.name.as_str()))
+        .collect::<Vec<_>>();
     for group in [
         "dependencies",
         "devDependencies",
@@ -193,7 +203,7 @@ fn parse(
         direct
             .entry(format!("node_modules/{}", dep.name))
             .or_default()
-            .push((*dep).clone());
+            .push(dep.clone());
     }
     let mut records = Vec::new();
     for (location, package) in lock.packages {

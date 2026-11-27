@@ -137,3 +137,56 @@ fn symlinked_lockfile_is_reported_without_reading_its_target() {
     assert_eq!(report["diagnostics"][0]["code"], "filesystem");
     assert_eq!(report["resolved"], json!([]));
 }
+
+#[test]
+fn uv_partitions_follow_matching_markers_and_verify_requested_extras() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../../tests/fixtures/inventory/uv-partitions/pyproject.toml");
+    fs::write(root.path().join("pyproject.toml"), manifest).unwrap();
+    fs::write(
+        root.path().join("uv.lock"),
+        include_bytes!("../../../tests/fixtures/inventory/uv-partitions/uv.lock"),
+    )
+    .unwrap();
+    let report = inventory(root.path(), 0);
+    let rows = report["resolved"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0]["declarations"][0]["requirement"],
+        "widget<2; python_version < '3.12'"
+    );
+    assert_eq!(
+        rows[1]["declarations"][0]["requirement"],
+        "widget[security]>=2; python_version >= '3.12'"
+    );
+    fs::write(
+        root.path().join("pyproject.toml"),
+        manifest.replace("[security]", "[unknown]"),
+    )
+    .unwrap();
+    assert_eq!(inventory(root.path(), 4)["resolved"], json!([]));
+}
+
+#[test]
+fn npm_optional_override_owns_the_resolution() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"widget":"^1"},"optionalDependencies":{"widget":"^2"}}"#,
+    )
+    .unwrap();
+    fs::write(root.path().join("package-lock.json"),r#"{"lockfileVersion":3,"packages":{"":{"optionalDependencies":{"widget":"^2"}},"node_modules/widget":{"version":"2.1.0","optional":true}}}"#).unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["summary"]["declarations"], 2);
+    assert_eq!(
+        report["resolved"][0]["declarations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        report["resolved"][0]["declarations"][0]["group"],
+        "optionalDependencies"
+    );
+}
