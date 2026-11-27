@@ -48,6 +48,12 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         result.excluded_ecosystems.push(upkeep_core::Ecosystem::Npm);
     }
     for manifest in &result.discovery.manifests {
+        let mut note = |diagnostic| {
+            result.diagnostics.push(upkeep_core::InventoryDiagnostic {
+                owner: manifest.clone(),
+                diagnostic,
+            })
+        };
         let python = manifest.file_name().is_some_and(|n| n == "pyproject.toml");
         let lockfile = manifest.with_file_name(if python {
             "uv.lock"
@@ -71,7 +77,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
             match root.symlink_metadata(&adjacent) {
                 Ok(_) => {
                     conflict = true;
-                    result.diagnostics.push(issue(
+                    note(issue(
                         &adjacent,
                         DiagnosticCode::Unsupported,
                         "unsupported or competing lockfile; resolution owner is unverified",
@@ -80,7 +86,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => {
                     conflict = true;
-                    result.diagnostics.push(issue(
+                    note(issue(
                         &adjacent,
                         DiagnosticCode::Filesystem,
                         "cannot inspect possible lockfile",
@@ -93,15 +99,15 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         }
         match root.symlink_metadata(&lockfile) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                result.diagnostics.push(issue(
+                note(issue(
                     manifest,
-                    DiagnosticCode::Unsupported,
+                    DiagnosticCode::MissingLockfile,
                     "no supported adjacent lockfile; resolution ownership unresolved",
                 ));
                 continue;
             }
             Err(_) => {
-                result.diagnostics.push(issue(
+                note(issue(
                     &lockfile,
                     DiagnosticCode::Filesystem,
                     "cannot inspect lockfile",
@@ -133,7 +139,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
             });
         match records {
             Ok(records) => result.resolved.extend(records),
-            Err(error) => result.diagnostics.push(error),
+            Err(error) => note(error),
         }
     }
     result.lockfiles.sort();

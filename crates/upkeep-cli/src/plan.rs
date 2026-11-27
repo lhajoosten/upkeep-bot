@@ -48,7 +48,8 @@ pub(super) struct Args {
 #[derive(Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Decision {
-    PinCandidate {
+    UpdateCandidate {
+        footprint: Footprint,
         target: String,
         category: UpdateKind,
         policy: Action,
@@ -64,9 +65,24 @@ enum Decision {
     },
 }
 
+#[derive(Serialize, Copy, Clone, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Footprint {
+    ManifestAndLockfile,
+    LockfileOnly,
+}
+
+#[derive(Serialize)]
+struct Resolution<'a> {
+    lockfile: &'a std::path::Path,
+    location: &'a str,
+    version: &'a str,
+}
+
 #[derive(Serialize)]
 struct Entry<'a> {
     declaration: &'a Dependency,
+    resolution: Option<Resolution<'a>>,
     #[serde(flatten)]
     decision: Decision,
 }
@@ -128,6 +144,7 @@ fn releases(
 
 fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     pin: Option<&V>,
+    footprint: Footprint,
     candidates: impl Iterator<Item = (&'a V, &'a str)>,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
@@ -155,7 +172,8 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
             UpdateKind::Patch => policy.patch,
             _ => policy.other,
         };
-        results.push(Decision::PinCandidate {
+        results.push(Decision::UpdateCandidate {
+            footprint,
             target: name.to_owned(),
             baseline: pin.to_string(),
             category,
@@ -178,6 +196,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
 fn select(
     dep: &Dependency,
     releases: &Releases,
+    resolved: Option<&str>,
     args: &Args,
     now: Timestamp,
     policy: Policy,
@@ -205,8 +224,17 @@ fn select(
                     && (pin.is_some() || r.version.satisfies(&range))
                     && eligible_age(assess([r.published_at.as_deref()], now, args.minimum_days))
             });
+            let installed = resolved
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| invalid())?;
             decisions(
-                pin.as_ref(),
+                installed.as_ref().or(pin.as_ref()),
+                if pin.is_none() {
+                    Footprint::LockfileOnly
+                } else {
+                    Footprint::ManifestAndLockfile
+                },
                 best.map(|r| (&r.version, r.published_version.as_str())),
                 policy,
                 npm_update,
@@ -226,8 +254,17 @@ fn select(
                         args.minimum_days,
                     ))
             });
+            let installed = resolved
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| invalid())?;
             decisions(
-                pin.as_ref(),
+                installed.as_ref().or(pin.as_ref()),
+                if pin.is_none() {
+                    Footprint::LockfileOnly
+                } else {
+                    Footprint::ManifestAndLockfile
+                },
                 best.map(|r| (&r.version, r.published_version.as_str())),
                 policy,
                 python_update,
@@ -248,7 +285,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
         optional,
     )?;
-    let scan = upkeep_managers::scan_with_options(
+    let inventory = upkeep_managers::inventory(
         &args.path,
         upkeep_managers::ScanOptions {
             python: config.python_enabled(),
@@ -256,6 +293,13 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         },
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
+    let scan = &inventory.discovery;
+    let mut locked = BTreeMap::<&Dependency, Vec<&upkeep_core::ResolvedPackage>>::new();
+    for record in &inventory.resolved {
+        for declaration in &record.declarations {
+            locked.entry(declaration).or_default().push(record);
+        }
+    }
     let catalog = args.stdin.then(catalog).transpose()?;
     let now = args.as_of.unwrap_or_else(Timestamp::now);
     let mut grouped = BTreeMap::new();
@@ -278,15 +322,39 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 },
                 name,
             );
-            let decisions = match &all {
-                Ok(all) => select(declaration, all, &args, now, policy)?,
-                Err(error) => vec![Decision::Incomplete {
+            let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
+            let record = records.first().copied();
+            let owner_error = inventory.diagnostics.iter().find(|d| {
+                d.owner == declaration.manifest
+                    && d.diagnostic.code != upkeep_core::DiagnosticCode::MissingLockfile
+            });
+            let decisions = match (&all, records, owner_error) {
+                (_, _, Some(error)) => vec![Decision::Incomplete {
+                    reason: error.diagnostic.message.clone(),
+                }],
+                (_, [_, _, ..], _) => vec![Decision::Incomplete {
+                    reason: "multiple locked installations match the declaration".into(),
+                }],
+                (Ok(all), _, _) => select(
+                    declaration,
+                    all,
+                    record.map(|r| r.version.as_str()),
+                    &args,
+                    now,
+                    policy,
+                )?,
+                (Err(error), _, _) => vec![Decision::Incomplete {
                     reason: error.message.clone(),
                 }],
             };
             entries.extend(decisions.into_iter().map(|decision| Entry {
                 declaration,
                 decision,
+                resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
+                    lockfile: &r.lockfile,
+                    location: &r.location,
+                    version: &r.version,
+                }),
             }));
         }
     }
@@ -308,6 +376,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 complete: bool,
                 entries: &'a [Entry<'a>],
                 diagnostics: &'a [upkeep_core::Diagnostic],
+                inventory_diagnostics: &'a [upkeep_core::InventoryDiagnostic],
             }
             serde_json::to_writer_pretty(
                 &mut out,
@@ -316,6 +385,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                     complete,
                     entries: &entries,
                     diagnostics: &scan.diagnostics,
+                    inventory_diagnostics: &inventory.diagnostics,
                 },
             )
             .map_err(|_| Failure::new(1, "cannot write plan"))?;
@@ -330,12 +400,15 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             .map_err(write_error)?;
             for entry in entries {
                 let detail = match entry.decision {
-                    Decision::PinCandidate {
+                    Decision::UpdateCandidate {
                         target,
+                        footprint,
                         baseline,
                         category,
                         policy,
-                    } => format!("{baseline} -> {target} ({category:?}, {policy:?})"),
+                    } => {
+                        format!("{baseline} -> {target} ({category:?}, {policy:?}, {footprint:?})")
+                    }
                     Decision::RetainPin => "retain pin".into(),
                     Decision::MissingBaseline { candidate } => candidate.map_or_else(
                         || "missing resolution baseline (no eligible candidate)".into(),

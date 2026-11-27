@@ -39,6 +39,8 @@ pub enum DiagnosticCode {
     InvalidManifest,
     /// Invalid PEP 508 requirement.
     InvalidDependency,
+    /// An adjacent supported lockfile was absent.
+    MissingLockfile,
     /// A filesystem entry could not be read safely.
     Filesystem,
     /// Discovery exceeded a resource limit.
@@ -92,6 +94,16 @@ pub struct ResolvedPackage {
     pub declarations: Vec<Dependency>,
 }
 
+/// Resolution problem with both its owning manifest and affected input path.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct InventoryDiagnostic {
+    /// Declaration source whose lockfile coverage was affected.
+    pub owner: PathBuf,
+    /// Failed input, diagnostic category and explanation.
+    #[serde(flatten)]
+    pub diagnostic: Diagnostic,
+}
+
 /// Read-only inventory with explicit resolution coverage.
 #[derive(Debug, Default, Serialize)]
 pub struct Inventory {
@@ -104,7 +116,7 @@ pub struct Inventory {
     /// Verified package records, ordered by lockfile and location.
     pub resolved: Vec<ResolvedPackage>,
     /// Resolution evidence that was unavailable or could not be validated.
-    pub diagnostics: Vec<Diagnostic>,
+    pub diagnostics: Vec<InventoryDiagnostic>,
 }
 
 impl Inventory {

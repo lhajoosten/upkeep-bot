@@ -188,3 +188,52 @@ fn human_plan_escapes_multiline_manifest_paths_in_entries_and_diagnostics() {
     assert!(human.contains(r"test\nproject/package.json"));
     assert!(human.contains(r"test\nproject/pyproject.toml"));
 }
+
+#[test]
+fn plans_lockfile_only_updates_for_verified_python_and_npm_ranges() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("pyproject.toml"),
+        include_bytes!("../../../tests/fixtures/inventory/uv/pyproject.toml"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("uv.lock"),
+        include_bytes!("../../../tests/fixtures/inventory/uv/uv.lock"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"js":"^1"}}"#,
+    )
+    .unwrap();
+    fs::write(root.path().join("package-lock.json"),r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"js":"^1"}},"node_modules/js":{"version":"1.0.0"}}}"#).unwrap();
+    let replay = json!({"npm":{"js":{"name":"js","versions":{"1.2.0":{},"2.0.0":{}},"time":{"1.2.0":"2023-01-01T00:00:00Z","2.0.0":"2024-01-01T00:00:00Z"}}},
+        "pypi":{"widget":{"info":{"name":"widget"},"releases":{"1.2.4":[{"yanked":false,"upload_time_iso_8601":"2023-01-01T00:00:00Z"}]}}}});
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args([
+            "plan",
+            "--format",
+            "json",
+            "--stdin",
+            "--as-of",
+            "2025-01-01T00:00:00Z",
+        ])
+        .write_stdin(replay.to_string())
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(report["complete"], true);
+    let rows = report["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["footprint"], "lockfile_only");
+    }
+    assert_eq!(rows[0]["resolution"]["lockfile"], "package-lock.json");
+    assert_eq!(rows[0]["baseline"], "1.0.0");
+    assert_eq!(rows[0]["target"], "1.2.0");
+    assert_eq!(rows[1]["resolution"]["lockfile"], "uv.lock");
+    assert_eq!(rows[1]["baseline"], "1.2.3");
+    assert_eq!(rows[1]["target"], "1.2.4");
+}
