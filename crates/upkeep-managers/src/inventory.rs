@@ -1,6 +1,6 @@
 //! Offline resolution inventory for supported package-manager lockfiles.
-use super::{MAX_RECORDS, ScanError, ScanOptions, read_manifest, scan_with_options};
-use cap_std::{ambient_authority, fs::Dir};
+use super::{MAX_RECORDS, ScanError, ScanOptions, read_manifest, scan_directory};
+
 use node_semver::{Range, Version};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io, path::Path};
@@ -33,12 +33,8 @@ pub(super) fn issue(path: &Path, code: DiagnosticCode, message: &str) -> Diagnos
 
 /// Collect declarations and package-lock v2/v3 resolutions without executing a manager.
 pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanError> {
-    let discovery = scan_with_options(path, options)?;
-    let root =
-        Dir::open_ambient_dir(path, ambient_authority()).map_err(|source| ScanError::Root {
-            path: path.to_owned(),
-            source,
-        })?;
+    let (root_path, root) = super::open_root(path)?;
+    let discovery = scan_directory(&root, root_path, options)?;
     let mut result = Inventory {
         discovery,
         ..Inventory::default()
