@@ -2,7 +2,7 @@
 use super::Failure;
 use std::{
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 use upkeep_core::Ecosystem;
@@ -13,14 +13,45 @@ fn docker() -> Command {
     cmd
 }
 
+// Docker subcommands return only a container ID or exit status. Discard daemon logs.
+fn bounded(command: &mut Command, deadline: Instant) -> Result<Output, Failure> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| Failure::new(5, "cannot launch local Docker resolver"))?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|_| Failure::new(5, "cannot read resolver status"));
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Failure::new(
+                    5,
+                    if result.is_err() {
+                        "cannot observe resolver"
+                    } else {
+                        "resolver deadline exceeded"
+                    },
+                ));
+            }
+        }
+    }
+}
+
 struct Container(String);
 impl Drop for Container {
     fn drop(&mut self) {
-        let _ = docker()
-            .args(["rm", "--force", &self.0])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = bounded(
+            docker().args(["rm", "--force", &self.0]),
+            Instant::now() + Duration::from_secs(10),
+        );
     }
 }
 
@@ -65,6 +96,9 @@ pub(super) fn resolve(
         let owner = work
             .metadata()
             .map_err(|_| fail("cannot identify isolated directory owner"))?;
+        if owner.uid() == 0 {
+            return Err(fail("run preparation as an unprivileged host user"));
+        }
         create.args([
             "create",
             "--user",
@@ -115,10 +149,8 @@ pub(super) fn resolve(
             }
         }
     }
-    let output = create
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|_| fail("cannot launch local Docker resolver"))?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let output = bounded(&mut create, deadline)?;
     let id = std::str::from_utf8(&output.stdout).unwrap_or("").trim();
     if !output.status.success() || id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(fail(
@@ -126,37 +158,11 @@ pub(super) fn resolve(
         ));
     }
     let container = Container(id.to_owned());
-    let started = docker()
-        .args(["start", &container.0])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| fail("cannot start resolver"))?;
-    if !started.success() {
+    let started = bounded(docker().args(["start", &container.0]), deadline)?;
+    if !started.status.success() {
         return Err(fail("cannot start resolver"));
     }
-    let mut wait = docker()
-        .args(["wait", &container.0])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| fail("cannot observe resolver"))?;
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while wait
-        .try_wait()
-        .map_err(|_| fail("cannot observe resolver"))?
-        .is_none()
-    {
-        if Instant::now() >= deadline {
-            let _ = wait.kill();
-            let _ = wait.wait();
-            return Err(fail("resolver exceeded 90 second deadline"));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let output = wait
-        .wait_with_output()
-        .map_err(|_| fail("cannot read resolver status"))?;
+    let output = bounded(docker().args(["wait", &container.0]), deadline)?;
     if !output.status.success() || output.stdout != b"0\n" {
         return Err(fail(
             "isolated resolution failed; check the pinned tool and offline cache",
