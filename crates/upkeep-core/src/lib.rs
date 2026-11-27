@@ -96,6 +96,8 @@ pub struct ResolvedPackage {
 pub struct Inventory {
     /// Declaration report, including discovery diagnostics.
     pub discovery: ScanReport,
+    /// Ecosystems excluded explicitly by the selected configuration.
+    pub excluded_ecosystems: Vec<Ecosystem>,
     /// Lockfiles opened by the inventory reader.
     pub lockfiles: Vec<PathBuf>,
     /// Verified package records, ordered by lockfile and location.

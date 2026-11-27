@@ -56,3 +56,20 @@ fn missing_and_stale_lockfiles_keep_declarations_visible() {
     assert_eq!(stale["resolved"], json!([]));
     assert_eq!(stale["diagnostics"][0]["manifest"], "package-lock.json");
 }
+
+#[test]
+fn disabled_manager_and_empty_repository_have_explicit_coverage() {
+    let root = tempfile::tempdir().unwrap();
+    let empty = inventory(root.path(), 0);
+    assert_eq!(empty["complete"], true);
+    assert_eq!(empty["summary"]["manifests"], 0);
+    fs::write(
+        root.path().join("upkeep.yaml"),
+        "version: 1\nmanagers: [python]",
+    )
+    .unwrap();
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["excluded_ecosystems"], json!(["npm"]));
+    assert_eq!(report["summary"]["lockfiles"], 0);
+}

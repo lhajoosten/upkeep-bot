@@ -114,7 +114,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
             )
             .map_err(|e| Failure::new(4, e.to_string()))?;
             let mut out = io::stdout().lock();
-            serde_json::to_writer_pretty(&mut out, &inventory)
+            let report = serde_json::json!({
+                "complete": inventory.complete(),
+                "summary": {
+                    "manifests": inventory.discovery.manifests.len(),
+                    "lockfiles": inventory.lockfiles.len(),
+                    "declarations": inventory.discovery.dependencies.len(),
+                    "resolutions": inventory.resolved.len(),
+                    "diagnostics": inventory.diagnostics.len()+inventory.discovery.diagnostics.len(),
+                },
+                "discovery": inventory.discovery, "lockfiles": inventory.lockfiles,
+                "resolved": inventory.resolved, "diagnostics":inventory.diagnostics,
+                "excluded_ecosystems":inventory.excluded_ecosystems,
+            });
+            serde_json::to_writer_pretty(&mut out, &report)
                 .map_err(|_| Failure::new(1, "cannot write inventory"))?;
             writeln!(out).map_err(|_| Failure::new(1, "cannot write inventory"))?;
             if inventory.complete() {

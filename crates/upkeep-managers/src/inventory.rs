@@ -43,6 +43,14 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         discovery,
         ..Inventory::default()
     };
+    if !options.python {
+        result
+            .excluded_ecosystems
+            .push(upkeep_core::Ecosystem::Python);
+    }
+    if !options.npm {
+        result.excluded_ecosystems.push(upkeep_core::Ecosystem::Npm);
+    }
     for manifest in &result.discovery.manifests {
         if manifest.file_name().is_none_or(|n| n != "package.json") {
             result.diagnostics.push(issue(
