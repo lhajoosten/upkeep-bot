@@ -32,6 +32,12 @@ struct Cli {
 enum Command {
     /// Produce a reviewable JSON update plan for a discovered repository.
     Plan(plan::Args),
+    /// Inventory declared and locked dependencies with resolution diagnostics in JSON.
+    Inventory {
+        /// Local repository root.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     /// Report registry releases and age eligibility as JSON.
     Inspect(inspect::Args),
     /// Create upkeep.yaml in the current directory.
@@ -97,6 +103,43 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::Plan(args) => plan::run(args, cli.config),
+        Command::Inventory { path } => {
+            let config_path = cli
+                .config
+                .clone()
+                .unwrap_or_else(|| path.join("upkeep.yaml"));
+            let config = read_config(&config_path, cli.config.is_none())?;
+            let inventory = upkeep_managers::inventory(
+                &path,
+                upkeep_managers::ScanOptions {
+                    python: config.python_enabled(),
+                    npm: config.npm_enabled(),
+                },
+            )
+            .map_err(|e| Failure::new(4, e.to_string()))?;
+            let mut out = io::stdout().lock();
+            let report = serde_json::json!({
+                "complete": inventory.complete(),
+                "summary": {
+                    "manifests": inventory.discovery.manifests.len(),
+                    "lockfiles": inventory.lockfiles.len(),
+                    "declarations": inventory.discovery.dependencies.len(),
+                    "resolutions": inventory.resolved.len(),
+                    "diagnostics": inventory.diagnostics.len()+inventory.discovery.diagnostics.len(),
+                },
+                "discovery": inventory.discovery, "lockfiles": inventory.lockfiles,
+                "resolved": inventory.resolved, "diagnostics":inventory.diagnostics,
+                "excluded_ecosystems":inventory.excluded_ecosystems,
+            });
+            serde_json::to_writer_pretty(&mut out, &report)
+                .map_err(|_| Failure::new(1, "cannot write inventory"))?;
+            writeln!(out).map_err(|_| Failure::new(1, "cannot write inventory"))?;
+            if inventory.complete() {
+                Ok(())
+            } else {
+                Err(Failure::new(4, "inventory is incomplete; see diagnostics"))
+            }
+        }
         Command::Inspect(args) => {
             if cli.config.is_some() {
                 return Err(Failure::new(2, "--config applies to check and scan"));

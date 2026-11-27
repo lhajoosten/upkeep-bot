@@ -1,0 +1,8 @@
+[project]
+name = "optional-widget"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["missing-when-inactive; python_version < '3.12'"]
+
+[project.optional-dependencies]
+Test_Tools = ["widget==1.2.3"]

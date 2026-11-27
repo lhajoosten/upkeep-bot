@@ -57,3 +57,5 @@ Use `upkeep inspect crates-io <crate-name>` for explicit Cargo registry lookup. 
 To run HTTP contract tests against recorded responses, pass `--replay-port PORT` to `inspect`. The client sends its normal registry request path to the IPv4 loopback server. Each lookup runs synchronously with one 15-second total budget. A 502, 503 or 504 response without a Retry-After header permits one retry within that budget.
 
 Run `upkeep plan --path . --format json` for a read-only JSON preview using the public registries. To reproduce it offline, supply `--stdin --as-of <timestamp>` and a JSON object mapping `npm` or `pypi` to package names and their recorded metadata. Configure default actions and package exceptions in [configuration](docs/configuration.md).
+
+Run `upkeep inventory --path .` to report declarations together with resolutions from adjacent npm package-lock v2/v3 files and single-project Python uv.lock files. Each resolved package includes its installation location, version and matching root declarations. Missing, stale, unsupported and unreadable lockfiles leave diagnostics and exit 4. Local inventory never invokes npm.

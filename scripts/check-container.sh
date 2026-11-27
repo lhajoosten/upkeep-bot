@@ -12,7 +12,12 @@ run=(docker run --rm --platform linux/amd64 --network none --read-only --cap-dro
   "$image" scan --format json |
   jq -e '
     .diagnostics == [] and
-    (.dependencies | length == 13) and
+    (.dependencies | length == 16) and
+    ([.dependencies[] | select(.name == "widget" and .manifest == "inventory/uv-partitions/pyproject.toml") | .constraint] | sort == ["<2", ">=2"]) and
     any(.dependencies[]; .name == "requests" and .manifest == "python/pyproject.toml") and
     any(.dependencies[]; .name == "clsx" and .manifest == "typescript/packages/ui/package.json")
   '
+"${run[@]}" \
+  --mount "type=bind,src=$PWD/tests/fixtures/inventory/uv-partitions,dst=/workspace,readonly" \
+  "$image" inventory |
+  jq -e '.complete and (.summary.resolutions == 2) and ([.resolved[].version] | sort == ["1.2.3","2.1.0"])'

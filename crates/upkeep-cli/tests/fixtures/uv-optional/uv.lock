@@ -1,0 +1,28 @@
+version = 1
+revision = 5
+requires-python = ">=3.12"
+
+[[package]]
+name = "optional-widget"
+version = "0.1.0"
+source = { virtual = "." }
+
+[package.optional-dependencies]
+test-tools = [
+    { name = "widget" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "missing-when-inactive", marker = "python_full_version < '3.12'" },
+    { name = "widget", marker = "extra == 'test-tools'", specifier = "==1.2.3" },
+]
+provides-extras = ["test-tools"]
+
+[[package]]
+name = "widget"
+version = "1.2.3"
+source = { registry = "../fixture-index" }
+wheels = [
+    { path = "../fixture-index/widget/widget-1.2.3-py3-none-any.whl" },
+]

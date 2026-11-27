@@ -1,0 +1,44 @@
+version = 1
+revision = 5
+requires-python = ">=3.11"
+resolution-markers = [
+    "python_full_version >= '3.12'",
+    "python_full_version < '3.12'",
+]
+
+[[package]]
+name = "partition-test"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "widget", version = "1.2.3", source = { registry = "../fixture-index" }, marker = "python_full_version < '3.12'" },
+    { name = "widget", version = "2.1.0", source = { registry = "../fixture-index" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "widget", marker = "python_full_version < '3.12'", specifier = "<2" },
+    { name = "widget", extras = ["security"], marker = "python_full_version >= '3.12'", specifier = ">=2" },
+]
+
+[[package]]
+name = "widget"
+version = "1.2.3"
+source = { registry = "../fixture-index" }
+resolution-markers = [
+    "python_full_version < '3.12'",
+]
+wheels = [
+    { path = "../fixture-index/widget/widget-1.2.3-py3-none-any.whl" },
+]
+
+[[package]]
+name = "widget"
+version = "2.1.0"
+source = { registry = "../fixture-index" }
+resolution-markers = [
+    "python_full_version >= '3.12'",
+]
+wheels = [
+    { path = "../fixture-index/widget/widget-2.1.0-py3-none-any.whl" },
+]

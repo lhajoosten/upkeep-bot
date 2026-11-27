@@ -76,3 +76,40 @@ impl ScanReport {
     }
 }
 pub mod planning;
+
+/// Observed package installation from a supported lockfile.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct ResolvedPackage {
+    /// Lockfile relative to the repository.
+    pub lockfile: PathBuf,
+    /// Package-manager-specific identity within that lockfile.
+    pub location: String,
+    /// Registry package name.
+    pub name: String,
+    /// Exact resolved version from the lockfile.
+    pub version: String,
+    /// Direct declarations matched against lockfile ownership and constraints.
+    pub declarations: Vec<Dependency>,
+}
+
+/// Read-only inventory with explicit resolution coverage.
+#[derive(Debug, Default, Serialize)]
+pub struct Inventory {
+    /// Declaration report, including discovery diagnostics.
+    pub discovery: ScanReport,
+    /// Ecosystems excluded explicitly by the selected configuration.
+    pub excluded_ecosystems: Vec<Ecosystem>,
+    /// Lockfiles opened by the inventory reader.
+    pub lockfiles: Vec<PathBuf>,
+    /// Verified package records, ordered by lockfile and location.
+    pub resolved: Vec<ResolvedPackage>,
+    /// Resolution evidence that was unavailable or could not be validated.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Inventory {
+    /// Whether both declaration discovery and resolution coverage succeeded.
+    pub fn complete(&self) -> bool {
+        self.discovery.diagnostics.is_empty() && self.diagnostics.is_empty()
+    }
+}
