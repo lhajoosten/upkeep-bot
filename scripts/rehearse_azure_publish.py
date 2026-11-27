@@ -30,7 +30,10 @@ def publish(image, directory, repo, target, draft, patch):
             q = urllib.parse.parse_qs(url.query)
             assert "Authorization" not in self.headers
             if url.path.endswith("/connectionData"):
+                if q.get("api-version") != ["7.1-preview.1"]:
+                    return self.reply({}, 400)
                 return self.reply({"authenticatedUser": {"id": bot}})
+            assert q.get("api-version") == ["7.1"]
             if url.path.endswith("/items"):
                 assert q["versionDescriptor.version"] == [base]
                 name = q["path"][0]
@@ -98,8 +101,14 @@ def publish(image, directory, repo, target, draft, patch):
                     "--report","/evidence/prepared.json","--patch","/evidence/update.patch","--replay-port",str(server.server_port)]
             env=dict(os.environ,UPKEEP_AZURE_TOKEN="fixture-token",UPKEEP_AZURE_BOT_ID=bot,
                      UPKEEP_AZURE_REPOSITORY_ID=json.loads(target.read_text())["repository_id"])
-            def invoke():
-                return subprocess.run(args, env=env, capture_output=True,text=True)
+            def invoke(*extra):
+                return subprocess.run([*args, *extra], env=env, capture_output=True,text=True)
+            template = directory / "oversized-template.json"
+            template.write_text(json.dumps({"title": "Update", "body": "😀" * 2001}))
+            template.chmod(0o644)
+            oversized = invoke("--template", "/evidence/oversized-template.json")
+            assert oversized.returncode == 5 and "shorter --template" in oversized.stderr, oversized.stderr
+            assert state["writes"] == []
             interrupted = invoke()
             assert interrupted.returncode == 5 and "503" in interrupted.stderr, interrupted.stderr
             for expected in ("created","unchanged"):

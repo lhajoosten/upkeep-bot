@@ -80,17 +80,18 @@ impl Remote {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Failure> {
-        self.get_url(&format!("{}/{}", self.repository, path), query)
+        self.get_url(&format!("{}/{}", self.repository, path), "7.1", query)
     }
     fn get_url<T: DeserializeOwned>(
         &self,
         url: &str,
+        version: &str,
         query: &[(&str, &str)],
     ) -> Result<T, Failure> {
         let mut req = self
             .agent
             .get(url)
-            .query("api-version", "7.1")
+            .query("api-version", version)
             .header("Accept", "application/json");
         for (key, value) in query {
             req = req.query(*key, *value);
@@ -274,8 +275,11 @@ impl Remote {
 
 impl Remote {
     fn assert_bot(&self, bot: &str) -> Result<(), Failure> {
-        let data: serde_json::Value =
-            self.get_url(&format!("{}/_apis/connectionData", self.organization), &[])?;
+        let data: serde_json::Value = self.get_url(
+            &format!("{}/_apis/connectionData", self.organization),
+            "7.1-preview.1",
+            &[],
+        )?;
         if !data
             .pointer("/authenticatedUser/id")
             .and_then(|v| v.as_str())

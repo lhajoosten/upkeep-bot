@@ -107,6 +107,12 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
     target.project_id.make_ascii_lowercase();
     target.repository_id.make_ascii_lowercase();
     let (report, title, description) = pr_context::render(&args.evidence)?;
+    if description.encode_utf16().count() > 4000 {
+        return Err(Failure::new(
+            5,
+            "Azure PR description exceeds 4000 characters; supply a shorter --template or reduce the update group",
+        ));
+    }
     let identity = match (&report.update_group, &report.updates[..]) {
         (Some(name), _) => serde_json::json!(["group", name]),
         (None, [m]) => serde_json::json!([
