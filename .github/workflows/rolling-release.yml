@@ -15,7 +15,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preview:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: lhajoosten/rolling-release/.github/workflows/release-propose.yaml@fc38b82798496c6fb268251e0d57ba13d73b3eb3
+    with:
+      bot: ${{ vars.ROLLING_RELEASE_BOT || 'rolling-release-log[bot]' }}
+      app-id: ${{ vars.RELEASE_APP_ID }}
+    secrets:
+      # The provider requires this argument but skips token minting on manual dispatch.
+      app-private-key: unused-for-read-only-preview
+
   release:
+    if: github.event_name == 'pull_request_target'
     uses: lhajoosten/rolling-release/.github/workflows/consumer-release.yml@f74198ff778b132dddc5a6440f230fd6b5be8ce8
     with:
       release-branch: main
