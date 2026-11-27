@@ -366,3 +366,32 @@ fn unsupported_npm_references_return_json_diagnostics_and_exit_four() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn inspect_replays_publication_evidence_and_rejects_package_mismatch() {
+    let input = include_bytes!("../../../tests/fixtures/registry/pypi/sampleproject.json");
+    let result = cargo_bin_cmd!("upkeep")
+        .args([
+            "inspect",
+            "pypi",
+            "sampleproject",
+            "--stdin",
+            "--as-of",
+            "2024-11-07T00:00:00Z",
+            "--minimum-days",
+            "1",
+        ])
+        .write_stdin(input.as_slice())
+        .assert()
+        .success();
+    let rows: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(rows[0]["version"], "1.2.0");
+    assert_eq!(rows[0]["age"], "eligible");
+    assert_eq!(rows[1]["age"], "too_recent");
+    cargo_bin_cmd!("upkeep")
+        .args(["inspect", "pypi", "other", "--stdin"])
+        .write_stdin(input.as_slice())
+        .assert()
+        .code(4)
+        .stdout("");
+}

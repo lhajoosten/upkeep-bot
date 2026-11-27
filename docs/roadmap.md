@@ -9,7 +9,7 @@
 7. Production hardening: approvals/merge policies, rate limits/retries, concurrency, scale tests, recovery documentation, and cross-platform CI.
 8. Additional Git platforms: shared interfaces derived from working adapters.
 
-The first milestone is complete. The inspect command supports both registries, bounded HTTP and age evaluation. Loopback tests exercise both adapters, HTTP errors, oversized bodies and read deadlines. Dependency-policy verification is in progress.
+The first milestone is complete. The inspect command supports both registries, bounded HTTP and age evaluation. Loopback tests exercise both adapters, HTTP errors, oversized bodies and read deadlines. The workspace gates passed with the patched url dependency.
 
 ## Acceptance and execution order
 
@@ -23,4 +23,4 @@ The first milestone is complete. The inspect command supports both registries, b
 | Operations | Exercise throttling, concurrent runs, interrupted reconciliation, scale fixtures, approval rules and supported operating systems. Document recovery. |
 | Additional platforms | Run a second Git provider through the same dry-run and reconciliation scenarios before extracting shared interfaces. |
 
-Finish registry policy verification, then implement planning. Each subsequent stage consumes the preceding stage through its public interface.
+Implement reviewable planning against the registry and discovery results next. Each subsequent stage consumes the preceding stage through its public interface.
