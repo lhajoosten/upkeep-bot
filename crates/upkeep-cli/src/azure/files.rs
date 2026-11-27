@@ -77,6 +77,36 @@ fn expected(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
     Ok(paths)
 }
 
+/// Validate resolver-produced file contents without tools or credentials in the container.
+pub(super) fn embedded(report: &Prepared) -> Result<Option<BTreeMap<PathBuf, String>>, Failure> {
+    if !report.files.values().any(|f| f.content.is_some()) {
+        return Ok(None);
+    }
+    let mut changes = BTreeMap::new();
+    for path in expected(report)? {
+        let file = &report.files[&path];
+        if file.before.len() != 64 || !file.before.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Failure::new(5, "invalid base file digest"));
+        }
+        match &file.content {
+            Some(content)
+                if file.before != file.after
+                    && content.len() <= 1024 * 1024
+                    && digest_bytes(content.as_bytes()) == file.after =>
+            {
+                changes.insert(path, content.clone());
+            }
+            None if file.before == file.after => {}
+            _ => {
+                return Err(Failure::new(
+                    5,
+                    "delivery content differs from verified file evidence",
+                ));
+            }
+        }
+    }
+    Ok(Some(changes))
+}
 pub(super) fn apply(
     repo: &Path,
     report: &Prepared,

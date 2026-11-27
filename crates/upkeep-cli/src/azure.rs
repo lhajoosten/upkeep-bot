@@ -14,12 +14,12 @@ use std::{
 pub(super) struct Args {
     /// Operator-owned target descriptor with organization, project ID, repository ID and base branch.
     #[arg(long)]
-    target: PathBuf,
+    target: Option<PathBuf>,
     /// Check remote base, source ref and active pull requests using read-only requests.
     #[arg(long)]
     inspect: bool,
     /// Replay Azure responses on loopback without credentials.
-    #[arg(long, requires = "inspect")]
+    #[arg(long)]
     replay_port: Option<u16>,
     /// Git checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
@@ -64,8 +64,14 @@ fn branch_name(branch: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_/.".contains(&b))
 }
 
-pub(super) fn preview(args: Args) -> Result<(), Failure> {
-    let mut target: Target = serde_json::from_slice(&pr_context::read(&args.target, 64 * 1024)?)
+pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
+    if args.replay_port.is_some() && !publish && !args.inspect {
+        return Err(Failure::new(5, "replay requires remote inspection"));
+    }
+    let target_path = args
+        .target
+        .unwrap_or_else(|| args.path.join(".upkeep/azure.json"));
+    let mut target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid Azure delivery target"))?;
     if target.organization.is_empty()
         || target.organization.len() > 50
@@ -102,7 +108,20 @@ pub(super) fn preview(args: Args) -> Result<(), Failure> {
     {
         return Err(Failure::new(5, "Azure Repos requires a SHA-1 base commit"));
     }
-    let changes = files::apply(&args.path, &report, &args.evidence.patch)?;
+    if let Some(id) = std::env::var_os("UPKEEP_AZURE_REPOSITORY_ID")
+        && !id
+            .to_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&target.repository_id))
+    {
+        return Err(Failure::new(
+            5,
+            "configured Azure repository differs from pipeline repository",
+        ));
+    }
+    let changes = match files::embedded(&report)? {
+        Some(changes) => changes,
+        None => files::apply(&args.path, &report, &args.evidence.patch)?,
+    };
     let key = serde_json::to_vec(&(&target, &identity))
         .map_err(|_| Failure::new(5, "invalid target identity"))?;
     let id = digest_bytes(&key);
@@ -112,20 +131,35 @@ pub(super) fn preview(args: Args) -> Result<(), Failure> {
         target.organization, target.project_id, target.repository_id
     );
     let base = format!("refs/heads/{}", target.branch);
-    let observation = if args.inspect {
-        Some(remote::Remote::new(&target, args.replay_port)?.observe(
-            &base,
-            &source,
-            &report.base_revision,
-        )?)
+    let draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
+    let remote = if publish || args.inspect {
+        Some(remote::Remote::new(&target, args.replay_port)?)
     } else {
         None
     };
-    let preview = serde_json::json!({
-        "mode":"dry_run","files":changes.keys().collect::<Vec<_>>(),"observation":observation,"target":target,"expected_base":report.base_revision,"patch_sha256":report.patch_sha256,
-        "pull_request_endpoint":endpoint,
-        "pull_request":{"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true}
-    });
+    let observation = remote
+        .as_ref()
+        .filter(|_| !publish)
+        .map(|r| r.observe(&base, &source, &report.base_revision))
+        .transpose()?;
+    let preview = if publish {
+        let bot = std::env::var("UPKEEP_AZURE_BOT_ID")
+            .ok()
+            .filter(|id| guid(id))
+            .ok_or_else(|| {
+                Failure::new(
+                    5,
+                    "provide the expected Azure DevOps identity ID for publication",
+                )
+            })?;
+        let remote = remote
+            .as_ref()
+            .ok_or_else(|| Failure::new(5, "missing Azure connection"))?;
+        remote.publish(&bot, &base, &source, &report, &draft, &changes)?
+    } else {
+        serde_json::json!({"mode":"dry_run","files":changes.keys().collect::<Vec<_>>(),"observation":observation,"target":target,"expected_base":report.base_revision,"patch_sha256":report.patch_sha256,
+        "pull_request_endpoint":endpoint,"pull_request":draft})
+    };
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &preview)
         .map_err(|_| Failure::new(1, "cannot write Azure preview"))?;

@@ -36,6 +36,8 @@ struct Cli {
 enum Command {
     /// Preview Azure Repos delivery for a verified patch using an explicit target.
     AzurePreview(azure::Args),
+    /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
+    AzurePublish(azure::Args),
     /// Preview the title and description of a verified dependency update PR.
     RenderPr(pr_context::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
@@ -112,7 +114,8 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
-        Command::AzurePreview(args) => azure::preview(args),
+        Command::AzurePreview(args) => azure::run(args, false),
+        Command::AzurePublish(args) => azure::run(args, true),
         Command::RenderPr(args) => pr_context::run(args),
         Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Plan(args) => plan::run(args, cli.config),

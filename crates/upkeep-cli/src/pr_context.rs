@@ -25,6 +25,8 @@ pub(super) struct Prepared {
 pub(super) struct FileEvidence {
     pub before: String,
     pub after: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

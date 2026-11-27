@@ -61,6 +61,9 @@ pub(super) struct Args {
     /// Write structured validation evidence as JSON to stdout.
     #[arg(long)]
     report: bool,
+    /// Include verified changed file contents in the JSON report for container delivery.
+    #[arg(long, conflicts_with = "report")]
+    delivery_report: bool,
     /// New patch file. Existing paths are refused.
     #[arg(long)]
     output: PathBuf,
@@ -232,8 +235,8 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     output
         .persist_noclobber(output_path)
         .map_err(|_| fail("cannot publish patch to the requested local path"))?;
-    if args.report {
-        let updates = projects
+    if args.report || args.delivery_report {
+        let updates: Vec<super::pr_context::Member> = projects
             .into_values()
             .flatten()
             .map(|c| {
@@ -254,7 +257,6 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             .collect();
         let mut files = BTreeMap::new();
         for m in &updates {
-            let m: &super::pr_context::Member = m;
             for path in [&m.declaration.manifest, &m.lockfile] {
                 if files.contains_key(path) {
                     continue;
@@ -264,13 +266,17 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
                     .get(path)
                     .ok_or_else(|| fail("missing preparation input"))?
                     .clone();
-                let after = super::digest_bytes(
-                    &fs::read(scratch.path().join("b").join(path))
-                        .map_err(|_| fail("cannot read verified output"))?,
-                );
+                let body = fs::read_to_string(scratch.path().join("b").join(path))
+                    .map_err(|_| fail("cannot read verified output"))?;
+                let after = super::digest_bytes(body.as_bytes());
+                let content = (args.delivery_report && before != after).then_some(body);
                 files.insert(
                     path.clone(),
-                    super::pr_context::FileEvidence { before, after },
+                    super::pr_context::FileEvidence {
+                        before,
+                        after,
+                        content,
+                    },
                 );
             }
         }
