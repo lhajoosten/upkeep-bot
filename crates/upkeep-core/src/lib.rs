@@ -107,6 +107,8 @@ pub struct InventoryDiagnostic {
 /// Read-only inventory with explicit resolution coverage.
 #[derive(Debug, Default, Serialize)]
 pub struct Inventory {
+    /// SHA-256 of the exact manifest and lockfile bytes consumed by inventory.
+    pub input_sha256: std::collections::BTreeMap<PathBuf, String>,
     /// Declaration report, including discovery diagnostics.
     pub discovery: ScanReport,
     /// Ecosystems excluded explicitly by the selected configuration.

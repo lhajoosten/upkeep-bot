@@ -237,3 +237,50 @@ fn plans_lockfile_only_updates_for_verified_python_and_npm_ranges() {
     assert_eq!(rows[1]["baseline"], "1.2.3");
     assert_eq!(rows[1]["target"], "1.2.4");
 }
+
+#[test]
+fn plan_binds_the_checkout_revision_and_actual_input_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root.path())
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.hooksPath=unused-hooks",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "--quiet"]);
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    git(&["add", "package.json"]);
+    git(&["commit", "--quiet", "-m", "fixture"]);
+    let plan = || {
+        let result = cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args(["plan", "--stdin", "--format", "json"])
+            .write_stdin("{}")
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()
+    };
+    let before = plan();
+    assert_eq!(before["base_revision"], git(&["rev-parse", "HEAD"]).trim());
+    assert_eq!(
+        before["input_sha256"]["package.json"],
+        "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    );
+    fs::write(root.path().join("package.json"), "{}\n").unwrap();
+    let after = plan();
+    assert_eq!(before["base_revision"], after["base_revision"]);
+    assert_ne!(before["input_sha256"], after["input_sha256"]);
+}

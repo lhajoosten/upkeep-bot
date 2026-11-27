@@ -31,12 +31,26 @@ pub(super) fn issue(path: &Path, code: DiagnosticCode, message: &str) -> Diagnos
     }
 }
 
+fn sha256(input: &str) -> String {
+    use std::fmt::Write;
+    let hash = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in hash.as_ref() {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
 /// Collect declarations and package-lock v2/v3 resolutions without executing a manager.
 pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanError> {
     let (root_path, root) = super::open_root(path)?;
-    let discovery = scan_directory(&root, root_path, options)?;
+    let mut input_sha256 = BTreeMap::new();
+    let discovery = scan_directory(&root, root_path, options, |path, body| {
+        input_sha256.insert(path.to_owned(), sha256(body));
+    })?;
     let mut result = Inventory {
         discovery,
+        input_sha256,
         ..Inventory::default()
     };
     if !options.python {
@@ -126,6 +140,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         let records = read_manifest(&root, &lockfile)
             .map_err(|(code, msg)| issue(&lockfile, code, msg))
             .and_then(|body| {
+                result.input_sha256.insert(lockfile.clone(), sha256(&body));
                 let remaining = MAX_RECORDS.saturating_sub(result.resolved.len());
                 if python {
                     super::uv_inventory::parse(&root, &lockfile, &body, &deps, remaining)

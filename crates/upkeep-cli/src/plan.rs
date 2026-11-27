@@ -279,12 +279,40 @@ fn select(
     Ok(results)
 }
 
+/// Bind previews in Git checkouts to the current commit without invoking hooks or helpers.
+fn revision(root: &std::path::Path) -> Option<String> {
+    let gitdir = root.canonicalize().ok()?.join(".git");
+    if !gitdir.exists() {
+        return None;
+    }
+    let output = std::process::Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("--git-dir")
+        .arg(gitdir)
+        .args(["rev-parse", "--verify", "HEAD^{commit}"])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let id = std::str::from_utf8(&output.stdout).ok()?.trim();
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| id.to_owned())
+}
+
 pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
     let optional = config_path.is_none();
     let config = read_config(
         &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
         optional,
     )?;
+    let base_revision = revision(&args.path);
     let inventory = upkeep_managers::inventory(
         &args.path,
         upkeep_managers::ScanOptions {
@@ -373,6 +401,8 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             #[derive(Serialize)]
             struct Report<'a> {
                 schema_version: u32,
+                base_revision: Option<String>,
+                input_sha256: &'a BTreeMap<PathBuf, String>,
                 complete: bool,
                 entries: &'a [Entry<'a>],
                 diagnostics: &'a [upkeep_core::Diagnostic],
@@ -382,6 +412,8 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 &mut out,
                 &Report {
                     schema_version: 1,
+                    base_revision,
+                    input_sha256: &inventory.input_sha256,
                     complete,
                     entries: &entries,
                     diagnostics: &scan.diagnostics,

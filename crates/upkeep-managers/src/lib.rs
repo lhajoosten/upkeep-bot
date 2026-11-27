@@ -71,7 +71,7 @@ pub fn scan(path: &Path) -> Result<ScanReport, ScanError> {
 /// Discover only the explicitly enabled ecosystems. Even an empty selection validates the root.
 pub fn scan_with_options(path: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
     let (root, directory) = open_root(path)?;
-    scan_directory(&directory, root, options)
+    scan_directory(&directory, root, options, |_, _| {})
 }
 
 fn open_root(path: &Path) -> Result<(PathBuf, Dir), ScanError> {
@@ -94,6 +94,7 @@ fn scan_directory(
     directory: &Dir,
     root: PathBuf,
     options: ScanOptions,
+    mut observe: impl FnMut(&Path, &str),
 ) -> Result<ScanReport, ScanError> {
     if !options.python && !options.npm {
         return Ok(ScanReport::default());
@@ -216,6 +217,7 @@ fn scan_directory(
         tracing::debug!(manifest = ?relative, "parsing dependency manifest");
         match read_manifest(directory, &relative) {
             Ok(contents) => {
+                observe(&relative, &contents);
                 if is_python {
                     python::parse_manifest(&contents, &relative, &mut report);
                 } else {
