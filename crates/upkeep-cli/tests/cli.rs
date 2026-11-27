@@ -405,7 +405,7 @@ fn inspect_crate_reports_yanks_missing_time_and_sanitized_source() {
         .args([
             "inspect",
             "crates-io",
-            "example-lib",
+            "Example_Lib",
             "--stdin",
             "--as-of",
             "2024-07-15T11:00:00Z",

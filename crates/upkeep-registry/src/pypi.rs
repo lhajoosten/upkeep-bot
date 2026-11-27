@@ -60,14 +60,19 @@ struct Distribution {
 
 /// Decode available releases in ascending PEP 440 order.
 pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<PythonRelease>, MetadataError> {
-    Ok(inspect_releases(package, body)?
-        .into_iter()
-        .filter(|r| r.has_files && !r.yanked)
-        .collect())
+    decode(package, body, false)
 }
 
 /// Decode the inspection inventory including unavailable versions.
 pub fn inspect_releases(package: &str, body: &[u8]) -> Result<Vec<PythonRelease>, MetadataError> {
+    decode(package, body, true)
+}
+
+fn decode(
+    package: &str,
+    body: &[u8],
+    include_unavailable: bool,
+) -> Result<Vec<PythonRelease>, MetadataError> {
     if body.len() > MAX_METADATA_BYTES {
         return Err(MetadataError::TooLarge);
     }
@@ -96,6 +101,9 @@ pub fn inspect_releases(package: &str, body: &[u8]) -> Result<Vec<PythonRelease>
     for (published_version, files) in project.releases {
         let has_files = !files.is_empty();
         let yanked = has_files && files.iter().all(|f| f.yanked);
+        if !include_unavailable && (!has_files || yanked) {
+            continue;
+        }
         let uploads: Vec<_> = files
             .into_iter()
             .filter(|file| yanked || !file.yanked)

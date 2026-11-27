@@ -113,6 +113,16 @@ fn transport_error(error: ureq::Error) -> FetchError {
         | ureq::Error::ConnectionFailed
         | ureq::Error::HostNotFound
         | ureq::Error::StatusCode(408 | 429 | 500..=599) => FetchError::Temporary,
+        ureq::Error::Io(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            FetchError::Temporary
+        }
         _ => FetchError::Request,
     }
 }
@@ -174,11 +184,9 @@ fn get(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
         .as_reader()
         .take(MAX_METADATA_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::TimedOut
-            | std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::UnexpectedEof => FetchError::Temporary,
-            _ => FetchError::Body,
+        .map_err(|e| match transport_error(e.into()) {
+            FetchError::Request => FetchError::Body,
+            other => other,
         })?;
     if bytes.len() > MAX_METADATA_BYTES {
         return Err(FetchError::TooLarge);
@@ -296,7 +304,10 @@ mod tests {
             Err(FetchError::TooLarge)
         ));
         let start = std::time::Instant::now();
-        assert!(replay("200 OK", 1, b"", true)?.is_err());
+        assert!(matches!(
+            replay("200 OK", 1, b"", true)?,
+            Err(FetchError::Temporary)
+        ));
         assert!(start.elapsed() < Duration::from_secs(3));
         Ok(())
     }

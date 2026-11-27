@@ -58,7 +58,10 @@ pub fn parse_releases(name: &str, body: &[u8]) -> Result<Vec<CrateRelease>, Meta
         return Err(MetadataError::TooLarge);
     }
     let project: Project = serde_json::from_slice(body).map_err(|_| MetadataError::Invalid)?;
-    if !name.eq_ignore_ascii_case(&project.package.id) {
+    if !name
+        .replace('-', "_")
+        .eq_ignore_ascii_case(&project.package.id.replace('-', "_"))
+    {
         return Err(MetadataError::Mismatch);
     }
     let project_source =

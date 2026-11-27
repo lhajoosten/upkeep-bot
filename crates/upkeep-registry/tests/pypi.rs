@@ -60,3 +60,15 @@ fn validates_bounds_identity_and_payload() {
         assert_eq!(parse_releases(name, &body).err(), Some(expected));
     }
 }
+
+#[test]
+fn unavailable_legacy_version_keys_do_not_block_candidates() -> Result<(), MetadataError> {
+    let rows = parse_releases(
+        "example",
+        br#"{"info":{"name":"example"},"releases":{
+        "legacy":[],"historical":[{"yanked":true}],"1.0":[{"yanked":false}]}}"#,
+    )?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].published_version, "1.0");
+    Ok(())
+}
