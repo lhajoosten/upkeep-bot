@@ -1330,6 +1330,7 @@ dependencies = [
 name = "upkeep-config"
 version = "0.1.0"
 dependencies = [
+ "pep508_rs",
  "serde",
  "serde-saphyr",
  "thiserror 2.0.21",

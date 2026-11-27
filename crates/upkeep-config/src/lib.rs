@@ -49,6 +49,9 @@ pub enum ConfigError {
     /// Repeated managers usually indicate a configuration mistake.
     #[error("duplicate manager; list each manager once")]
     DuplicateManager,
+    /// Invalid or duplicated normalized Python policy key.
+    #[error("invalid or duplicate Python package override")]
+    PackageOverride,
 }
 
 impl Config {
@@ -77,7 +80,7 @@ impl Config {
                 max_total_scalar_bytes: MAX_CONFIG_BYTES,
             },
         };
-        let config: RawConfig = serde_saphyr::from_str_with_options(input, options)?;
+        let mut config: RawConfig = serde_saphyr::from_str_with_options(input, options)?;
         if config.version != 1 {
             return Err(ConfigError::Version(config.version));
         }
@@ -96,6 +99,7 @@ impl Config {
         {
             return Err(ConfigError::DuplicateManager);
         }
+        config.updates.normalize()?;
         Ok(Self {
             managers: config.managers,
             updates: config.updates,

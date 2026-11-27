@@ -72,6 +72,18 @@ pub(crate) struct Updates {
 }
 
 impl Updates {
+    pub(super) fn normalize(&mut self) -> Result<(), super::ConfigError> {
+        for (name, rule) in std::mem::take(&mut self.python) {
+            let name: pep508_rs::PackageName = name
+                .parse()
+                .map_err(|_| super::ConfigError::PackageOverride)?;
+            if self.python.insert(name.to_string(), rule).is_some() {
+                return Err(super::ConfigError::PackageOverride);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn effective(&self, manager: &str, name: &str) -> Policy {
         let base = self.defaults.apply(Policy::default());
         match manager {
@@ -80,5 +92,29 @@ impl Updates {
             _ => None,
         }
         .map_or(base, |rule| rule.apply(base))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+
+    #[test]
+    fn overrides_inherit_defaults_and_use_canonical_python_names() -> Result<(), crate::ConfigError>
+    {
+        let config = Config::parse(
+            "version: 1\nupdates:\n  defaults:\n    minor: skip\n  python:\n    Some_Package:\n      patch: report\n",
+        )?;
+        let policy = config.policy("python", "some-package");
+        assert_eq!(policy.minor, Action::Skip);
+        assert_eq!(policy.patch, Action::Report);
+        assert_eq!(config.policy("npm", "some-package").patch, Action::Propose);
+        assert!(
+            Config::parse("version: 1\nupdates:\n  python:\n    some.pkg: {}\n    some-pkg: {}\n")
+                .is_err()
+        );
+        assert!(Config::parse("version: 1\nupdates:\n  defaults:\n    major: merge\n").is_err());
+        Ok(())
     }
 }
