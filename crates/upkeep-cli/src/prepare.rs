@@ -89,6 +89,16 @@ fn digest(data: &str) -> String {
         .map(|v| format!("{v:02x}"))
         .collect()
 }
+fn verify_inputs(root: &Dir, inputs: &BTreeMap<PathBuf, String>) -> Result<(), Failure> {
+    for (path, hash) in inputs {
+        if !path.components().all(|c| matches!(c, Component::Normal(_)))
+            || digest(&read(root, path)?) != *hash
+        {
+            return Err(fail("plan input changed"));
+        }
+    }
+    Ok(())
+}
 fn read_plan(path: &Path) -> Result<Report, Failure> {
     let file = fs::File::open(path).map_err(|_| fail("cannot open plan"))?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
@@ -175,14 +185,7 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     let lockfile = args.manifest.with_file_name(lockname);
     let root = Dir::open_ambient_dir(&checkout, ambient_authority())
         .map_err(|_| fail("cannot open checkout"))?;
-    // Recheck every recorded input, including those outside this manifest's project.
-    for (path, hash) in &plan.input_sha256 {
-        if !path.components().all(|c| matches!(c, Component::Normal(_)))
-            || digest(&read(&root, path)?) != *hash
-        {
-            return Err(fail("plan input changed"));
-        }
-    }
+    verify_inputs(&root, &plan.input_sha256)?;
     let sealed = |path: &Path| -> Result<String, Failure> {
         let bytes = read(&root, path)?;
         if plan.input_sha256.get(path) != Some(&digest(&bytes)) {
@@ -264,10 +267,8 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     {
         return Err(fail("resolver did not produce the planned version"));
     }
-    if revision(&checkout) != plan.base_revision
-        || sealed(&args.manifest)? != original
-        || sealed(&lockfile)? != original_lock
-    {
+    verify_inputs(&root, &plan.input_sha256)?;
+    if revision(&checkout) != plan.base_revision {
         return Err(fail("checkout changed during preparation"));
     }
     let patch = Command::new("git")
