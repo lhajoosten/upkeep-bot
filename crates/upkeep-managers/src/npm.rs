@@ -129,7 +129,7 @@ pub(super) fn parse_manifest(contents: &str, path: &Path, report: &mut ScanRepor
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     let part = |part: &str| {
         !part.is_empty()
             && !part.starts_with(['.', '_'])

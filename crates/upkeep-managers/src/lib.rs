@@ -7,6 +7,8 @@ use std::{
 use thiserror::Error;
 use upkeep_core::{Diagnostic, DiagnosticCode, ScanReport};
 
+mod inventory;
+pub use inventory::inventory;
 mod npm;
 mod python;
 
