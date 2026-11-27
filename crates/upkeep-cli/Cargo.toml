@@ -10,6 +10,9 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+upkeep-registry.workspace = true
+jiff.workspace = true
+serde.workspace = true
 upkeep-core.workspace = true
 upkeep-config.workspace = true
 upkeep-managers.workspace = true

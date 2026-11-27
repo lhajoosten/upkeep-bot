@@ -1,0 +1,13 @@
+{
+  "info": {"name": "sampleproject"},
+  "releases": {
+    "1.2.0": [
+      {"yanked": false, "upload_time_iso_8601": "2015-06-14T14:38:05.875222Z"},
+      {"yanked": false, "upload_time_iso_8601": "2015-06-14T14:37:56.383366Z"}
+    ],
+    "4.0.0": [
+      {"yanked": false, "upload_time_iso_8601": "2024-11-06T22:37:09.220617Z"},
+      {"yanked": false, "upload_time_iso_8601": "2024-11-06T22:37:10.868088Z"}
+    ]
+  }
+}

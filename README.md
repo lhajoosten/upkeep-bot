@@ -42,4 +42,12 @@ Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies/opti
 
 Both managers are enabled by default, including mixed repositories and nested packages. npm tags, workspace protocols, aliases, file/Git/URL sources, and overrides/resolutions are explicitly unsupported in this slice. TypeScript source imports and tsconfig path mappings are not package manifests. Lockfile parsing and dependency resolution are not implemented.
 
-The `upkeep-registry` library can decode saved npm metadata into an ordered list of releases. Registry fetching and release-age checks are pending.
+Use `upkeep inspect npm is-number --minimum-days 7` or `upkeep inspect pypi sampleproject --minimum-days 7` to inspect public releases. The command returns version-ordered JSON with publication times and an age assessment. The default minimum is zero days. Missing timestamps yield unknown age. PyPI eligibility requires every available non-yanked file to meet the cutoff.
+
+Replay saved metadata offline with a fixed evaluation time:
+
+```sh
+upkeep inspect pypi sampleproject --stdin --as-of 2024-11-07T00:00:00Z --minimum-days 1 < tests/fixtures/registry/pypi/sampleproject.json
+```
+
+Online inspection uses a direct HTTPS request with a 15-second deadline and an 8 MiB body limit. Local discovery remains offline.
