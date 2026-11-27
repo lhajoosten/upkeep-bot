@@ -124,7 +124,11 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
                 if python {
                     super::uv_inventory::parse(&root, &lockfile, &body, &deps, remaining)
                 } else {
-                    parse(&lockfile, &body, &deps, remaining)
+                    {
+                        let manifest_body = read_manifest(&root, manifest)
+                            .map_err(|(code, msg)| issue(manifest, code, msg))?;
+                        parse(&lockfile, &body, &manifest_body, &deps, remaining)
+                    }
                 }
             });
         match records {
@@ -141,6 +145,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
 fn parse(
     path: &Path,
     body: &str,
+    manifest_body: &str,
     deps: &[&Dependency],
     remaining: usize,
 ) -> Result<Vec<ResolvedPackage>, Diagnostic> {
@@ -162,6 +167,27 @@ fn parse(
             path,
             DiagnosticCode::Limit,
             "resolved package record limit exceeded",
+        ));
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_str(manifest_body).map_err(|_| invalid("invalid npm manifest"))?;
+    for key in ["name", "version"] {
+        let manifest_value = manifest.get(key).and_then(|v| v.as_str());
+        let root_value = if key == "name" {
+            owner.name.as_deref()
+        } else {
+            owner.version.as_deref()
+        };
+        if manifest_value.is_some() && root_value.is_some() && manifest_value != root_value {
+            return Err(invalid(
+                "lockfile root package identity differs from manifest",
+            ));
+        }
+    }
+    let peer_meta = manifest.get("peerDependenciesMeta");
+    if peer_meta != owner.fields.get("peerDependenciesMeta") {
+        return Err(invalid(
+            "lockfile optional peer metadata differs from manifest",
         ));
     }
     let optional: std::collections::BTreeSet<_> = deps
@@ -200,6 +226,18 @@ fn parse(
         {
             return Err(invalid("lockfile declarations differ from the manifest"));
         }
+        if dep.group == "peerDependencies"
+            && peer_meta
+                .and_then(|v| v.get(&dep.name))
+                .and_then(|v| v.get("optional"))
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            && !lock
+                .packages
+                .contains_key(&format!("node_modules/{}", dep.name))
+        {
+            continue;
+        }
         direct
             .entry(format!("node_modules/{}", dep.name))
             .or_default()
@@ -212,6 +250,17 @@ fn parse(
                 path,
                 DiagnosticCode::Unsupported,
                 "workspace and linked records require separate ownership verification",
+            ));
+        }
+        if let Some(source) = package.fields.get("resolved")
+            && !source
+                .as_str()
+                .is_some_and(|s| s.starts_with("https://") || s.starts_with("http://"))
+        {
+            return Err(issue(
+                path,
+                DiagnosticCode::Unsupported,
+                "non-registry npm package source",
             ));
         }
         let chain = location

@@ -25,7 +25,7 @@ struct Package {
     #[serde(default)]
     dependencies: Vec<Edge>,
     #[serde(default)]
-    optional_dependencies: BTreeMap<String, Vec<Edge>>,
+    optional_dependencies: BTreeMap<ExtraName, Vec<Edge>>,
     #[serde(default)]
     metadata: Metadata,
 }
@@ -116,12 +116,37 @@ pub(super) fn parse(
     {
         return Err(invalid("uv.lock project version differs from the manifest"));
     }
-    let declared: std::collections::BTreeSet<_> = deps
-        .iter()
-        .map(|d| (d.group.as_str(), d.name.as_str()))
-        .collect();
+    let mut environment = MarkerTree::TRUE;
+    let requires: VersionSpecifiers = project
+        .get("project")
+        .and_then(|p| p.get("requires-python"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| invalid("invalid requires-python"))?;
+    for specifier in requires.iter() {
+        environment.and(MarkerTree::expression(
+            pep508_rs::MarkerExpression::Version {
+                key: pep508_rs::MarkerValueVersion::PythonFullVersion,
+                specifier: specifier.clone(),
+            },
+        ));
+    }
+    let mut declared = std::collections::BTreeSet::new();
+    for dep in deps {
+        let group = match dep.group.strip_prefix("optional:") {
+            Some(s) => format!(
+                "optional:{}",
+                s.parse::<ExtraName>()
+                    .map_err(|_| invalid("invalid extra name"))?
+            ),
+            None => dep.group.clone(),
+        };
+        declared.insert((group, dep.name.as_str()));
+    }
+    let mut matched_requirements = std::collections::BTreeSet::new();
     for edge in &owner.dependencies {
-        if !declared.contains(&("project", edge.name.as_ref())) {
+        if !declared.contains(&("project".into(), edge.name.as_ref())) {
             return Err(invalid("uv.lock has a stale root dependency"));
         }
     }
@@ -129,7 +154,7 @@ pub(super) fn parse(
         let group = format!("optional:{extra}");
         if edges
             .iter()
-            .any(|edge| !declared.contains(&(group.as_str(), edge.name.as_ref())))
+            .any(|edge| !declared.contains(&(group.clone(), edge.name.as_ref())))
         {
             return Err(invalid("uv.lock has stale optional dependencies"));
         }
@@ -155,9 +180,10 @@ pub(super) fn parse(
         } else {
             dep.group
                 .strip_prefix("optional:")
-                .and_then(|g| owner.optional_dependencies.get(g))
+                .and_then(|g| g.parse::<ExtraName>().ok())
+                .and_then(|g| owner.optional_dependencies.get(&g))
         };
-        let edges = edges.ok_or_else(|| invalid("uv.lock lacks the declaration group"))?;
+
         let range: VersionSpecifiers = dep
             .constraint
             .as_deref()
@@ -178,16 +204,22 @@ pub(super) fn parse(
             );
         }
         let extras = req.extras.into_iter().collect();
-        if !owner.metadata.requirements.iter().any(|r| {
-            r.name == req.name
-                && r.extras == extras
-                && r.specifier == range
-                && r.marker == declared_marker
-        }) {
-            return Err(invalid(
-                "uv.lock declaration metadata differs from the manifest",
-            ));
+        let index = owner
+            .metadata
+            .requirements
+            .iter()
+            .position(|r| {
+                r.name == req.name
+                    && r.extras == extras
+                    && r.specifier == range
+                    && r.marker == declared_marker
+            })
+            .ok_or_else(|| invalid("uv.lock declaration metadata differs from the manifest"))?;
+        matched_requirements.insert(index);
+        if req.marker.is_disjoint(&environment) {
+            continue;
         }
+        let edges = edges.ok_or_else(|| invalid("uv.lock lacks the declaration group"))?;
         let mut matched = false;
         for edge in edges
             .iter()
@@ -233,6 +265,9 @@ pub(super) fn parse(
         if !matched {
             return Err(invalid("uv.lock owner lacks a declared dependency"));
         }
+    }
+    if matched_requirements.len() != owner.metadata.requirements.len() {
+        return Err(invalid("uv.lock contains stale declaration metadata"));
     }
     Ok(records
         .into_iter()

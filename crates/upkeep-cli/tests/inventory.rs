@@ -190,3 +190,67 @@ fn npm_optional_override_owns_the_resolution() {
         "optionalDependencies"
     );
 }
+
+#[test]
+fn uv_optional_group_spelling_and_inactive_environment_are_preserved() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = include_str!("fixtures/uv-optional/pyproject.toml");
+    fs::write(root.path().join("pyproject.toml"), manifest).unwrap();
+    fs::write(
+        root.path().join("uv.lock"),
+        include_bytes!("fixtures/uv-optional/uv.lock"),
+    )
+    .unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["summary"]["declarations"], 2);
+    assert_eq!(
+        report["resolved"][0]["declarations"][0]["group"],
+        "optional:Test_Tools"
+    );
+    fs::write(
+        root.path().join("pyproject.toml"),
+        manifest.replace(
+            "missing-when-inactive; python_version < '3.12'",
+            "widget; python_version < '3.12'",
+        ),
+    )
+    .unwrap();
+    assert_eq!(inventory(root.path(), 4)["resolved"], json!([]));
+}
+
+#[test]
+fn removing_one_partition_invalidates_locked_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../../tests/fixtures/inventory/uv-partitions/pyproject.toml");
+    fs::write(
+        root.path().join("pyproject.toml"),
+        manifest.replace(", \"widget[security]>=2; python_version >= '3.12'\"", ""),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("uv.lock"),
+        include_bytes!("../../../tests/fixtures/inventory/uv-partitions/uv.lock"),
+    )
+    .unwrap();
+    assert_eq!(inventory(root.path(), 4)["resolved"], json!([]));
+}
+
+#[test]
+fn optional_peer_can_be_absent_but_git_sources_are_unsupported() {
+    let root = tempfile::tempdir().unwrap();
+    let owner =
+        json!({"peerDependencies":{"peer":"^1"},"peerDependenciesMeta":{"peer":{"optional":true}}});
+    fs::write(root.path().join("package.json"), owner.to_string()).unwrap();
+    let mut lock = json!({"lockfileVersion":3,"packages":{"":owner}});
+    fs::write(root.path().join("package-lock.json"), lock.to_string()).unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["resolved"], json!([]));
+    assert_eq!(report["summary"]["declarations"], 1);
+    lock["packages"]["node_modules/child"] =
+        json!({"version":"1.0.0","resolved":"git+https://example.invalid/child.git"});
+    fs::write(root.path().join("package-lock.json"), lock.to_string()).unwrap();
+    assert_eq!(
+        inventory(root.path(), 4)["diagnostics"][0]["code"],
+        "unsupported"
+    );
+}
