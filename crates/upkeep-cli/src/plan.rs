@@ -1,5 +1,5 @@
 //! Compose discovery, registry evidence and constraint selection.
-use super::{Failure, read_config};
+use super::{Failure, Format, read_config};
 use clap::Args as ClapArgs;
 use jiff::Timestamp;
 use node_semver::{Range, Version as NpmVersion};
@@ -25,6 +25,9 @@ pub(super) struct Args {
     /// Repository root to scan.
     #[arg(long, default_value = ".")]
     path: PathBuf,
+    /// Render for interactive review or machine consumption.
+    #[arg(long, value_enum, default_value = "human")]
+    format: Format,
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
     #[arg(long)]
     stdin: bool,
@@ -56,6 +59,9 @@ enum Decision {
         candidate: String,
     },
     NoEligibleRelease,
+    Incomplete {
+        reason: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -235,12 +241,6 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         },
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
-    if !scan.diagnostics.is_empty() {
-        return Err(Failure::new(
-            4,
-            "incomplete discovery; run upkeep scan for diagnostics",
-        ));
-    }
     let catalog = args.stdin.then(catalog).transpose()?;
     let now = args.as_of.unwrap_or_else(Timestamp::now);
     let mut grouped = BTreeMap::new();
@@ -254,7 +254,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     }
     let mut entries = Vec::new();
     for ((ecosystem, name), deps) in grouped {
-        let all = releases(ecosystem, name, catalog.as_ref())?;
+        let all = releases(ecosystem, name, catalog.as_ref());
         for declaration in deps {
             let policy = config.policy(
                 match ecosystem {
@@ -263,17 +263,95 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 },
                 name,
             );
-            for decision in select(declaration, &all, &args, now, policy)? {
-                entries.push(Entry {
-                    declaration,
-                    decision,
-                });
-            }
+            let decisions = match &all {
+                Ok(all) => select(declaration, all, &args, now, policy)?,
+                Err(error) => vec![Decision::Incomplete {
+                    reason: error.message.clone(),
+                }],
+            };
+            entries.extend(decisions.into_iter().map(|decision| Entry {
+                declaration,
+                decision,
+            }));
         }
     }
     entries.sort_by_key(|entry| entry.declaration);
+    let complete = scan.diagnostics.is_empty()
+        && !entries.iter().any(|e| {
+            matches!(
+                e.decision,
+                Decision::Incomplete { .. } | Decision::MissingBaseline { .. }
+            )
+        });
     let mut out = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut out, &entries)
-        .map_err(|_| Failure::new(1, "cannot write plan"))?;
-    writeln!(out).map_err(|_| Failure::new(1, "cannot write plan"))
+    let write_error = |_| Failure::new(1, "cannot write plan");
+    match args.format {
+        Format::Json => {
+            #[derive(Serialize)]
+            struct Report<'a> {
+                schema_version: u32,
+                complete: bool,
+                entries: &'a [Entry<'a>],
+                diagnostics: &'a [upkeep_core::Diagnostic],
+            }
+            serde_json::to_writer_pretty(
+                &mut out,
+                &Report {
+                    schema_version: 1,
+                    complete,
+                    entries: &entries,
+                    diagnostics: &scan.diagnostics,
+                },
+            )
+            .map_err(|_| Failure::new(1, "cannot write plan"))?;
+            writeln!(out).map_err(write_error)?;
+        }
+        Format::Human => {
+            writeln!(
+                out,
+                "Update plan ({})",
+                if complete { "complete" } else { "incomplete" }
+            )
+            .map_err(write_error)?;
+            for entry in entries {
+                let detail = match entry.decision {
+                    Decision::PinCandidate {
+                        target,
+                        baseline,
+                        category,
+                        policy,
+                    } => format!("{baseline} -> {target} ({category:?}, {policy:?})"),
+                    Decision::RetainPin => "retain pin".into(),
+                    Decision::MissingBaseline { candidate } => {
+                        format!("missing resolution baseline (matching candidate {candidate})")
+                    }
+                    Decision::NoEligibleRelease => "no eligible release".into(),
+                    Decision::Incomplete { reason } => reason,
+                };
+                writeln!(
+                    out,
+                    "{} [{}] {} — {}",
+                    entry.declaration.manifest.display(),
+                    entry.declaration.group,
+                    entry.declaration.name,
+                    detail
+                )
+                .map_err(write_error)?;
+            }
+            for diagnostic in &scan.diagnostics {
+                writeln!(
+                    out,
+                    "{} — {}",
+                    diagnostic.manifest.display(),
+                    diagnostic.message
+                )
+                .map_err(write_error)?;
+            }
+        }
+    }
+    if complete {
+        Ok(())
+    } else {
+        Err(Failure::new(4, "update plan is incomplete; see report"))
+    }
 }

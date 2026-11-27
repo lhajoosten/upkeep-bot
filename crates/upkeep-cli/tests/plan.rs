@@ -23,17 +23,26 @@ fn policy_uses_exact_pins_and_keeps_range_baselines_unknown() {
     let plan = || {
         cargo_bin_cmd!("upkeep")
             .current_dir(dir.path())
-            .args(["plan", "--stdin", "--as-of", "2025-01-01T00:00:00Z"])
+            .args([
+                "plan",
+                "--format",
+                "json",
+                "--stdin",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+            ])
             .write_stdin(catalog.to_string())
             .assert()
-            .success()
+            .code(4)
             .get_output()
             .stdout
             .clone()
     };
     let first = plan();
     assert_eq!(first, plan());
-    let rows: Vec<Value> = serde_json::from_slice(&first).unwrap();
+    let report: Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(report["complete"], false);
+    let rows = report["entries"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["baseline"], "0.1.1");
     assert_eq!(rows[0]["category"], "major");
@@ -50,4 +59,51 @@ fn policy_uses_exact_pins_and_keeps_range_baselines_unknown() {
         fs::read_to_string(dir.path().join("pyproject.toml")).unwrap(),
         py
     );
+}
+
+#[test]
+fn exact_pin_lists_patch_and_major_without_newer_or_prerelease_masking_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0"},"devDependencies":{"unknown":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let catalog = json!({"npm":{"tool":{
+        "name":"tool","versions":{"1.0.1":{},"1.0.2":{},"2.0.0":{},"3.0.0-rc.1":{}},
+        "time":{"1.0.1":"2024-01-01T00:00:00Z","1.0.2":"2025-01-01T00:00:00Z",
+            "2.0.0":"2024-02-01T00:00:00Z","3.0.0-rc.1":"2024-03-01T00:00:00Z"}
+    }}});
+    let run = |extra: &[&str]| {
+        let mut cmd = cargo_bin_cmd!("upkeep");
+        cmd.current_dir(dir.path())
+            .args([
+                "plan",
+                "--stdin",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+                "--minimum-days",
+                "7",
+                "--format",
+                "json",
+            ])
+            .args(extra)
+            .write_stdin(catalog.to_string());
+        cmd
+    };
+    let full = run(&[]).assert().code(4);
+    let report: Value = serde_json::from_slice(&full.get_output().stdout).unwrap();
+    assert_eq!(report["entries"][2]["action"], "incomplete");
+    let filtered = run(&["--group", "dependencies"]).assert().success();
+    let report: Value = serde_json::from_slice(&filtered.get_output().stdout).unwrap();
+    assert_eq!(report["complete"], true);
+    assert_eq!(report["entries"][0]["policy"], "report");
+    assert_eq!(report["entries"][0]["target"], "2.0.0");
+    assert_eq!(report["entries"][1]["target"], "1.0.1");
+    assert_eq!(report["entries"][1]["policy"], "propose");
+    let preview = run(&["--group", "dependencies", "--prereleases"])
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&preview.get_output().stdout).unwrap();
+    assert_eq!(report["entries"][0]["target"], "3.0.0-rc.1");
 }
