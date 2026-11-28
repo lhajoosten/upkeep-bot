@@ -14,7 +14,7 @@ Store a target descriptor in operator-controlled configuration, for example `.up
 upkeep github-preview --target .upkeep/github.json --report prepared.json --patch update.patch
 ```
 
-Run this first GitHub slice on a host with Git installed and a checkout containing the recorded base commit, or pass `--path CHECKOUT`. Even when the report embeds file contents, the command checks the base blobs, applies the patch in an isolated temporary index and compares its result with the report before making any remote request. The checkout itself is not modified.
+Run this first GitHub slice on a host with Git installed and a checkout containing the recorded base commit, or pass `--path CHECKOUT`. Even when the report embeds file contents, the command checks the base blobs, applies the patch in an isolated temporary index and compares its result with the report before making any remote request. File creation, deletion, renames and mode changes are rejected, including executable-bit changes on Windows where the filesystem may not expose them. The checkout itself is not modified. The producer's report is trusted for update titles and version semantics; this check does not independently resolve or interpret the changed dependency versions.
 
 The command renders the same review context as Azure. It emits a draft PR proposal, exact expected base, file paths and a deterministic candidate-specific source branch. The branch identity includes the target, logical update, base revision and patch digest; different candidates do not share a source ref. The target must be reviewed by the operator and preparation artifacts must come from a trusted run.
 
