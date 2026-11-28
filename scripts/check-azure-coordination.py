@@ -43,7 +43,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert draft2['pull_request']['sourceRefName'] != source
     coord = 'refs/heads/upkeep/coordination/' + digest('refs/heads/main')[:32]
     init = 'a'*40
-    state = {'refs': {coord:init, 'refs/heads/main':base}, 'commits': {init: {'commitId':init,'parents':[base],'comment':'Upkeep coordination v2: {"held":null,"ready":true,"slots":{}} free'}}, 'pushes': {coord: {'pushedBy':{'id':bot},'refUpdates':[{'name':coord,'oldObjectId':base,'newObjectId':init}]}}, 'pr':None, 'extra':None, 'counter':0, 'barrier':None, 'pushes_attempted':0, 'ambiguous':False}
+    initial_file = '{"held":null,"ready":true,"slots":{}}\n'
+    initial_marker = 'Upkeep coordination v3: ' + digest(initial_file)
+    state = {'refs': {coord:init, 'refs/heads/main':base}, 'commits': {init: {'commitId':init,'parents':[base],'comment':initial_marker,'coord_file':initial_file}}, 'pushes': {coord: {'pushedBy':{'id':bot},'refUpdates':[{'name':coord,'oldObjectId':base,'newObjectId':init}]}}, 'pr':None, 'extra':None, 'counter':0, 'barrier':None, 'pushes_attempted':0, 'ambiguous':False}
     mutex = threading.Lock()
     class Handler(http.server.BaseHTTPRequestHandler):
         def reply(self, value, status=200):
@@ -55,7 +57,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 name='refs/'+q['filter'][0]; oid=state['refs'].get(name)
                 return self.reply({'value':[{'name':name,'objectId':oid,'creator':{'id':bot}}] if oid else []})
             if path.endswith('/items'):
-                name=q['path'][0]; merged=q['versionDescriptor.version'][0]=='9'*40
+                name=q['path'][0]
+                if name == '/.upkeep-coordination': return self.reply({'path':name,'gitObjectType':'blob','content':state['commits'][q['versionDescriptor.version'][0]]['coord_file']})
+                merged=q['versionDescriptor.version'][0]=='9'*40
                 content=(after if name == '/package.json' else lock_after) if merged else (before if name == '/package.json' else lock_before)
                 return self.reply({'path':name,'gitObjectType':'blob','content':content})
             if path.endswith('/pullrequests'):
@@ -76,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 return self.reply({'value':[{'name':name,'newObjectId':base,'success':True}]})
             if path.endswith('/pushes'):
                 update=body['refUpdates'][0]; name=update['name']; old=update['oldObjectId']
-                if name == coord and state['barrier'] and state['commits'][old]['comment'].endswith('free'):
+                if name == coord and state['barrier'] and json.loads(state['commits'][old]['coord_file'])['held'] is None:
                     state['barrier'].wait(timeout=10)
                 with mutex:
                     if name == coord: state['pushes_attempted']+=1
@@ -84,6 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     state['counter']+=1; new=f"{state['counter']:040x}"
                     state['refs'][name]=new
                     state['commits'][new]={'commitId':new,'parents':[old],'comment':body['commits'][0]['comment'],'push':{'pushedBy':{'id':bot}}}
+                    if name == coord: state['commits'][new]['coord_file']=body['commits'][0]['changes'][0]['newContent']['content']
                     update={**update,'newObjectId':new}
                     state['pushes'][name]={'pushedBy':{'id':bot},'refUpdates':[update]}
                 if name == coord and state['ambiguous']:
@@ -98,28 +103,30 @@ with tempfile.TemporaryDirectory() as tmp:
         thread=threading.Thread(target=server.serve_forever); thread.start()
         try:
             env={**os.environ,'UPKEEP_AZURE_BOT_ID':bot,'UPKEEP_AZURE_REPOSITORY_ID':repo_id,'UPKEEP_AZURE_TARGET_REF':'refs/heads/main'}
-            cmd=[binary,'azure-publish',*args,'--coordinate','--replay-port',str(server.server_port)]
+            target=json.loads((root/'target.json').read_text()); target['rollout']['max_active_prs']=1
+            (root/'target.json').write_text(json.dumps(target))
+            cmd=[binary,'azure-publish',*args,'--replay-port',str(server.server_port)]
             result=subprocess.run(cmd,env=env,capture_output=True,text=True)
             assert result.returncode == 0, result.stderr
             assert json.loads(result.stdout)['result']=='created'
-            assert state['commits'][state['refs'][coord]]['comment'].endswith('free')
+            assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
             state['barrier']=threading.Barrier(2)
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results=list(pool.map(lambda _: subprocess.run(cmd,env=env,capture_output=True,text=True),range(2)))
             assert sorted(r.returncode for r in results)==[0,5], [(r.returncode,r.stderr) for r in results]
-            assert state['commits'][state['refs'][coord]]['comment'].endswith('free')
+            assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
             state['barrier']=None
             state['ambiguous']=True
             uncertain=subprocess.run(cmd,env=env,capture_output=True,text=True)
             assert uncertain.returncode==5 and 'outcome unknown' in uncertain.stderr, uncertain.stderr
-            assert state['commits'][state['refs'][coord]]['comment'].endswith('held')
+            assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is not None
             state['ambiguous']=False
             frozen=subprocess.run(cmd,env=env,capture_output=True,text=True)
             assert frozen.returncode==5 and 'coordination ref held' in frozen.stderr, frozen.stderr
             # Reset the fixture, then race distinct candidates under an automatic cap.
             state['refs']={coord:init,'refs/heads/main':base}
-            state['commits']={init:{'commitId':init,'parents':[base],'comment':'Upkeep coordination v2: {"held":null,"ready":true,"slots":{}} free'}}
+            state['commits']={init:{'commitId':init,'parents':[base],'comment':initial_marker,'coord_file':initial_file}}
             state['pushes']={coord:{'pushedBy':{'id':bot},'refUpdates':[{'name':coord,'oldObjectId':base,'newObjectId':init}]}}
             state['pr']=None
             target=json.loads((root/'target.json').read_text()); target['rollout']['max_active_prs']=1

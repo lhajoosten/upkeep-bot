@@ -11,7 +11,7 @@ pub(super) struct Remote {
     repository_id: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Ledger {
     held: Option<String>,
@@ -29,17 +29,17 @@ struct Guard<'a> {
     limit: Option<u32>,
 }
 
-fn ledger_marker(ledger: &Ledger) -> Result<String, Failure> {
+fn ledger_file(ledger: &Ledger) -> Result<String, Failure> {
     let json = serde_json::to_string(ledger)
         .map_err(|_| Failure::new(5, "invalid coordination ledger"))?;
-    Ok(format!(
-        "Upkeep coordination v2: {json} {}",
-        if ledger.held.is_some() {
-            "held"
-        } else {
-            "free"
-        }
-    ))
+    Ok(format!("{json}\n"))
+}
+
+fn ledger_marker(contents: &str) -> String {
+    format!(
+        "Upkeep coordination v3: {}",
+        super::digest_bytes(contents.as_bytes())
+    )
 }
 
 #[derive(Deserialize)]
@@ -761,7 +761,7 @@ impl Remote {
 
     // This primitive intentionally leaves the ref locked after any uncertain write or
     // publication error. Only an operator may recover it after checking all writers.
-    fn coordination_tip(&self, name: &str, bot: &str) -> Result<(String, String), Failure> {
+    fn coordination_tip(&self, name: &str, bot: &str) -> Result<(String, Ledger), Failure> {
         let reference = self
             .reference(name)?
             .filter(|r| {
@@ -789,33 +789,38 @@ impl Remote {
         };
         let refs = push["refUpdates"].as_array();
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        let marker = commit["comment"]
+        let item: serde_json::Value = self.get(
+            "items",
+            &[
+                ("path", "/.upkeep-coordination"),
+                ("includeContent", "true"),
+                ("versionDescriptor.versionType", "commit"),
+                ("versionDescriptor.version", &head),
+            ],
+        )?;
+        let contents = item["content"]
             .as_str()
-            .unwrap_or("")
-            .strip_suffix('\n')
-            .unwrap_or_else(|| commit["comment"].as_str().unwrap_or(""))
-            .to_owned();
-        let valid_marker = marker == "Upkeep coordination v1: free"
-            || marker
-                .strip_prefix("Upkeep coordination v2: ")
-                .and_then(|json| {
-                    json.strip_suffix(" free")
-                        .or_else(|| json.strip_suffix(" held"))
-                })
-                .and_then(|json| serde_json::from_str::<Ledger>(json).ok())
-                .is_some_and(|ledger| {
-                    ledger.slots.len() <= 100
-                        && ledger.held.as_ref().is_none_or(|token| {
-                            token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
-                        })
-                        && ledger.slots.iter().all(|(source, id)| {
-                            source.starts_with("refs/heads/upkeep/")
-                                && source.len() == 50
-                                && source[18..].bytes().all(|b| b.is_ascii_hexdigit())
-                                && id.is_none_or(|id| id > 0)
-                        })
-                        && ledger_marker(&ledger).is_ok_and(|canonical| canonical == marker)
-                });
+            .filter(|s| s.len() <= 16 * 1024)
+            .ok_or_else(|| Failure::new(5, "invalid coordination ledger file"))?;
+        let ledger: Ledger = serde_json::from_str(contents)
+            .map_err(|_| Failure::new(5, "invalid coordination ledger file"))?;
+        let valid_marker = item["path"] == "/.upkeep-coordination"
+            && item["gitObjectType"] == "blob"
+            && ledger_file(&ledger).is_ok_and(|canonical| canonical == contents)
+            && commit["comment"]
+                .as_str()
+                .map(|s| s.strip_suffix('\n').unwrap_or(s))
+                == Some(ledger_marker(contents).as_str())
+            && ledger.slots.len() <= 100
+            && ledger.held.as_ref().is_none_or(|token| {
+                token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            && ledger.slots.iter().all(|(source, id)| {
+                source.starts_with("refs/heads/upkeep/")
+                    && source.len() == 50
+                    && source[18..].bytes().all(|b| b.is_ascii_hexdigit())
+                    && id.is_none_or(|id| id > 0)
+            });
         if !push
             .pointer("/pushedBy/id")
             .and_then(|v| v.as_str())
@@ -841,20 +846,22 @@ impl Remote {
                 "invalid coordination ownership or marker; operator action required",
             ));
         }
-        Ok((head, marker))
+        Ok((head, ledger))
     }
 
     fn coordination_push(
         &self,
         name: &str,
         old: &str,
-        marker: &str,
+        ledger: &Ledger,
         bot: &str,
     ) -> Result<String, Failure> {
+        let contents = ledger_file(ledger)?;
+        let marker = ledger_marker(&contents);
         let request = serde_json::json!({"refUpdates":[{"name":name,"oldObjectId":old}],
             "commits":[{"comment":marker,"changes":[{"changeType":"edit",
             "item":{"path":"/.upkeep-coordination"},
-            "newContent":{"content":format!("{marker}\n"),"contentType":"rawtext"}}]}]});
+            "newContent":{"content":contents,"contentType":"rawtext"}}]}]});
         let response = self.post("pushes", &request).map_err(|_| {
             Failure::new(
                 5,
@@ -892,7 +899,7 @@ impl Remote {
         let (observed, observed_marker) = self.coordination_tip(name, bot)?;
         let commit: serde_json::Value = self.get(&format!("commits/{new}"), &[])?;
         if observed != new
-            || observed_marker != marker
+            || observed_marker != *ledger
             || commit["parents"] != serde_json::json!([old])
         {
             return Err(Failure::new(
@@ -904,8 +911,7 @@ impl Remote {
     }
 
     fn persist_guard(&self, guard: &mut Guard<'_>) -> Result<(), Failure> {
-        let marker = ledger_marker(&guard.ledger)?;
-        guard.head = self.coordination_push(guard.name, &guard.head, &marker, guard.bot)?;
+        guard.head = self.coordination_push(guard.name, &guard.head, &guard.ledger, guard.bot)?;
         Ok(())
     }
 
@@ -1059,28 +1065,11 @@ impl Remote {
             &super::digest_bytes(base.as_bytes())[..32]
         );
         let coordination = coordination.as_str();
-        let (old, marker) = self.coordination_tip(coordination, bot)?;
-        let mut ledger = if marker == "Upkeep coordination v1: free" {
-            if limit.is_some() {
-                return Err(Failure::new(
-                    5,
-                    "initialize a verified v2 coordination ledger before enabling capacity",
-                ));
-            }
-            Ledger::default()
-        } else {
-            serde_json::from_str::<Ledger>(
-                marker
-                    .strip_prefix("Upkeep coordination v2: ")
-                    .and_then(|s| s.strip_suffix(" free").or_else(|| s.strip_suffix(" held")))
-                    .ok_or_else(|| Failure::new(5, "invalid coordination ledger"))?,
-            )
-            .map_err(|_| Failure::new(5, "invalid coordination ledger"))?
-        };
+        let (old, mut ledger) = self.coordination_tip(coordination, bot)?;
         if limit.is_some() && !ledger.ready {
             return Err(Failure::new(
                 5,
-                "initialize a verified v2 coordination ledger before enabling capacity",
+                "initialize a verified coordination ledger before enabling capacity",
             ));
         }
         if ledger.held.is_some() {
@@ -1111,8 +1100,29 @@ impl Remote {
             limit,
         };
         self.persist_guard(&mut guard)?;
-        let result =
-            self.publish_internal(bot, base, source, report, draft, changes, Some(&mut guard))?;
+        let result = match self.publish_internal(
+            bot,
+            base,
+            source,
+            report,
+            draft,
+            changes,
+            Some(&mut guard),
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                if guard.ledger.slots.values().all(Option::is_some)
+                    && let Ok((head, ledger)) = self.coordination_tip(coordination, bot)
+                    && head == guard.head
+                    && ledger == guard.ledger
+                    && guard.ledger.held.as_deref() == Some(&guard.token)
+                {
+                    guard.ledger.held = None;
+                    self.persist_guard(&mut guard)?;
+                }
+                return Err(error);
+            }
+        };
         if let Some(id) = result.get("pull_request_id").and_then(|id| id.as_u64())
             && result["result"] != "completed"
         {
@@ -1138,7 +1148,7 @@ impl Remote {
         }
         let (current, current_marker) = self.coordination_tip(coordination, bot)?;
         if current != guard.head
-            || current_marker != ledger_marker(&guard.ledger)?
+            || current_marker != guard.ledger
             || guard.ledger.held.as_deref() != Some(&guard.token)
         {
             return Err(Failure::new(
@@ -1276,7 +1286,27 @@ impl Remote {
             };
             let after_create = history()?;
             if let Some(done) = after_create.as_ref().and_then(receipt) {
-                return done;
+                let done = done?;
+                if let Some(guard) = guard.as_mut() {
+                    let id = done["pull_request_id"]
+                        .as_u64()
+                        .ok_or_else(|| Failure::new(5, "invalid completed PR receipt"))?;
+                    if creation
+                        .as_ref()
+                        .ok()
+                        .and_then(|response| response["pullRequestId"].as_u64())
+                        != Some(id)
+                        || guard.ledger.slots.get(source) != Some(&None)
+                    {
+                        return Err(Failure::new(
+                            5,
+                            "completed PR differs from pending creation",
+                        ));
+                    }
+                    guard.ledger.slots.insert(source.to_owned(), Some(id));
+                    self.persist_guard(guard)?;
+                }
+                return Ok(done);
             }
             let Some(PriorPull::Active(id)) = after_create else {
                 return Err(creation.err().unwrap_or_else(|| {

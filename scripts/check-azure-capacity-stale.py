@@ -43,6 +43,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert draft2['pull_request']['sourceRefName'] != source
     coord = 'refs/heads/upkeep/coordination/' + digest('refs/heads/main')[:32]
     init = 'a' * 40
+    initial_file = '{"held":null,"ready":true,"slots":{}}\n'
+    initial_marker = 'Upkeep coordination v3: ' + digest(initial_file)
     old_base = 'd' * 40
     old_source = 'e' * 40
 
@@ -56,12 +58,12 @@ with tempfile.TemporaryDirectory() as tmp:
     def reset():
         return {'refs': {coord: init, 'refs/heads/main': base},
                 'commits': {init: {'commitId': init, 'parents': [base],
-                                   'comment': 'Upkeep coordination v2: {"held":null,"ready":true,"slots":{}} free'}},
+                                   'comment': initial_marker, 'coord_file':initial_file}},
                 'pushes': {coord: {'pushedBy': {'id': bot}, 'refUpdates': [
                     {'name': coord, 'oldObjectId': base, 'newObjectId': init}]}},
                 'prs': [], 'posts': [], 'count_lists': 0, 'counter': 0,
                 'count_visibility': None, 'count_header': None,
-                'delay_create': False, 'pending': None}
+                'delay_create': False, 'complete_on_create': False, 'pending': None}
 
     state = reset()
     mutex = threading.Lock()
@@ -89,6 +91,9 @@ with tempfile.TemporaryDirectory() as tmp:
                                               'creator': {'id': bot}}] if oid else []})
             if path == 'items':
                 file_name = query['path'][0]
+                if file_name == '/.upkeep-coordination':
+                    contents=state['commits'][query['versionDescriptor.version'][0]]['coord_file']
+                    return self.reply({'path':file_name,'gitObjectType':'blob','content':contents})
                 merged = query['versionDescriptor.version'][0] == '9' * 40
                 if file_name == '/package.json':
                     content = after if merged else before
@@ -152,7 +157,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     state['commits'][new] = {'commitId': new, 'parents': [old],
                                              'comment': mark, 'push': {'pushedBy': {'id': bot}}}
                     if body['commits'][0]['changes'][0]['item']['path'] == '/.upkeep-coordination':
-                        state['commits'][new]['raw_marker'] = body['commits'][0]['changes'][0]['newContent']['content']
+                        state['commits'][new]['coord_file'] = body['commits'][0]['changes'][0]['newContent']['content']
                     update = {**update, 'newObjectId': new}
                     state['pushes'][name] = {'pushedBy': {'id': bot}, 'refUpdates': [update]}
                     state['posts'].append(('coord' if name == coord else 'source-push', mark))
@@ -165,6 +170,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     if state['delay_create']:
                         state['pending'] = pr
                         return self.reply({}, 503)
+                    if state['complete_on_create']:
+                        pr.update(status='completed', mergeStatus='succeeded', lastMergeSourceCommit={'commitId':state['refs'][name]}, lastMergeCommit={'commitId':'9'*40})
                     state['prs'].append(pr)
                     return self.reply(pr, 201)
             return self.reply({}, 404)
@@ -193,16 +200,51 @@ with tempfile.TemporaryDirectory() as tmp:
             return result.returncode, json.loads(result.stdout) if result.stdout else result.stderr.strip()
 
         try:
+            # The file can hold 100 entries while the commit comment stays short.
+            set_limit(100)
+            slots = {'refs/heads/upkeep/' + f'{i:032x}': i for i in range(1, 101)}
+            contents = json.dumps({'held':None, 'ready':True, 'slots':slots}, separators=(',', ':')) + '\n'
+            state['commits'][init].update(coord_file=contents, comment='Upkeep coordination v3: ' + digest(contents))
+            state['prs'] = [pr_row(name, ident) for name, ident in slots.items()]
+            full = publish()
+            assert full[0] == 0 and full[1]['reason'] == 'max_active_prs', full
+            assert len(state['commits'][state['refs'][coord]]['comment']) < 100
+            state.clear(); state.update(reset())
+
+            # Tampering with the file without matching its commit digest freezes before writes.
+            state['commits'][init]['coord_file'] += ' '
+            tampered = publish()
+            assert tampered[0] == 5 and not state['posts'], tampered
+            state.clear(); state.update(reset())
+
+            # A definitively stale base returns an error and releases the lock.
+            set_limit(1)
+            state['refs']['refs/heads/main'] = 'c' * 40
+            stale_base = publish()
+            assert stale_base[0] == 5 and 'base advanced' in stale_base[1], stale_base
+            assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
+            assert not any(kind == 'pr' for kind, _ in state['posts'])
+            state.clear(); state.update(reset())
+
+            # The PR may complete after a successful create and before the history read.
+            state['complete_on_create'] = True
+            completed_race = publish()
+            assert completed_race[0] == 0 and completed_race[1]['result'] == 'completed', completed_race
+            ledger = json.loads(state['commits'][state['refs'][coord]]['coord_file'])
+            assert ledger['held'] is None and ledger['slots'][source] == completed_race[1]['pull_request_id'], ledger
+            state.clear(); state.update(reset())
+
             # A legacy empty marker does not attest an inventory for a capped rollout.
             set_limit(1)
             state['commits'][init]['comment'] = 'Upkeep coordination v1: free'
             legacy = publish()
-            assert legacy[0] == 5 and 'verified v2 coordination ledger' in legacy[1], legacy
+            assert legacy[0] == 5 and 'invalid coordination ownership or marker' in legacy[1], legacy
             assert state['posts'] == []
             state.clear(); state.update(reset())
-            state['commits'][init]['comment'] = 'Upkeep coordination v2: {"held":null,"ready":false,"slots":{}} free'
+            state['commits'][init]['coord_file'] = '{"held":null,"ready":false,"slots":{}}\n'
+            state['commits'][init]['comment'] = 'Upkeep coordination v3: ' + digest(state['commits'][init]['coord_file'])
             unattested = publish()
-            assert unattested[0] == 5 and 'verified v2 coordination ledger' in unattested[1], unattested
+            assert unattested[0] == 5 and 'verified coordination ledger' in unattested[1], unattested
             assert state['posts'] == []
             state.clear(); state.update(reset())
 
@@ -228,7 +270,7 @@ with tempfile.TemporaryDirectory() as tmp:
             set_limit(1)
             first_result = publish()
             assert first_result[0] == 0 and first_result[1]['result'] == 'created', first_result
-            assert state['commits'][state['refs'][coord]]['comment'].endswith('free')
+            assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
             state['count_visibility'] = []
             second_result = publish(False)
             active = len([row for row in state['prs'] if row['status'] == 'active'])
@@ -239,7 +281,7 @@ with tempfile.TemporaryDirectory() as tmp:
             state['count_visibility'] = [pr_row(source, 9999)]
             conflict = publish(False)
             assert conflict[0] == 5 and 'conflicting Azure source PR identity' in conflict[1], conflict
-            assert state['commits'][state['refs'][coord]]['comment'].endswith('held')
+            assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
             state.clear(); state.update(reset()); set_limit(1)
             assert publish()[1]['result'] == 'created'
             state['count_visibility'] = []
@@ -249,7 +291,7 @@ with tempfile.TemporaryDirectory() as tmp:
             unavailable = publish(False)
             assert unavailable[0] == 5 and 'HTTP 404' in unavailable[1], unavailable
             state['prs'].append(saved_pr)
-            assert publish(False)[0] == 5  # held after ambiguous state
+            assert publish(False)[1]['reason'] == 'max_active_prs'  # slot was preserved
 
             # Recreate the case and retire only after the direct PR detail is terminal.
             state.clear(); state.update(reset())
@@ -295,7 +337,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert state['pending'] is not None and len(state['prs']) == 0
             waiting = publish(False)
             assert waiting[0] == 5 and 'coordination ref held' in waiting[1], waiting
-            assert state['commits'][state['refs'][coord]]['comment'].endswith('held')
+            assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is not None
 
             state.clear()
             state.update(reset())

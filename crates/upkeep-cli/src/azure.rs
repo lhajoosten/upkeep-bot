@@ -27,9 +27,6 @@ pub(super) struct Args {
     /// Replay Azure responses on loopback without credentials.
     #[arg(long)]
     replay_port: Option<u16>,
-    /// Use the experimental retained coordination ref (does not enforce a PR limit).
-    #[arg(long)]
-    coordinate: bool,
     /// Git checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -202,7 +199,7 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
         let remote = remote
             .as_ref()
             .ok_or_else(|| Failure::new(5, "missing Azure connection"))?;
-        if args.coordinate || target.rollout.max_active_prs().is_some() {
+        if target.rollout.max_active_prs().is_some() {
             remote.publish_coordinated(
                 &bot,
                 (&base, target.rollout.max_active_prs()),
