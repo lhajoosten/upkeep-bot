@@ -1278,6 +1278,23 @@ impl Remote {
                     serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"}),
                 );
             }
+            if let Some(guard) = guard.as_mut() {
+                let current_base = self.head(base)?;
+                let current_source = self.head(source)?;
+                if current_base.as_deref() != Some(&report.base_revision)
+                    || current_source.as_deref() != Some(&head)
+                {
+                    if guard.ledger.slots.get(source) != Some(&None) {
+                        return Err(Failure::new(5, "coordination pending slot changed"));
+                    }
+                    guard.ledger.slots.remove(source);
+                    self.persist_guard(guard)?;
+                    return Err(Failure::new(
+                        5,
+                        "Azure base or source changed before PR creation",
+                    ));
+                }
+            }
             let creation = self.post("pullrequests", draft);
             let creation = if guard.is_some() {
                 Ok(creation?)

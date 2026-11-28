@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     {'name': coord, 'oldObjectId': base, 'newObjectId': init}]}},
                 'prs': [], 'posts': [], 'count_lists': 0, 'counter': 0,
                 'count_visibility': None, 'count_header': None,
-                'delay_create': False, 'complete_on_create': False, 'pending': None}
+                'delay_create': False, 'complete_on_create': False, 'advance_on_pending': False, 'pending': None}
 
     state = reset()
     mutex = threading.Lock()
@@ -158,6 +158,10 @@ with tempfile.TemporaryDirectory() as tmp:
                                              'comment': mark, 'push': {'pushedBy': {'id': bot}}}
                     if body['commits'][0]['changes'][0]['item']['path'] == '/.upkeep-coordination':
                         state['commits'][new]['coord_file'] = body['commits'][0]['changes'][0]['newContent']['content']
+                        ledger=json.loads(state['commits'][new]['coord_file'])
+                        if state['advance_on_pending'] and None in ledger['slots'].values():
+                            state['refs']['refs/heads/main']='c'*40
+                            state['advance_on_pending']=False
                     update = {**update, 'newObjectId': new}
                     state['pushes'][name] = {'pushedBy': {'id': bot}, 'refUpdates': [update]}
                     state['posts'].append(('coord' if name == coord else 'source-push', mark))
@@ -223,6 +227,15 @@ with tempfile.TemporaryDirectory() as tmp:
             stale_base = publish()
             assert stale_base[0] == 5 and 'base advanced' in stale_base[1], stale_base
             assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
+            assert not any(kind == 'pr' for kind, _ in state['posts'])
+            state.clear(); state.update(reset())
+
+            # The base moves after pending reservation but before PR creation.
+            state['advance_on_pending'] = True
+            moved = publish()
+            assert moved[0] == 5 and 'base or source changed before PR creation' in moved[1], moved
+            ledger = json.loads(state['commits'][state['refs'][coord]]['coord_file'])
+            assert ledger['held'] is None and ledger['slots'] == {}, ledger
             assert not any(kind == 'pr' for kind, _ in state['posts'])
             state.clear(); state.update(reset())
 
