@@ -1,0 +1,67 @@
+# Provider-owned job template. The caller selects its scheduling branch and target.
+parameters:
+  - name: repositoryId
+    type: string
+
+jobs:
+  - job: UpkeepMonitor
+    displayName: Monitor dependencies
+    timeoutInMinutes: 30
+    pool:
+      vmImage: ubuntu-24.04
+    steps:
+      - checkout: self
+        clean: true
+        fetchDepth: 1
+        persistCredentials: false
+
+      - bash: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          echo '##vso[task.setvariable variable=UpkeepReportStarted]true'
+          stage=target
+          record_failure() {
+            local code=$?
+            if (( code != 0 )) && [[ ! -f "$REPORT_DIR/summary.json" ]]; then
+              jq -n --arg stage "$stage" --arg target "$REPOSITORY_ID" --argjson code "$code" \
+                '{schema_version:1,mode:"report_only",target:$target,status:"failed",stage:$stage,exit_code:$code}' > "$REPORT_DIR/summary.json"
+            fi
+          }
+          trap record_failure EXIT
+          [[ "$EXPECTED_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
+          [[ "${EXPECTED_ID,,}" == "${REPOSITORY_ID,,}" ]]
+          stage=runtime
+          [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+          stage=checkout
+          [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          jq -n --arg repository "$REPOSITORY_ID" --arg revision "$SOURCE_SHA" \
+            --arg branch "$SOURCE_BRANCH" --arg image "$UPKEEP_IMAGE" \
+            '{repository:$repository,revision:$revision,branch:$branch,image:$image}' > "$REPORT_DIR/runtime.json"
+          stage=pull
+          docker pull "$UPKEEP_IMAGE"
+          stage=monitor
+          code=0
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 768m --cpus 2 --pids-limit 64 \
+            --mount "type=bind,src=$CHECKOUT,dst=/workspace,readonly" \
+            "$UPKEEP_IMAGE" monitor --path /workspace --target "$REPOSITORY_ID" > "$REPORT_DIR/output.tmp" 2> "$REPORT_DIR/diagnostics.log" || code=$?
+          if jq -se --arg target "$REPOSITORY_ID" 'length == 1 and (.[0] | .mode == "report_only" and .target == $target)' "$REPORT_DIR/output.tmp" >/dev/null; then
+            mv -- "$REPORT_DIR/output.tmp" "$REPORT_DIR/summary.json"
+          elif (( code == 0 )); then
+            code=1
+          fi
+          exit "$code"
+        displayName: Run report-only monitoring
+        env:
+          EXPECTED_ID: ${{ parameters.repositoryId }}
+          REPOSITORY_ID: $(Build.Repository.ID)
+          SOURCE_SHA: $(Build.SourceVersion)
+          SOURCE_BRANCH: $(Build.SourceBranch)
+          CHECKOUT: $(Build.SourcesDirectory)
+          REPORT_DIR: $(Build.ArtifactStagingDirectory)/upkeep-monitor-$(System.JobAttempt)
+          UPKEEP_IMAGE: $(UpkeepImage)
+
+      - publish: $(Build.ArtifactStagingDirectory)/upkeep-monitor-$(System.JobAttempt)
+        artifact: upkeep-monitor-$(System.JobAttempt)
+        displayName: Publish monitoring evidence
+        condition: and(succeededOrFailed(), eq(variables['UpkeepReportStarted'], 'true'))
