@@ -19,6 +19,10 @@ def publish(image, directory, repo, target, draft, patch):
     target_head = base
     corrupt_merge = False
     overflow = False
+    extra_pr = None
+    extra_pr_first = False
+    extra_commit = None
+    merge_after_history = {"on": False}
     state = {"branch": None, "pr": None, "marker": None, "actor": bot, "writes": []}
     uncertain_writes = False
     competing_marker = None
@@ -36,6 +40,7 @@ def publish(image, directory, repo, target, draft, patch):
             self.wfile.write(body)
 
         def do_GET(self):
+            nonlocal target_head
             url = urllib.parse.urlsplit(self.path)
             q = urllib.parse.parse_qs(url.query)
             assert "Authorization" not in self.headers
@@ -58,12 +63,24 @@ def publish(image, directory, repo, target, draft, patch):
                 rows = [{"name": name, "objectId": oid,"creator":{"id": bot}}] if oid else []
             elif url.path.endswith("/pullrequests"):
                 rows = [state["pr"]] if state["pr"] else []
+                if q["searchCriteria.status"] == ["active"]:
+                    rows = [row for row in [state["pr"], extra_pr] if row and row["status"] == "active"]
                 if q["searchCriteria.status"] == ["all"]:
                     assert q["$top"] == ["101"]
+                    if extra_pr:
+                        rows.insert(0 if extra_pr_first else len(rows), extra_pr)
+                    if merge_after_history["on"]:
+                        rows = [dict(row) for row in rows]
+                        merge_after_history["on"] = False
+                        target_head = merged
+                        state.update(branch=None)
+                        state["pr"]["status"] = "completed"
                     if overflow:
                         rows *= 101
             elif url.path.endswith("/pushes"):
-                rows = [{"pushedBy": {"id": state["actor"]}, "refUpdates": [{"name":source,"newObjectId":head}]}]
+                rows = [{"pushedBy": {"id": state["actor"]}, "refUpdates": [{"name":source,"newObjectId":state["branch"]}]}]
+            elif extra_commit and url.path.endswith("/commits/" + extra_commit["commitId"]):
+                return self.reply(extra_commit)
             elif url.path.endswith("/commits/" + head):
                 return self.reply({"commitId":head,"parents":[base],"comment":state["marker"],"push":{"pushedBy":{"id":state["actor"]}}})
             else:
@@ -207,6 +224,93 @@ def publish(image, directory, repo, target, draft, patch):
             target_head = "a" * 40
             later = invoke()
             assert later.returncode == 0 and json.loads(later.stdout) == receipt, later.stderr
+            import difflib
+
+            next_patch = "".join(line for name in sorted(report["files"]) for line in difflib.unified_diff(
+                report["files"][name]["content"].splitlines(True),
+                report["files"][name]["content"].replace("1.0.1", "1.0.2").splitlines(True),
+                "a/" + name, "b/" + name,
+            ))
+            successor = "7" * 40
+            successor_base = target_head
+            successor_marker = f"Upkeep dependency update\n\nBase: {successor_base}\nPatch-SHA256: {hashlib.sha256(next_patch.encode()).hexdigest()}"
+            extra_commit = {"commitId": successor, "parents": [successor_base], "comment": successor_marker,
+                            "push": {"pushedBy": {"id": bot}}}
+            extra_pr = {**state["pr"], "pullRequestId": 18, "status": "active",
+                        "lastMergeTargetCommit": {"commitId": successor_base},
+                        "lastMergeSourceCommit": {"commitId": successor}}
+            state["branch"] = successor
+            for extra_pr_first in (False, True):
+                newer_active = invoke()
+                assert newer_active.returncode == 0 and json.loads(newer_active.stdout) == receipt, newer_active.stderr
+                assert state["writes"] == []
+
+            # An active successor needs a matching ref, canonical marker, parent and bot push.
+            for mutation in ("missing_ref", "wrong_ref", "foreign_push", "bad_marker", "same_parent", "truncated"):
+                state["branch"] = successor
+                state["actor"] = bot
+                extra_commit.update(parents=[successor_base], comment=successor_marker, commentTruncated=False)
+                if mutation == "missing_ref":
+                    state["branch"] = None
+                elif mutation == "wrong_ref":
+                    state["branch"] = head
+                elif mutation == "foreign_push":
+                    state["actor"] = "44444444-4444-4444-8444-444444444444"
+                elif mutation == "bad_marker":
+                    extra_commit["comment"] = "not an update"
+                elif mutation == "same_parent":
+                    extra_commit.update(parents=[base], comment=successor_marker.replace(successor_base, base))
+                else:
+                    extra_commit["commentTruncated"] = True
+                refused = invoke()
+                assert refused.returncode == 5, (mutation, refused.stderr)
+                assert state["writes"] == []
+            state["actor"] = bot
+            state["branch"] = head
+            extra_pr = {**state["pr"], "pullRequestId": 18, "status": "active"}
+            for extra_pr_first in (False, True):
+                duplicate_active = invoke()
+                print("Duplicate same-candidate active PR (active first =", extra_pr_first, "):",
+                      duplicate_active.returncode, duplicate_active.stderr.strip())
+                assert duplicate_active.returncode == 5 and "ambiguous Azure PR history" in duplicate_active.stderr
+                assert state["writes"] == []
+            state["pr"]["status"] = "active"
+            for extra_pr_first in (False, True):
+                duplicate_active = invoke()
+                assert duplicate_active.returncode == 5 and "ambiguous Azure PR history" in duplicate_active.stderr
+                assert state["writes"] == []
+            state["pr"]["status"] = "completed"
+            extra_pr["status"] = "completed"
+            for extra_pr_first in (False, True):
+                duplicate_completed = invoke()
+                print("Duplicate completed PR:", duplicate_completed.returncode, duplicate_completed.stderr.strip())
+                assert duplicate_completed.returncode == 5 and "ambiguous Azure PR history" in duplicate_completed.stderr
+                assert state["writes"] == []
+            extra_pr.update(status="active", createdBy={"id": "44444444-4444-4444-8444-444444444444"})
+            for extra_pr_first in (False, True):
+                foreign_active = invoke()
+                print("Foreign active PR (active first =", extra_pr_first, "):",
+                      foreign_active.returncode, foreign_active.stderr.strip())
+                assert foreign_active.returncode == 5 and "another identity" in foreign_active.stderr
+                assert state["writes"] == []
+            extra_pr.update(createdBy={"id": bot}, targetRefName="refs/heads/foreign")
+            for extra_pr_first in (False, True):
+                foreign_target = invoke()
+                assert foreign_target.returncode == 5 and "another identity or target" in foreign_target.stderr
+                assert state["writes"] == []
+            extra_pr = None
+            state["branch"] = None
+            state["pr"]["status"] = "active"
+            state["branch"] = head
+            target_head = base
+            merge_after_history["on"] = True
+            merged_during_read = invoke()
+            print("Historically completed during first read:", merged_during_read.returncode,
+                  merged_during_read.stderr.strip())
+            assert merged_during_read.returncode == 5 and "base advanced" in merged_during_read.stderr
+            later = invoke()
+            assert later.returncode == 0 and json.loads(later.stdout) == receipt, later.stderr
+            target_head = "a" * 40
             state["pr"]["status"] = "abandoned"
             abandoned = invoke()
             assert abandoned.returncode == 5 and "abandoned" in abandoned.stderr, abandoned.stderr

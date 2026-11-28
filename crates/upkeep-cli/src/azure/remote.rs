@@ -350,7 +350,8 @@ impl Remote {
                 "Azure PR history exceeds the reconciliation limit",
             ));
         }
-        let mut prior = None;
+        let mut active = None;
+        let mut completed = None;
         for pr in page.value {
             if pr["sourceRefName"] != source
                 || pr["targetRefName"] != base
@@ -369,11 +370,15 @@ impl Remote {
                 .filter(|id| *id > 0)
                 .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
             match pr["status"].as_str() {
-                Some("active") if prior.is_none() => prior = Some(PriorPull::Active(id)),
+                Some("active") => {
+                    if active.replace((id, pr)).is_some() {
+                        return Err(Failure::new(5, "ambiguous Azure PR history"));
+                    }
+                }
                 Some("completed") => {
-                    let completed = self.completed_candidate(&pr, id, revision, marker, bot)?;
-                    if let Some(completed) = completed
-                        && prior.replace(completed).is_some()
+                    let candidate = self.completed_candidate(&pr, id, revision, marker, bot)?;
+                    if let Some(candidate) = candidate
+                        && completed.replace(candidate).is_some()
                     {
                         return Err(Failure::new(5, "ambiguous Azure PR history"));
                     }
@@ -387,7 +392,65 @@ impl Remote {
                 _ => return Err(Failure::new(5, "ambiguous Azure PR history")),
             }
         }
-        Ok(prior)
+        if let (Some((_, pr)), Some(_)) = (&active, &completed) {
+            self.verify_distinct_active(source, base, bot, revision, marker, pr)?;
+        }
+        Ok(completed.or_else(|| active.map(|(id, _)| PriorPull::Active(id))))
+    }
+
+    fn verify_distinct_active(
+        &self,
+        source: &str,
+        base: &str,
+        bot: &str,
+        revision: &str,
+        marker: &str,
+        pr: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let id = pr["pullRequestId"]
+            .as_u64()
+            .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
+        let head = self
+            .head(source)?
+            .ok_or_else(|| Failure::new(5, "missing Azure active source"))?;
+        if commit_id(pr.pointer("/lastMergeSourceCommit/commitId"))? != head {
+            return Err(Failure::new(5, "ambiguous Azure active source evidence"));
+        }
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        let parent = commit_id(commit.pointer("/parents/0"))?;
+        let comment = commit["comment"]
+            .as_str()
+            .filter(|_| commit["commentTruncated"] != true)
+            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+        let prefix = format!("Upkeep dependency update\n\nBase: {parent}\nPatch-SHA256: ");
+        let digest = comment
+            .strip_prefix(&prefix)
+            .filter(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            })
+            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+        if parent.eq_ignore_ascii_case(revision) || comment == marker || digest.is_empty() {
+            return Err(Failure::new(5, "ambiguous Azure PR history"));
+        }
+        self.verify_tip(source, &head, comment, bot, parent)?;
+        let page: Page<Pull> = self.get(
+            "pullrequests",
+            &[
+                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.targetRefName", base),
+                ("searchCriteria.status", "active"),
+            ],
+        )?;
+        if !matches!(&page.value[..], [current] if current.pull_request_id == id
+            && current.source_ref_name == source && current.target_ref_name == base && current.status == "active")
+            || self.head(source)?.as_deref() != Some(&head)
+        {
+            return Err(Failure::new(5, "ambiguous Azure active source evidence"));
+        }
+        Ok(())
     }
 
     fn completed_candidate(
