@@ -2,13 +2,7 @@
 #![allow(clippy::unwrap_used)]
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{Read, Write},
-    net::TcpListener,
-    process::Command,
-    thread,
-};
+use std::{fs, io::Write, net::TcpListener, process::Command, thread};
 
 fn digest(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
@@ -138,56 +132,92 @@ fn preview_and_inspection_verify_candidate_and_remote_identity() {
             .unwrap()
             .starts_with("Draft: ")
     );
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port().to_string();
-    let server_source = source.clone();
-    let server_base = base.clone();
-    let server = thread::spawn(move || {
-        // The second run returns a forked merge request and fails closed.
-        for index in 0..11 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 8192];
-            let n = stream.read(&mut request).unwrap();
-            let text = String::from_utf8_lossy(&request[..n]);
-            assert!(!text.to_ascii_lowercase().contains("private-token:"));
-            let line = text.lines().next().unwrap();
-            assert!(line.starts_with("GET "));
-            let mr = json!({"iid":42,"state":"opened","author":{"id":11},"source_project_id":if index >= 10 { 8 } else { 7 },"target_project_id":7,"source_branch":server_source,"target_branch":"feature/main","sha":"d".repeat(40)});
-            let response = if line.starts_with("GET /api/v4/projects/7 HTTP/") {
-                json!({"id":7,"path_with_namespace":"group/sub/project"})
-            } else if line.contains("/repository/branches/feature%2Fmain ") {
-                json!({"name":"feature/main","commit":{"id":server_base}})
-            } else if line.contains("/repository/branches/upkeep%2F") {
-                json!({"name":server_source,"commit":{"id":"d".repeat(40)}})
-            } else if line.contains("/merge_requests?") {
-                json!([mr])
-            } else if line.contains("/merge_requests/42 ") {
-                mr
-            } else {
-                panic!("unexpected request {line}")
-            };
-            let body = response.to_string();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+    for (case, requests, expected) in [
+        ("valid", 7, None),
+        ("fork", 4, Some("conflicting or foreign")),
+        ("pagination", 4, Some("paginated")),
+        ("base moved", 6, Some("target branch moved")),
+        ("source moved", 7, Some("source branch moved")),
+        ("MR moved", 5, Some("merge request moved")),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let server_source = source.clone();
+        let server_base = base.clone();
+        let server = thread::spawn(move || {
+            for index in 0..requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(&mut stream);
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+                loop {
+                    let mut header = String::new();
+                    assert!(std::io::BufRead::read_line(&mut reader, &mut header).unwrap() > 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    assert!(!header.to_ascii_lowercase().starts_with("private-token:"));
+                }
+                let mr = json!({
+                    "iid": 42, "state": "opened", "author": {"id": 11},
+                    "source_project_id": if case == "fork" { 8 } else { 7 },
+                    "target_project_id": 7, "source_branch": server_source,
+                    "target_branch": "feature/main",
+                    "sha": if case == "MR moved" && index == 4 { "e" } else { "d" }.repeat(40)
+                });
+                let encoded_source = server_source.replace('/', "%2F");
+                let (path, response) = match index {
+                    0 => (
+                        "".into(),
+                        json!({"id":7,"path_with_namespace":"group/sub/project"}),
+                    ),
+                    1 | 5 => (
+                        "/repository/branches/feature%2Fmain".into(),
+                        json!({"name":"feature/main","commit":{"id":
+                            if case == "base moved" && index == 5 { "e".repeat(40) } else { server_base.clone() }}}),
+                    ),
+                    2 | 6 => (
+                        format!("/repository/branches/{encoded_source}"),
+                        json!({"name":server_source,"commit":{"id":
+                            if case == "source moved" && index == 6 { "e" } else { "d" }.repeat(40)}}),
+                    ),
+                    3 => (
+                        format!(
+                            "/merge_requests?state=opened&source_branch={encoded_source}&target_branch=feature%2Fmain&per_page=100"
+                        ),
+                        json!([mr]),
+                    ),
+                    4 => ("/merge_requests/42".into(), mr),
+                    _ => unreachable!(),
+                };
+                assert_eq!(line, format!("GET /api/v4/projects/7{path} HTTP/1.1\r\n"));
+                let header = if case == "pagination" && index == 3 {
+                    "X-Next-Page: 2\r\n"
+                } else {
+                    ""
+                };
+                let body = response.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{header}Connection: close\r\n\r\n{body}",
+                    body.len()
+                ).unwrap();
+            }
+        });
+        let inspected = run(&["--inspect", "--replay-port", &port]);
+        let diagnostic = String::from_utf8_lossy(&inspected.stderr);
+        if let Some(expected) = expected {
+            assert_eq!(inspected.status.code(), Some(5), "{case}");
+            assert!(diagnostic.contains(expected), "{case}: {diagnostic}");
+            assert!(inspected.stdout.is_empty(), "{case}");
+        } else {
+            assert!(inspected.status.success(), "{diagnostic}");
+            let observed: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+            assert_eq!(observed["observation"]["active_merge_request"], 42);
+            assert_eq!(observed["observation"]["source_ownership"], "unverified");
         }
-    });
-    let inspected = run(&["--inspect", "--replay-port", &port]);
-    assert!(
-        inspected.status.success(),
-        "{}",
-        String::from_utf8_lossy(&inspected.stderr)
-    );
-    let observed: Value = serde_json::from_slice(&inspected.stdout).unwrap();
-    assert_eq!(observed["observation"]["active_merge_request"], 42);
-    assert_eq!(observed["observation"]["source_ownership"], "unverified");
-    let fork = run(&["--inspect", "--replay-port", &port]);
-    assert_eq!(fork.status.code(), Some(5));
-    assert!(fork.stdout.is_empty());
-    server.join().unwrap();
+        server.join().unwrap();
+    }
     fs::write(root.join("patch"), b"tampered").unwrap();
     assert_eq!(run(&[]).status.code(), Some(5));
 }
