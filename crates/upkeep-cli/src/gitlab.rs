@@ -1,4 +1,5 @@
 //! GitLab.com offline delivery preview and read-only inspection.
+mod publish;
 use super::{Failure, azure, delivery_files, digest_bytes, pr_context};
 use clap::Args as ClapArgs;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -20,6 +21,9 @@ pub(super) struct Args {
     /// Replay responses on loopback without credentials.
     #[arg(long)]
     replay_port: Option<u16>,
+    /// Use a local bare repository as the Git transport for loopback replay only.
+    #[arg(long)]
+    replay_git: Option<PathBuf>,
     /// Checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -63,8 +67,14 @@ fn encoded(s: &str) -> String {
     }
     result
 }
-pub(super) fn run(args: Args) -> Result<(), Failure> {
-    if args.replay_port.is_some() && !args.inspect {
+pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
+    if args.replay_git.is_some() != (publish && args.replay_port.is_some()) {
+        return Err(Failure::new(
+            5,
+            "local Git transport requires publication replay",
+        ));
+    }
+    if args.replay_port.is_some() && !args.inspect && !publish {
         return Err(Failure::new(5, "replay requires remote inspection"));
     }
     let target_path = args
@@ -113,7 +123,18 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     ))
     .map_err(|_| Failure::new(5, "invalid target identity"))?;
     let source = format!("upkeep/{}", &digest_bytes(&key)[..32]);
-    let observation = if args.inspect {
+    let observation = if publish {
+        Some(publish::create(
+            &target,
+            args.replay_port,
+            args.replay_git.as_deref(),
+            &source,
+            &report.base_revision,
+            &changes,
+            &format!("Draft: {title}"),
+            &body,
+        )?)
+    } else if args.inspect {
         Some(Remote::new(&target, args.replay_port)?.observe(
             &target,
             &source,
@@ -122,7 +143,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     } else {
         None
     };
-    let output = serde_json::json!({"mode":"dry_run", "target":target, "expected_base":report.base_revision, "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(), "merge_request":{"source_branch":source,"target_branch":target.branch,"title":format!("Draft: {title}"),"description":body,"draft":true}, "observation":observation});
+    let output = serde_json::json!({"mode":if publish { "publish" } else { "dry_run" }, "target":target, "expected_base":report.base_revision, "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(), "merge_request":{"source_branch":source,"target_branch":target.branch,"title":format!("Draft: {title}"),"description":body,"draft":true}, "observation":observation});
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &output)
         .map_err(|_| Failure::new(1, "cannot write GitLab preview"))?;
