@@ -60,7 +60,7 @@ Run `upkeep plan --path . --format json` for a read-only JSON preview using the 
 
 Run `upkeep inventory --path .` to report declarations together with resolutions from adjacent npm package-lock v2/v3 files and single-project Python uv.lock files. Each resolved package includes its installation location, version and matching root declarations. Missing, stale, unsupported and unreadable lockfiles leave diagnostics and exit 4. Local inventory never invokes npm.
 
-Use `upkeep advisories --path . --report trivy.json` to match a completed Trivy filesystem scan to the local lockfiles. The JSON lists findings by severity, identifies direct and transitive matches, and retains reported fixes. Pass the same file to `upkeep plan --trivy-report trivy.json` to select registry-backed direct update candidates under repository policy. Missing coverage or ambiguous matches exit 4. [Advisory report input and output](docs/advisories.md)
+Use `upkeep advisories --path . --report trivy.json` to match a completed Trivy filesystem scan to the local lockfiles. The JSON lists findings by severity, identifies direct and transitive matches, and retains reported fixes. Pass the same file to `upkeep plan --trivy-report trivy.json` to select registry-backed direct update candidates under repository policy. For an advisory plan, `prepare --scanner-image` checks the original and resolved projects before emitting a patch and includes the rescan evidence in the PR. Missing coverage or ambiguous matches during import exit 4. [Advisory report input and output](docs/advisories.md)
 
 
 Plans use verified adjacent lockfile records as resolution baselines. An eligible version inside a range produces a lockfile-only candidate. An exact pin change identifies both the manifest and lockfile. JSON records include the owning lockfile, installation location, SHA-256 hashes of the input files and the Git checkout revision when available. Plain directories still support local preview.
@@ -69,6 +69,6 @@ Use `upkeep prepare` to produce a verified local Git patch from an individually 
 
 Preview dependency PR titles and descriptions from a verified patch with `upkeep render-pr`. See [PR context and templates](docs/pr-context.md).
 
-Run `upkeep monitor --path . --target <repository-id>` for one report-only inventory and planning pass. The Azure Pipelines provider template pulls a pinned image and retains the run summary with the exact source revision; consumer adoption is pending. [Scheduled monitoring and replay](docs/monitoring.md)
+Run `upkeep monitor --path . --target <repository-id>` for one report-only inventory and planning pass. The reusable Azure Pipelines job pulls a pinned image and retains the run summary with the exact source revision. [Scheduled monitoring and replay](docs/monitoring.md)
 
-Preview or publish a verified update from the Upkeep container with an Azure Pipelines federated service connection. See [Azure Repos delivery](docs/azure-delivery.md).
+Preview a verified update from the Upkeep container, then opt the repository into publication through its Azure Pipelines federated service connection. Targets default to report-only. Publication can be limited to specific ecosystems and update groups. See [Azure Repos delivery](docs/azure-delivery.md).

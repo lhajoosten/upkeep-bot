@@ -98,6 +98,20 @@ fn changed_lockfile_rejects_the_saved_plan_and_preserves_the_checkout() {
         changed
     );
     fs::write(root.join("package-lock.json"), &lock).unwrap();
+    let mut security_plan = report.clone();
+    security_plan["entries"][0]["reported_fix_for"] = json!(["TEST-1"]);
+    fs::write(&saved, security_plan.to_string()).unwrap();
+    assert!(
+        String::from_utf8_lossy(&reject().get_output().stderr)
+            .contains("advisory evidence disagree")
+    );
+    security_plan["advisory_assessment"] = json!({"complete":true,"report_sha256":"1".repeat(64)});
+    fs::write(&saved, security_plan.to_string()).unwrap();
+    assert!(
+        String::from_utf8_lossy(&reject().get_output().stderr).contains("requires --scanner-image")
+    );
+    assert!(!patch.exists());
+    fs::write(&saved, report.to_string()).unwrap();
     fs::write(
         root.join("upkeep.yaml"),
         "version: 1\nupdates:\n  defaults:\n    patch: skip\n",
@@ -108,4 +122,21 @@ fn changed_lockfile_rejects_the_saved_plan_and_preserves_the_checkout() {
             .contains("plan configuration changed")
     );
     assert!(!patch.exists());
+}
+
+#[test]
+fn npm_build_identity_survives_planning_and_preparation() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/npm_build_identity.py");
+    let output = Command::new("python3")
+        .arg(fixture)
+        .arg(env!("CARGO_BIN_EXE_upkeep"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

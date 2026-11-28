@@ -467,6 +467,25 @@ impl Remote {
                 "Azure PR state changed during reconciliation",
             ));
         }
+        if report.security.is_some() {
+            let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+            if full["pullRequestId"].as_u64() != Some(id)
+                || full["sourceRefName"] != source
+                || full["targetRefName"] != base
+                || full["status"] != "active"
+                || !full
+                    .pointer("/createdBy/id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
+                || full["description"].as_str() != draft["description"].as_str()
+                || draft["description"].as_str().is_none()
+            {
+                return Err(Failure::new(
+                    5,
+                    "Azure advisory PR description or ownership differs from verified review context; review the existing PR",
+                ));
+            }
+        }
         Ok(
             serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":report.base_revision,"source_ref":source,"source_head":head}),
         )

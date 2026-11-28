@@ -98,6 +98,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The consumer rehearsal resolves the protected provider commit.
+          fetch-depth: 0
       - name: Test container release tooling
         run: python3 -B -m unittest discover -s tests -p test_container_release.py
       - name: Build and smoke test the Linux container

@@ -7,7 +7,24 @@ export UPKEEP_IMAGE="ghcr.io/lhajoosten/upkeep-bot@$LOCAL_IMAGE"
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 job="$fixture/monitor.sh"
-template=examples/azure-pipelines/templates/monitor.yml
+caller=examples/azure-pipelines/monitor.yml
+[[ "$(yq -r '.resources.repositories | length' "$caller")" == 1 ]]
+[[ "$(yq -r '.resources.repositories[0].repository' "$caller")" == upkeep ]]
+[[ "$(yq -r '.resources.repositories[0].type' "$caller")" == github ]]
+[[ "$(yq -r '.resources.repositories[0].name' "$caller")" == lhajoosten/upkeep-bot ]]
+[[ "$(yq -r '.resources.repositories[0].endpoint' "$caller")" == upkeep-provider-github-app ]]
+ref=$(yq -r '.resources.repositories[0].ref' "$caller")
+[[ "$ref" =~ ^[0-9a-f]{40}$ && ! "$ref" =~ ^0+$ ]]
+[[ "$(yq -r '.jobs | length' "$caller")" == 1 ]]
+[[ "$(yq -r '.jobs[0].template' "$caller")" == /examples/azure-pipelines/templates/monitor.yml@upkeep ]]
+[[ "$(yq -r '.jobs[0].parameters | length' "$caller")" == 1 ]]
+expected_id=$(yq -er '.jobs[0].parameters.repositoryId' "$caller")
+[[ "$expected_id" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
+git cat-file -e "$ref^{commit}"
+template="$fixture/template.yml"
+git show "$ref:examples/azure-pipelines/templates/monitor.yml" > "$template"
+# Run the consumer's pinned template and verify it is also the current provider.
+cmp "$template" examples/azure-pipelines/templates/monitor.yml
 # Validate the provider's Azure parameter and environment contract before
 # substituting local fixture values; no general template expansion is attempted.
 [[ "$(yq -r '.parameters | length' "$template")" == 1 ]]
@@ -25,7 +42,7 @@ env_value() { yq -r ".jobs[0].steps[] | select(.bash) | .env.$1" "$template"; }
 yq -er '.jobs[0].steps[] | select(.bash) | .bash' "$template" > "$job"
 [[ -s "$job" ]]
 export CHECKOUT="$fixture/repo" REPORT_DIR SOURCE_SHA
-export REPOSITORY_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee EXPECTED_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee SOURCE_BRANCH=refs/heads/main
+export REPOSITORY_ID="$expected_id" EXPECTED_ID="$expected_id" SOURCE_BRANCH=refs/heads/main
 git init --quiet -b main "$CHECKOUT"
 commit_fixture() {
     git -C "$CHECKOUT" add .

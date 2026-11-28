@@ -286,3 +286,38 @@ fn affected_second_installation_keeps_multi_version_declaration_incomplete() {
             .contains("multiple locked installations")
     );
 }
+
+#[test]
+fn npm_advisory_fixes_keep_numeric_build_metadata_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("package-lock.json"), json!({"lockfileVersion":3,"packages":{"":{"dependencies":{"tool":"1.0.0"}},"node_modules/tool":{"version":"1.0.0"}}}).to_string()).unwrap();
+    fs::write(root.join("report.json"), json!({"ArtifactType":"filesystem","SchemaVersion":2,"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Type":"npm","Packages":[{"Name":"tool","Version":"1.0.0"}],"Vulnerabilities":[{"VulnerabilityID":"TEST-1","PkgName":"tool","InstalledVersion":"1.0.0","Severity":"HIGH","FixedVersion":"1.0.1+07"}]}]}).to_string()).unwrap();
+    let catalog = json!({"npm":{"tool":{"name":"tool","versions":{"1.0.1+07":{},"1.0.1+7":{}},"time":{"1.0.1+07":"2024-01-01T00:00:00Z","1.0.1+7":"2024-01-01T00:00:00Z"}}}});
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(root)
+        .args([
+            "plan",
+            "--trivy-report",
+            "report.json",
+            "--stdin",
+            "--format",
+            "json",
+        ])
+        .write_stdin(catalog.to_string())
+        .assert()
+        .success();
+    let plan: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let targets: Vec<_> = plan["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["target"].as_str())
+        .collect();
+    assert_eq!(targets, ["1.0.1+07"]);
+}

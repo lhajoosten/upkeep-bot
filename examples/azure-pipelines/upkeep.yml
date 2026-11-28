@@ -54,7 +54,7 @@ steps:
           *) exit 2 ;;
         esac
         docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-          --env UPKEEP_AZURE_TOKEN --env UPKEEP_AZURE_REPOSITORY_ID --env UPKEEP_AZURE_BOT_ID \
+          --env UPKEEP_AZURE_TOKEN --env UPKEEP_AZURE_REPOSITORY_ID --env UPKEEP_AZURE_TARGET_REF --env UPKEEP_AZURE_BOT_ID \
           --mount "type=bind,src=$SETTINGS,dst=/workspace/.upkeep/azure.json,readonly" \
           --mount "type=bind,src=$ARTIFACT,dst=/evidence,readonly" \
           "$UPKEEP_IMAGE" "${action[@]}" \
@@ -64,5 +64,6 @@ steps:
       UPKEEP_AZURE_BOT_ID: $(UpkeepAzureBotId)
       UPKEEP_IMAGE: $(UpkeepImage)
       UPKEEP_AZURE_REPOSITORY_ID: $(Build.Repository.ID)
+      UPKEEP_AZURE_TARGET_REF: $(Build.SourceBranch)
       SETTINGS: $(Build.SourcesDirectory)/.upkeep/azure.json
       ARTIFACT: $(Pipeline.Workspace)/preparation/upkeep-delivery
