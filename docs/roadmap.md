@@ -23,7 +23,7 @@ The first milestone is complete. The inspect command supports both registries, b
 | Operations | Exercise throttling, concurrent runs, interrupted reconciliation, scale fixtures, approval rules and supported operating systems. Document recovery. |
 | Additional platforms | Run a second Git provider through the same dry-run and reconciliation scenarios before extracting shared interfaces. |
 
-Public registry inspection, reviewable planning, local preparation and initial Azure delivery have landed. Verified advisory preparation, package exceptions, scoped Azure publication, and completed-PR recovery have landed. Azure inspection can bind CI status observations to the current source iteration (#33). Changed-candidate reconciliation, per-target capacity limits (#34), and a hosted monitoring rehearsal (#27) remain open.
+Public registry inspection, reviewable planning, local preparation and initial Azure delivery have landed. Verified advisory preparation, package exceptions, scoped Azure publication, and completed-PR recovery have landed. Azure inspection can bind CI status observations to the current source iteration (#33). Azure publication can defer a changed candidate with evidence for the existing bot PR, and a coordinated per-target active-PR cap is available (#34). Safe replacement of changed candidates (#33), a per-run creation budget (#34), and a hosted monitoring rehearsal (#27) remain open.
 
 ## GitHub issue sequence
 
