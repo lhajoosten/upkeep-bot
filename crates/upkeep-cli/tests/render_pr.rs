@@ -43,4 +43,36 @@ fn single_update_renders_scope_and_escapes_untrusted_path() {
     assert!(body.contains("manifest and lockfile"));
     assert!(!body.contains("<img>") && !body.contains("[link]"));
     assert!(body.contains("&#60;img&#62;"));
+    let mut security_report = report;
+    security_report["security"] = json!({
+        "scanner_image":format!("sha256:{}","3".repeat(64)), "planning_report_sha256":"4".repeat(64),
+        "before_sha256":"5".repeat(64), "after_sha256":"6".repeat(64),
+        "checks":[{"package":"widget","lockfile":"uv.lock","baseline":"1.0.0","target":"1.1.0",
+                   "cleared":["TEST-1"],"remaining":["TEST-2"]}]
+    });
+    fs::write(root.join("report"), security_report.to_string()).unwrap();
+    fs::write(
+        root.join("template"),
+        r#"{"title":"Review","body":"Custom review instructions"}"#,
+    )
+    .unwrap();
+    let custom = cargo_bin_cmd!("upkeep")
+        .current_dir(root)
+        .args([
+            "render-pr",
+            "--report",
+            "report",
+            "--patch",
+            "patch",
+            "--template",
+            "template",
+        ])
+        .assert()
+        .success();
+    let rendered: Value = serde_json::from_slice(&custom.get_output().stdout).unwrap();
+    let body = rendered["body"].as_str().unwrap();
+    assert!(body.starts_with("Custom review instructions"));
+    assert!(body.contains("cleared <code>TEST&#45;1</code>"));
+    assert!(body.contains("Remaining for this package: <code>TEST&#45;2</code>"));
+    assert!(body.contains(&"6".repeat(64)));
 }
