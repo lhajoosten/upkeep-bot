@@ -2,6 +2,22 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.3.0
+
+### ✨ Features
+
+- report existing proposal evidence for changed candidates ([#79](https://github.com/lhajoosten/upkeep-bot/pull/79)) by [@lhajoosten](https://github.com/lhajoosten)
+- preview and create verified draft merge requests ([#81](https://github.com/lhajoosten/upkeep-bot/pull/81)) by [@lhajoosten](https://github.com/lhajoosten)
+- enforce a fixed per-run candidate publication budget ([#82](https://github.com/lhajoosten/upkeep-bot/pull/82)) by [@lhajoosten](https://github.com/lhajoosten)
+- consume prepared runs on pipeline completion ([#83](https://github.com/lhajoosten/upkeep-bot/pull/83)) by [@lhajoosten](https://github.com/lhajoosten)
+- prepare bounded fixed runs from plans ([#84](https://github.com/lhajoosten/upkeep-bot/pull/84)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- pin the released Lint Gate v0.2.0 workflow ([#76](https://github.com/lhajoosten/upkeep-bot/pull/76)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.2.0...v0.3.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.2.0...v0.3.0)
+
 ## v0.2.0
 
 ### ✨ Features
