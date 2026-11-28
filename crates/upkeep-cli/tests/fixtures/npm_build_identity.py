@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 
@@ -132,8 +133,15 @@ def replay(binary):
             "--target", "1.0.1+07", "--resolver-image", "sha256:" + "1" * 64,
             "--resolver-cache", str(root / "cache"), "--output", str(ordinary_patch)], repo,
             env={**env, "UPKEEP_ADVISORY_REVIEW_RESOLUTION": "1.0.1+07"})
-        assert ordinary_result.returncode == 0, ordinary_result.stderr
-        assert ordinary_patch.exists()
+        running_as_root = sys.platform == "linux" and os.geteuid() == 0
+        if running_as_root:
+            assert ordinary_result.returncode == 5, ordinary_result.stderr
+            assert "run preparation as an unprivileged host user" in ordinary_result.stderr
+            assert not ordinary_result.stdout and not ordinary_patch.exists()
+            assert not list((root / "state").iterdir())
+        else:
+            assert ordinary_result.returncode == 0, ordinary_result.stderr
+            assert ordinary_patch.exists()
         plan = invoke(
             [binary, "plan", "--stdin", "--format", "json", "--trivy-report", str(root / "baseline.json")],
             repo,
@@ -146,6 +154,14 @@ def replay(binary):
             ("1.0.1+07", ["TEST-FIX"]),
         ]
         (root / "plan.json").write_text(plan.stdout)
+        if running_as_root:
+            result, patch = target_result(repo, root, env, binary, "1.0.1+07")
+            assert result.returncode == 5, result.stderr
+            assert "run preparation as an unprivileged host user" in result.stderr
+            assert not result.stdout and not patch.exists()
+            assert not list((root / "state").iterdir())
+            assert not invoke(["git", "status", "--porcelain"], repo, check=True).stdout
+            return
         for actual_version in ["1.0.1+07", "1.0.1+7"]:
             result, patch = target_result(repo, root, env, binary, actual_version)
             if actual_version.endswith("+7"):
