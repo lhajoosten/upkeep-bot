@@ -15,6 +15,10 @@ def publish(image, directory, repo, target, draft, patch):
     base = draft["expected_base"]
     source = draft["pull_request"]["sourceRefName"]
     head = "3" * 40
+    merged = "9" * 40
+    target_head = base
+    corrupt_merge = False
+    overflow = False
     state = {"branch": None, "pr": None, "marker": None, "actor": bot, "writes": []}
     uncertain_writes = False
     competing_marker = None
@@ -41,19 +45,27 @@ def publish(image, directory, repo, target, draft, patch):
                 return self.reply({"authenticatedUser": {"id": bot}})
             assert q.get("api-version") == ["7.1"]
             if url.path.endswith("/items"):
-                assert q["versionDescriptor.version"] == [base]
+                revision, = q["versionDescriptor.version"]
+                assert revision in (base, merged)
                 name = q["path"][0]
+                if revision == merged:
+                    content = "conflict resolution" if corrupt_merge else report["files"][name[1:]]["content"]
+                    return self.reply({"path": name, "gitObjectType": "blob", "content": content})
                 return self.reply({"path": name, "gitObjectType": "blob", "content": (repo / name[1:]).read_text()})
             if url.path.endswith("/refs"):
                 name = "refs/" + q["filter"][0]
-                oid = base if name == "refs/heads/main" else state["branch"]
+                oid = target_head if name == "refs/heads/main" else state["branch"]
                 rows = [{"name": name, "objectId": oid,"creator":{"id": bot}}] if oid else []
             elif url.path.endswith("/pullrequests"):
                 rows = [state["pr"]] if state["pr"] else []
+                if q["searchCriteria.status"] == ["all"]:
+                    assert q["$top"] == ["101"]
+                    if overflow:
+                        rows *= 101
             elif url.path.endswith("/pushes"):
                 rows = [{"pushedBy": {"id": state["actor"]}, "refUpdates": [{"name":source,"newObjectId":head}]}]
             elif url.path.endswith("/commits/" + head):
-                return self.reply({"commitId":head,"parents":[base],"comment":state["marker"]})
+                return self.reply({"commitId":head,"parents":[base],"comment":state["marker"],"push":{"pushedBy":{"id":state["actor"]}}})
             else:
                 return self.reply({}, 404)
             self.reply({"count":len(rows),"value":rows})
@@ -182,6 +194,46 @@ def publish(image, directory, repo, target, draft, patch):
             assert sorted(r["result"] for r in receipts) == ["created", "unchanged"]
             assert all(r["pull_request_id"] == 17 and r["source_head"] == head for r in receipts)
             assert state["writes"] == ["pr"]
+
+            # A subsequent run can see the recorded merge after the source ref is deleted.
+            target_head = merged
+            state.update(branch=None, writes=[])
+            state["pr"].update(status="completed", mergeStatus="succeeded",
+                               lastMergeSourceCommit={"commitId":head}, lastMergeCommit={"commitId":merged})
+            result = invoke()
+            assert result.returncode == 0, result.stderr
+            receipt = json.loads(result.stdout)
+            assert (receipt["result"], receipt["merge_commit"], receipt["pull_request_id"]) == ("completed", merged, 17)
+            target_head = "a" * 40
+            later = invoke()
+            assert later.returncode == 0 and json.loads(later.stdout) == receipt, later.stderr
+            state["pr"]["status"] = "abandoned"
+            abandoned = invoke()
+            assert abandoned.returncode == 5 and "abandoned" in abandoned.stderr, abandoned.stderr
+            state["pr"]["status"] = "completed"
+            original_marker = state["marker"]
+            state["marker"] = "another candidate"
+            other = invoke()
+            assert other.returncode == 5 and "base advanced" in other.stderr, other.stderr
+            state["marker"] = None
+            incomplete = invoke()
+            assert incomplete.returncode == 5 and "completed source evidence" in incomplete.stderr, incomplete.stderr
+            state["marker"] = original_marker
+            state["pr"]["lastMergeCommit"] = {}
+            missing = invoke()
+            assert missing.returncode == 5 and "missing Azure merge commit" in missing.stderr, missing.stderr
+            state["pr"]["lastMergeCommit"] = {"commitId":merged}
+            corrupt_merge = True
+            mismatch = invoke()
+            assert mismatch.returncode == 5 and "preparation evidence" in mismatch.stderr, mismatch.stderr
+            corrupt_merge = False
+            state["actor"] = "44444444-4444-4444-8444-444444444444"
+            foreign = invoke()
+            assert foreign.returncode == 5 and "completed PR evidence" in foreign.stderr, foreign.stderr
+            overflow = True
+            limited = invoke()
+            assert limited.returncode == 5 and "reconciliation limit" in limited.stderr, limited.stderr
+            assert state["writes"] == []
         finally:
             server.shutdown()
             thread.join()
