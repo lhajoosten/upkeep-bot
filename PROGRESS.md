@@ -30,6 +30,8 @@ For #33, historical receipts can coexist with a verified distinct active bot upd
 
 For #33, Azure marker comparison consistently accepts trailing whitespace on active retries and historical replay; repeated PR IDs in history fail closed.
 
+Issue #32 adds named package pins, blocked ranges and advisory deferrals. The planner considers applicable restrictions before grouping and preserves eligible alternatives. Advisory assessments retain deferred findings and their repository-authored reasons.
+
 For #27, the report-only monitor ran inside the distribution image against the mixed npm/uv fixture and live public registries. Its two registry lookups yielded two proposals. The reusable Azure job's Bash step passed local rehearsals for overlapping runs, incomplete coverage, invalid configuration, and repository and revision mismatches. The rehearsal substituted the locally built image for a registry pull. A hosted Azure schedule, approved image publication, and opt-in remediation orchestration are outstanding.
 
 The #27 local container run against the public npm and PyPI registries was repeated with networking disabled, the original evaluation instant, and a catalog captured from both registries. The two complete JSON reports were byte-identical, including all plan entries and coverage fields.

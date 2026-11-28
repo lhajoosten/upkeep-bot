@@ -65,3 +65,33 @@ For exact pins the planner reports the highest eligible candidate in each update
 ### Named update groups
 
 Under `updates.groups`, give each rule a name, an `ecosystem` of `npm` or `python`, and a nonempty list of `packages`. Optional `exclude` patterns remove package names. Optional `manifests` patterns restrict the repository-relative path. A pattern is literal text with at most one `*`, matching zero or more characters including slashes. Rules apply to proposed updates after category and package policy. Overlapping rules produce an incomplete preview with all matching names.
+
+## Package exceptions
+
+Each named entry under `exceptions` requires an ecosystem, an exact package name, a reason and one of `block`, `pin` or `defer`. Use an optional repository-relative manifest path to limit a rule to one project. Python names are normalized. An optional timestamp expires the rule at that instant. Both planning and advisory assessment accept `--as-of` for replay.
+
+```yaml
+version: 1
+exceptions:
+  parser-regression:
+    ecosystem: npm
+    package: parser
+    manifest: frontend/package.json
+    block: ">=2.1.0 <2.1.3"
+    reason: These releases misparse our configuration
+  supported-client:
+    ecosystem: python
+    package: service-client
+    pin: "2.4.1"
+    reason: Required by the deployed service
+  client-advisory:
+    ecosystem: python
+    package: service-client
+    defer: GHSA-example
+    expires: "2027-01-01T00:00:00Z"
+    reason: Upgrade scheduled with the service migration
+```
+
+A block uses an npm range or PEP 440 specifier set. npm block ranges are limited to 256 bytes. A hyphen range whose left endpoint has a numeric component after a wildcard (such as `1.x.3 - 2`) is rejected because the npm range parser interprets it differently from npm; use `1 - 2` instead. If an npm publication cannot be parsed for range matching, the active block excludes it. A pin permits only that exact version among otherwise eligible upgrades; npm pins compare the published version spelling, including build metadata. All applicable restrictions take precedence over proposal and group policies. A blocked latest release can appear alongside an eligible earlier release. Inspect the plan's `exceptions` field for the rule name, reason and expiry.
+
+An advisory deferral applies only to the specified finding. The assessment retains direct and transitive findings, including those with no reported fix, and records matching rules under `deferrals`. A candidate that also fixes an active advisory remains eligible for that advisory. Ordinary planning still evaluates the package under its version policies.

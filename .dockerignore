@@ -6,6 +6,7 @@
 !LICENSE
 !licenses/
 !licenses/musl-COPYRIGHT
+!licenses/node-semver-ISC
 !crates/
 !crates/**/Cargo.toml
 !crates/**/src/
