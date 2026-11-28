@@ -2,6 +2,50 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.2.0
+
+### ✨ Features
+
+- inspect npm and PyPI releases with bounded reads ([#46](https://github.com/lhajoosten/upkeep-bot/pull/46)) by [@lhajoosten](https://github.com/lhajoosten)
+- report crates.io releases and registry source evidence ([#47](https://github.com/lhajoosten/upkeep-bot/pull/47)) by [@lhajoosten](https://github.com/lhajoosten)
+- preview ecosystem-aware update policies ([#48](https://github.com/lhajoosten/upkeep-bot/pull/48)) by [@lhajoosten](https://github.com/lhajoosten)
+- report lockfile resolutions and discovery coverage ([#49](https://github.com/lhajoosten/upkeep-bot/pull/49)) by [@lhajoosten](https://github.com/lhajoosten)
+- preview lockfile updates and named groups ([#51](https://github.com/lhajoosten/upkeep-bot/pull/51)) by [@lhajoosten](https://github.com/lhajoosten)
+- resolve and verify dependency patches offline ([#52](https://github.com/lhajoosten/upkeep-bot/pull/52)) by [@lhajoosten](https://github.com/lhajoosten)
+- preview dependency PR content from verified patches ([#54](https://github.com/lhajoosten/upkeep-bot/pull/54)) by [@lhajoosten](https://github.com/lhajoosten)
+- deliver verified updates with Entra workload identity ([#55](https://github.com/lhajoosten/upkeep-bot/pull/55)) by [@lhajoosten](https://github.com/lhajoosten)
+- match Trivy advisories to installed dependencies ([#57](https://github.com/lhajoosten/upkeep-bot/pull/57)) by [@lhajoosten](https://github.com/lhajoosten)
+- plan registry-backed advisory updates ([#58](https://github.com/lhajoosten/upkeep-bot/pull/58)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify remediation before publishing dependency patches ([#59](https://github.com/lhajoosten/upkeep-bot/pull/59)) by [@lhajoosten](https://github.com/lhajoosten)
+- enforce scoped package exceptions and advisory deferrals ([#60](https://github.com/lhajoosten/upkeep-bot/pull/60)) by [@lhajoosten](https://github.com/lhajoosten)
+- report coverage for each observed project ([#61](https://github.com/lhajoosten/upkeep-bot/pull/61)) by [@lhajoosten](https://github.com/lhajoosten)
+- monitor dependencies from a reusable report-only pipeline ([#63](https://github.com/lhajoosten/upkeep-bot/pull/63)) by [@lhajoosten](https://github.com/lhajoosten)
+- **Breaking:** require repository opt-in for scoped publication ([#64](https://github.com/lhajoosten/upkeep-bot/pull/64)) by [@lhajoosten](https://github.com/lhajoosten)
+- route metadata through approved feeds ([#67](https://github.com/lhajoosten/upkeep-bot/pull/67)) by [@lhajoosten](https://github.com/lhajoosten)
+- inspect CI statuses on the current PR iteration ([#69](https://github.com/lhajoosten/upkeep-bot/pull/69)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify private npm updates against approved publications ([#70](https://github.com/lhajoosten/upkeep-bot/pull/70)) by [@lhajoosten](https://github.com/lhajoosten)
+- preview dependency PRs and inspect current refs ([#71](https://github.com/lhajoosten/upkeep-bot/pull/71)) by [@lhajoosten](https://github.com/lhajoosten)
+- inspect and plan against Python Simple JSON feeds ([#73](https://github.com/lhajoosten/upkeep-bot/pull/73)) by [@lhajoosten](https://github.com/lhajoosten)
+- enforce a per-target active dependency PR ceiling ([#74](https://github.com/lhajoosten/upkeep-bot/pull/74)) by [@lhajoosten](https://github.com/lhajoosten)
+- create verified dependency draft pull requests ([#77](https://github.com/lhajoosten/upkeep-bot/pull/77)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- recover accepted writes and concurrent branch reservations ([#56](https://github.com/lhajoosten/upkeep-bot/pull/56)) by [@lhajoosten](https://github.com/lhajoosten)
+- recover completed pull requests on delivery retry ([#62](https://github.com/lhajoosten/upkeep-bot/pull/62)) by [@lhajoosten](https://github.com/lhajoosten)
+- reject unapproved Git patch metadata changes ([#72](https://github.com/lhajoosten/upkeep-bot/pull/72)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- update pr template ([#50](https://github.com/lhajoosten/upkeep-bot/pull/50)) by [@lhajoosten](https://github.com/lhajoosten)
+- rehearse the replacement rolling release controller ([#53](https://github.com/lhajoosten/upkeep-bot/pull/53)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify portable read-only CLI journeys ([#65](https://github.com/lhajoosten/upkeep-bot/pull/65)) by [@lhajoosten](https://github.com/lhajoosten)
+- cancel superseded checks and cache Rust dependencies ([#66](https://github.com/lhajoosten/upkeep-bot/pull/66)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin scheduled monitoring to the protected provider commit ([#68](https://github.com/lhajoosten/upkeep-bot/pull/68)) by [@lhajoosten](https://github.com/lhajoosten)
+- stage the Rolling Release v0.10.0 pilot ([#75](https://github.com/lhajoosten/upkeep-bot/pull/75)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.1.0...v0.2.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.1.0...v0.2.0)
+
 ## v0.1.0 (2026-11-22)
 
 Initial release of the captured repository state.
