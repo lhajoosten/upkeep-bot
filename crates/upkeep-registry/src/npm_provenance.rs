@@ -100,6 +100,24 @@ struct Distribution {
 struct Lock {
     lockfile_version: u32,
     packages: BTreeMap<String, LockEntry>,
+    dependencies: Option<BTreeMap<String, LegacyEntry>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyEntry {
+    version: String,
+    resolved: String,
+    integrity: String,
+    #[serde(default)]
+    requires: BTreeMap<String, String>,
+    #[serde(default)]
+    dependencies: BTreeMap<String, LegacyEntry>,
+    optional: Option<bool>,
+    dev_optional: Option<bool>,
+    peer: Option<bool>,
+    bundled: Option<bool>,
+    link: Option<bool>,
+    in_bundle: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,27 +137,41 @@ struct LockEntry {
 }
 
 fn package_name(path: &str) -> Result<&str, ProvenanceError> {
-    let (prefix, name) = path.rsplit_once("node_modules/").ok_or(ProvenanceError)?;
-    if !prefix.is_empty() && !prefix.ends_with('/') {
-        return Err(ProvenanceError);
-    }
     let valid = |s: &str| {
         !s.is_empty()
             && !s.starts_with('.')
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
     };
-    let ok = if let Some(scoped) = name.strip_prefix('@') {
-        scoped
-            .split_once('/')
-            .is_some_and(|(scope, package)| valid(scope) && valid(package))
-    } else {
-        valid(name)
-    };
-    if !ok || name.len() > 214 {
-        return Err(ProvenanceError);
+    let mut remaining = path;
+    loop {
+        let part = remaining
+            .strip_prefix("node_modules/")
+            .ok_or(ProvenanceError)?;
+        let length = if let Some(scoped) = part.strip_prefix('@') {
+            let (scope, package_and_tail) = scoped.split_once('/').ok_or(ProvenanceError)?;
+            let package = package_and_tail.split('/').next().ok_or(ProvenanceError)?;
+            if !valid(scope) || !valid(package) {
+                return Err(ProvenanceError);
+            }
+            1 + scope.len() + 1 + package.len()
+        } else {
+            let name = part.split('/').next().ok_or(ProvenanceError)?;
+            if !valid(name) {
+                return Err(ProvenanceError);
+            }
+            name.len()
+        };
+        let name = &part[..length];
+        if name.len() > 214 {
+            return Err(ProvenanceError);
+        }
+        match part.get(length..) {
+            Some("") => return Ok(name),
+            Some(tail) => remaining = tail.strip_prefix('/').ok_or(ProvenanceError)?,
+            None => return Err(ProvenanceError),
+        }
     }
-    Ok(name)
 }
 
 /// Extract all registry installations from a bounded npm v2/v3 lockfile.
@@ -203,6 +235,43 @@ pub fn locked_publications(lock: &[u8]) -> Result<Vec<LockedPublication>, Proven
             dependencies: entry.dependencies,
         });
     }
+    if lock.lockfile_version == 2 {
+        let paths: BTreeMap<&str, &LockedPublication> =
+            result.iter().map(|r| (r.path.as_str(), r)).collect();
+        let mut pending: Vec<(String, &LegacyEntry)> = lock
+            .dependencies
+            .as_ref()
+            .into_iter()
+            .flat_map(|deps| {
+                deps.iter()
+                    .map(|(name, entry)| (format!("node_modules/{name}"), entry))
+            })
+            .collect();
+        let mut visited = BTreeSet::new();
+        while let Some((path, entry)) = pending.pop() {
+            let record = paths.get(path.as_str()).ok_or(ProvenanceError)?;
+            if !visited.insert(path.clone())
+                || entry.version != record.version
+                || entry.resolved != record.resolved
+                || entry.integrity != record.integrity
+                || entry.requires != record.dependencies
+                || entry.optional.unwrap_or(false)
+                || entry.dev_optional.unwrap_or(false)
+                || entry.peer.unwrap_or(false)
+                || entry.bundled.unwrap_or(false)
+                || entry.link.unwrap_or(false)
+                || entry.in_bundle.unwrap_or(false)
+            {
+                return Err(ProvenanceError);
+            }
+            for (name, child) in &entry.dependencies {
+                pending.push((format!("{path}/node_modules/{name}"), child));
+            }
+        }
+        if visited.len() != result.len() {
+            return Err(ProvenanceError);
+        }
+    }
     Ok(result)
 }
 
@@ -225,6 +294,8 @@ pub fn verify_dependency_graph(
         optional_dependencies: BTreeMap<String, String>,
         #[serde(default)]
         peer_dependencies: BTreeMap<String, String>,
+        bundle_dependencies: Option<serde_json::Value>,
+        bundled_dependencies: Option<serde_json::Value>,
     }
     if manifest.len() > 1024 * 1024 || lock.len() > 1024 * 1024 {
         return Err(ProvenanceError);
@@ -244,6 +315,10 @@ pub fn verify_dependency_graph(
         || !manifest.peer_dependencies.is_empty()
         || !root.optional_dependencies.is_empty()
         || !root.peer_dependencies.is_empty()
+        || manifest.bundle_dependencies.is_some()
+        || manifest.bundled_dependencies.is_some()
+        || root.bundle_dependencies.is_some()
+        || root.bundled_dependencies.is_some()
     {
         return Err(ProvenanceError);
     }

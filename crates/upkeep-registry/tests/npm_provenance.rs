@@ -167,3 +167,104 @@ fn refuses_optional_peer_and_bundled_dependencies() {
     let lock = json!({"lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0","resolved":"https://feed.test/pkg.tgz","integrity":integrity('A'),"inBundle":true}}}).to_string();
     assert!(locked_publications(lock.as_bytes()).is_err());
 }
+
+#[test]
+fn npm_v2_legacy_tree_matches_every_package_and_dependency_edge()
+-> Result<(), Box<dyn std::error::Error>> {
+    use upkeep_registry::npm_provenance::verify_dependency_graph;
+    let hash_a = integrity('A');
+    let hash_b = integrity('B');
+    let hash_c = integrity('C');
+    let manifest =
+        json!({"dependencies":{"parent":"1.0.0","@node_modules/child":"1.0.0"}}).to_string();
+    let valid = json!({"lockfileVersion":2,"packages":{
+        "":{"dependencies":{"parent":"1.0.0","@node_modules/child":"1.0.0"}},
+        "node_modules/parent":{"version":"1.0.0","resolved":"https://feed.test/p.tgz","integrity":hash_a,"dependencies":{"@node_modules/child":"^2.0.0"}},
+        "node_modules/@node_modules/child":{"version":"1.0.0","resolved":"https://feed.test/c1.tgz","integrity":hash_b},
+        "node_modules/parent/node_modules/@node_modules/child":{"version":"2.0.0","resolved":"https://feed.test/c2.tgz","integrity":hash_c}
+    },"dependencies":{
+        "@node_modules/child":{"version":"1.0.0","resolved":"https://feed.test/c1.tgz","integrity":hash_b},
+        "parent":{"version":"1.0.0","resolved":"https://feed.test/p.tgz","integrity":hash_a,"requires":{"@node_modules/child":"^2.0.0"},"dependencies":{
+            "@node_modules/child":{"version":"2.0.0","resolved":"https://feed.test/c2.tgz","integrity":hash_c}
+        }}
+    }});
+    let lock = valid.to_string();
+    let records = locked_publications(lock.as_bytes())?;
+    assert!(verify_dependency_graph(&records, manifest.as_bytes(), lock.as_bytes()).is_ok());
+    for (key, replacement) in [
+        ("version", json!("9.9.9")),
+        ("resolved", json!("https://other.test/p.tgz")),
+        ("integrity", json!(integrity('X'))),
+        ("requires", json!({"@node_modules/child":"^1.0.0"})),
+    ] {
+        let mut tampered = valid.clone();
+        tampered["dependencies"]["parent"][key] = replacement;
+        assert!(
+            locked_publications(tampered.to_string().as_bytes()).is_err(),
+            "{key}"
+        );
+    }
+    let mut nested_tampered = valid.clone();
+    nested_tampered["dependencies"]["parent"]["dependencies"]["@node_modules/child"]["integrity"] =
+        json!(integrity('X'));
+    assert!(locked_publications(nested_tampered.to_string().as_bytes()).is_err());
+    for field in [
+        "optional",
+        "devOptional",
+        "peer",
+        "bundled",
+        "inBundle",
+        "link",
+    ] {
+        let mut unsupported = valid.clone();
+        unsupported["dependencies"]["parent"][field] = json!(true);
+        assert!(
+            locked_publications(unsupported.to_string().as_bytes()).is_err(),
+            "{field}"
+        );
+    }
+    let mut missing = valid.clone();
+    missing["dependencies"]["parent"]
+        .as_object_mut()
+        .ok_or("parent missing")?
+        .remove("dependencies");
+    assert!(locked_publications(missing.to_string().as_bytes()).is_err());
+    let mut extra = valid.clone();
+    extra["dependencies"]["extra"] =
+        json!({"version":"1.0.0","resolved":"https://feed.test/extra.tgz","integrity":hash_a});
+    assert!(locked_publications(extra.to_string().as_bytes()).is_err());
+    Ok(())
+}
+
+#[test]
+fn private_graph_rejects_root_bundle_declarations() -> Result<(), Box<dyn std::error::Error>> {
+    use upkeep_registry::npm_provenance::verify_dependency_graph;
+    for field in ["bundleDependencies", "bundledDependencies"] {
+        let mut manifest = json!({"dependencies":{"pkg":"1.0.0"}});
+        let mut lock = json!({"lockfileVersion":3,"packages":{"":{"dependencies":{"pkg":"1.0.0"}},"node_modules/pkg":{"version":"1.0.0","resolved":"https://feed.test/pkg.tgz","integrity":integrity('A')}}});
+        let records = locked_publications(lock.to_string().as_bytes())?;
+        manifest[field] = json!(["pkg"]);
+        assert!(
+            verify_dependency_graph(
+                &records,
+                manifest.to_string().as_bytes(),
+                lock.to_string().as_bytes()
+            )
+            .is_err()
+        );
+        manifest
+            .as_object_mut()
+            .ok_or("invalid manifest")?
+            .remove(field);
+        lock["packages"][""][field] = json!(["pkg"]);
+        assert!(
+            verify_dependency_graph(
+                &records,
+                manifest.to_string().as_bytes(),
+                lock.to_string().as_bytes()
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}

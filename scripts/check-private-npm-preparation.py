@@ -66,6 +66,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "time": {v: "2024-01-01T00:00:00Z" for v in versions},
                 }
             ).encode()
+        elif self.path.lower() == "/@node_modules%2fchild":
+            versions = {}
+            for version, data_blob in self.server.blobs.items():
+                versions[version] = {
+                    "name": "@node_modules/child",
+                    "version": version,
+                    "dist": {
+                        "tarball": self.server.url + "/" + version + ".tgz",
+                        "integrity": "sha512-"
+                        + base64.b64encode(hashlib.sha512(data_blob).digest()).decode(),
+                    },
+                }
+            data = json.dumps(
+                {
+                    "name": "@node_modules/child",
+                    "versions": versions,
+                    "dist-tags": {"latest": "1.0.1"},
+                    "time": {v: "2024-01-01T00:00:00Z" for v in versions},
+                }
+            ).encode()
         elif self.path == "/child":
             child_versions = {}
             for version in ["1.0.0", "2.0.0"]:
@@ -437,6 +457,199 @@ try:
         nested_result.returncode == 0
         and "node_modules/widget/node_modules/child" in nested_patch.read_text()
     )
+    # Real npm v2 locks have both packages and a legacy dependency tree.
+    b.nested = False
+    v2_repo = root / "v2-repo"
+    v2_repo.mkdir()
+    (v2_repo / "package.json").write_text(
+        json.dumps(
+            {"name": "app", "version": "1.0.0", "dependencies": {"widget": "1.0.0"}}
+        )
+    )
+    (v2_repo / "upkeep.yaml").write_text(
+        "version: 1\nfeeds:\n  npm:\n    default: internal\n"
+    )
+    run(
+        [
+            "npm",
+            "install",
+            "--package-lock-only",
+            "--lockfile-version=2",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--cache",
+            str(root / "cache-b"),
+            "--registry",
+            b.url,
+        ],
+        v2_repo,
+        {"npm_config_userconfig": str(root / "empty")},
+    )
+    v2_lock = json.loads((v2_repo / "package-lock.json").read_text())
+    assert v2_lock["lockfileVersion"] == 2 and "widget" in v2_lock["dependencies"]
+    repo = v2_repo
+    for cmd in [
+        ["git", "init", "-q"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "v2 fixture",
+        ],
+    ]:
+        run(cmd, repo)
+    p = run([exe, "plan", "--format", "json", "--feed-policy", str(policy)], repo, env)
+    plan.write_text(p.stdout)
+    v2_good = prepare(root / "cache-b", root / "v2-good.patch")
+    print("v2 matching representations", v2_good.returncode, v2_good.stderr.strip())
+    assert v2_good.returncode == 0
+    v2_lock["dependencies"]["widget"]["integrity"] = "sha512-" + "A" * 86 + "=="
+    (repo / "package-lock.json").write_text(json.dumps(v2_lock))
+    run(["git", "add", "package-lock.json"], repo)
+    run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "tampered v2",
+        ],
+        repo,
+    )
+    p = run([exe, "plan", "--format", "json", "--feed-policy", str(policy)], repo, env)
+    plan.write_text(p.stdout)
+    v2_bad = prepare(root / "cache-b", root / "v2-bad.patch")
+    print("v2 mismatching representations", v2_bad.returncode, v2_bad.stderr.strip())
+    assert v2_bad.returncode != 0 and not (root / "v2-bad.patch").exists()
+
+    # A scope literally named node_modules must be parsed as a scope, not a path separator.
+    scope_repo = root / "scope-repo"
+    scope_repo.mkdir()
+    scope_cache = root / "scope-cache"
+    scope_cache.mkdir()
+    (scope_repo / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "app",
+                "version": "1.0.0",
+                "dependencies": {"@node_modules/child": "1.0.0"},
+            }
+        )
+    )
+    (scope_repo / "upkeep.yaml").write_text(
+        "version: 1\nfeeds:\n  npm:\n    packages:\n      '@node_modules/*': internal\n"
+    )
+    run(
+        [
+            "npm",
+            "install",
+            "--package-lock-only",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--cache",
+            str(scope_cache),
+            "--registry",
+            b.url,
+        ],
+        scope_repo,
+        {"npm_config_userconfig": str(root / "empty")},
+    )
+    repo = scope_repo
+    for cmd in [
+        ["git", "init", "-q"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "scope fixture",
+        ],
+    ]:
+        run(cmd, repo)
+    p = run([exe, "plan", "--format", "json", "--feed-policy", str(policy)], repo, env)
+    plan.write_text(p.stdout)
+    scope_patch = root / "scope.patch"
+    scoped = run(
+        [
+            exe,
+            "prepare",
+            "--plan",
+            str(plan),
+            "--manifest",
+            "package.json",
+            "--group",
+            "dependencies",
+            "--package",
+            "@node_modules/child",
+            "--target",
+            "1.0.1",
+            "--resolver-image",
+            image,
+            "--resolver-cache",
+            str(scope_cache),
+            "--feed-policy",
+            str(policy),
+            "--output",
+            str(scope_patch),
+        ],
+        repo,
+        env,
+        False,
+    )
+    print("scoped package", scoped.returncode, scoped.stderr.strip())
+    assert scoped.returncode == 0 and "@node_modules/child" in scope_patch.read_text()
+    for field in ["bundleDependencies", "bundledDependencies"]:
+        scoped_manifest = json.loads((repo / "package.json").read_text())
+        scoped_manifest.pop("bundleDependencies", None)
+        scoped_manifest.pop("bundledDependencies", None)
+        scoped_manifest[field] = ["@node_modules/child"]
+        (repo / "package.json").write_text(json.dumps(scoped_manifest))
+        run(["git", "add", "package.json"], repo)
+        run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                field,
+            ],
+            repo,
+        )
+        p = run(
+            [exe, "plan", "--format", "json", "--feed-policy", str(policy)], repo, env
+        )
+        plan.write_text(p.stdout)
+        bundle_patch = root / (field + "-root.patch")
+        command = list(scoped.args)
+        command[-1] = str(bundle_patch)
+        denied = run(command, repo, env, False)
+        print("root", field, denied.returncode, denied.stderr.strip())
+        assert denied.returncode != 0 and not bundle_patch.exists()
     print(
         "actual plan/prepare: wrong cache, wrong-origin old lock, forged dependency and unsupported forms refused; approved cache succeeded despite unrelated publication drift; no credential in patch"
     )
