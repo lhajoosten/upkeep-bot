@@ -79,4 +79,6 @@ Run `upkeep monitor --path . --target <repository-id>` for one report-only inven
 
 Preview a verified update from the Upkeep container, then opt the repository into publication through its Azure Pipelines federated service connection. Targets default to report-only. Publication can be limited to specific ecosystems and update groups. Repeating a verified delivery after its PR merges returns the recorded PR and merge commit. See [Azure Repos delivery](docs/azure-delivery.md).
 
+GitHub targets support verified offline preview and read-only repository and pull request inspection. GitHub publication is not yet available. See [GitHub delivery preview](docs/github-delivery.md).
+
 Registry inspection and planning can route npm, Warehouse-compatible Python metadata and Python Simple API JSON metadata through runner-approved feeds. See [feed routing](docs/configuration.md#registry-feed-routing) for the trust boundary and current preparation limitations.
