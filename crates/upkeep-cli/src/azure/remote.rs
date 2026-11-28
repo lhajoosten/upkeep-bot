@@ -352,6 +352,7 @@ impl Remote {
         }
         let mut active = None;
         let mut completed = None;
+        let mut ids = std::collections::HashSet::new();
         for pr in page.value {
             if pr["sourceRefName"] != source
                 || pr["targetRefName"] != base
@@ -369,6 +370,9 @@ impl Remote {
                 .as_u64()
                 .filter(|id| *id > 0)
                 .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
+            if !ids.insert(id) {
+                return Err(Failure::new(5, "ambiguous Azure PR history"));
+            }
             match pr["status"].as_str() {
                 Some("active") => {
                     if active.replace((id, pr)).is_some() {
@@ -421,6 +425,7 @@ impl Remote {
         let comment = commit["comment"]
             .as_str()
             .filter(|_| commit["commentTruncated"] != true)
+            .map(str::trim_end)
             .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
         let prefix = format!("Upkeep dependency update\n\nBase: {parent}\nPatch-SHA256: ");
         let digest = comment

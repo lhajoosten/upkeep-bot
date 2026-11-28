@@ -165,6 +165,11 @@ def publish(image, directory, repo, target, draft, patch):
                 result=invoke()
                 assert result.returncode==0,result.stderr
                 assert json.loads(result.stdout)["result"]==expected
+            # Azure can return a trailing newline in an otherwise identical marker.
+            state["marker"] += "\n"
+            current = invoke()
+            assert current.returncode == 0 and json.loads(current.stdout)["result"] == "unchanged", current.stderr
+            state["marker"] = state["marker"].rstrip()
             state["actor"]="44444444-4444-4444-8444-444444444444"
             foreign=invoke()
             assert foreign.returncode==5 and "outside the verified update" in foreign.stderr,foreign.stderr
@@ -244,6 +249,19 @@ def publish(image, directory, repo, target, draft, patch):
                 newer_active = invoke()
                 assert newer_active.returncode == 0 and json.loads(newer_active.stdout) == receipt, newer_active.stderr
                 assert state["writes"] == []
+
+            extra_commit["comment"] = successor_marker + "\n"
+            for extra_pr_first in (False, True):
+                trailing = invoke()
+                assert trailing.returncode == 0 and json.loads(trailing.stdout) == receipt, trailing.stderr
+                assert state["writes"] == []
+            extra_commit["comment"] = successor_marker
+            extra_pr["pullRequestId"] = state["pr"]["pullRequestId"]
+            for extra_pr_first in (False, True):
+                reused_id = invoke()
+                assert reused_id.returncode == 5 and "ambiguous Azure PR history" in reused_id.stderr, reused_id.stderr
+                assert state["writes"] == []
+            extra_pr["pullRequestId"] = 18
 
             # An active successor needs a matching ref, canonical marker, parent and bot push.
             for mutation in ("missing_ref", "wrong_ref", "foreign_push", "bad_marker", "same_parent", "truncated"):

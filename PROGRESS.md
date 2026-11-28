@@ -27,3 +27,5 @@ For #25, the advisory planning mode matched the four lodash findings from the Tr
 For #23 and #33, the locally built delivery image replayed an already merged update after deletion of its source branch and a later target change. It returned the original PR ID and merge commit without writing. It refused missing merge or source evidence, foreign source ownership, altered merged files and oversized history. The same rehearsal passed interrupted and concurrent creation. Replacing a changed candidate and checking CI on the exact PR head remain open.
 
 For #33, historical receipts can coexist with a verified distinct active bot update on the same source ref. The loopback fixture covers both history orders and rejects ambiguous or foreign active evidence without writes.
+
+For #33, Azure marker comparison consistently accepts trailing whitespace on active retries and historical replay; repeated PR IDs in history fail closed.
