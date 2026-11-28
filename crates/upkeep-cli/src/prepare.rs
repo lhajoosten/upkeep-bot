@@ -368,12 +368,14 @@ fn verify_security(
         .flatten()
         .map(|change| change.verify_remediation(&before, &after))
         .collect::<Result<_, _>>()?;
+    let unresolved_findings = Some(after.unresolved());
     Ok(super::pr_context::SecurityEvidence {
         scanner_image: scanner.to_owned(),
         planning_report_sha256: plan.report_sha256.clone(),
         before_sha256: before.report_sha256,
         after_sha256: after.report_sha256,
         checks,
+        unresolved_findings,
     })
 }
 
@@ -519,7 +521,7 @@ fn select<'a>(
     Ok(projects)
 }
 
-fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
+pub(super) fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
     if candidate.group != planned.group
         || candidate.name != planned.name
         || candidate.ecosystem != planned.ecosystem
@@ -599,17 +601,23 @@ fn prepare_project(
     let mut edited = original.clone();
     for change in changes {
         let dep = change.dep;
+        let matching: Vec<_> = initial
+            .resolved
+            .iter()
+            .filter(|r| {
+                r.declarations.iter().any(|d| {
+                    d.name == dep.name
+                        && d.group == dep.group
+                        && d.requirement == dep.requirement
+                        && d.constraint == dep.constraint
+                })
+            })
+            .collect();
         if dep.ecosystem != ecosystem
             || !initial.complete()
-            || !initial.resolved.iter().any(|r| {
-                version_order(ecosystem, &r.version, change.baseline).is_ok_and(|v| v.is_eq())
-                    && r.declarations.iter().any(|d| {
-                        d.name == dep.name
-                            && d.group == dep.group
-                            && d.requirement == dep.requirement
-                            && d.constraint == dep.constraint
-                    })
-            })
+            || matching.len() != 1
+            || super::advisories::version(ecosystem, &matching[0].version)?
+                != super::advisories::version(ecosystem, change.baseline)?
         {
             return Err(fail("declaration or resolved baseline differs from plan"));
         }
@@ -656,11 +664,15 @@ fn prepare_project(
     let final_state = inventory()?;
     if !final_state.complete()
         || !changes.iter().all(|c| {
-            final_state.resolved.iter().any(|r| {
-                r.name == c.dep.name
-                    && version_order(ecosystem, &r.version, c.target).is_ok_and(|v| v.is_eq())
-                    && r.declarations.iter().any(|d| same_declaration(d, c.dep))
-            })
+            let matching: Vec<_> = final_state
+                .resolved
+                .iter()
+                .filter(|r| r.declarations.iter().any(|d| same_declaration(d, c.dep)))
+                .collect();
+            matching.len() == 1
+                && super::advisories::version(ecosystem, &matching[0].version).ok()
+                    == super::advisories::version(ecosystem, c.target).ok()
+                && super::advisories::version(ecosystem, c.target).is_ok()
         })
     {
         return Err(fail("resolver did not produce every planned version"));

@@ -30,6 +30,18 @@ pub(super) struct SecurityEvidence {
     pub before_sha256: String,
     pub after_sha256: String,
     pub checks: Vec<Remediation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved_findings: Option<Vec<UnresolvedFinding>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct UnresolvedFinding {
+    pub package: String,
+    pub version: String,
+    pub lockfile: PathBuf,
+    pub location: Option<String>,
+    pub advisory: String,
+    pub severity: super::advisories::Severity,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -262,6 +274,39 @@ pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure>
                 append_text(&mut body, " Remaining for this package: ")?;
                 append_advisories(&mut body, &check.remaining)?;
             }
+        }
+        if let Some(findings) = &evidence.unresolved_findings {
+            append_text(
+                &mut body,
+                &format!("\n\nPost-scan unresolved findings: {}.", findings.len()),
+            )?;
+            for finding in findings.iter().take(20) {
+                let severity = serde_json::to_value(finding.severity)
+                    .map_err(|_| Failure::new(5, "invalid severity"))?;
+                append_text(
+                    &mut body,
+                    &format!(
+                        "\n- {} {} in {} at {}: {} ({}).",
+                        code(&finding.package),
+                        code(&finding.version),
+                        code(&finding.lockfile.to_string_lossy()),
+                        code(finding.location.as_deref().unwrap_or("unknown")),
+                        code(&finding.advisory),
+                        code(severity.as_str().unwrap_or("UNKNOWN"))
+                    ),
+                )?;
+            }
+            if findings.len() > 20 {
+                append_text(
+                    &mut body,
+                    "\nAdditional findings are available in preparation evidence.",
+                )?;
+            }
+        } else {
+            append_text(
+                &mut body,
+                "\n\nComplete post-scan finding inventory unavailable in this older evidence.",
+            )?;
         }
         append_text(
             &mut body,

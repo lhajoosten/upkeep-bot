@@ -83,7 +83,7 @@ pub(super) enum Version {
     // npm build metadata identifies a distinct publication even with equal precedence.
     Npm(String),
 }
-fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Failure> {
+pub(super) fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Failure> {
     if value.len() > 256
         || !value
             .bytes()
@@ -229,6 +229,8 @@ pub(super) struct Assessment {
     pub(super) report_sha256: String,
     findings: BTreeSet<Finding>,
     diagnostics: Vec<serde_json::Value>,
+    #[serde(skip)]
+    resolved: Vec<ResolvedPackage>,
 }
 
 pub(super) type AdvisoryIds = BTreeMap<String, Severity>;
@@ -274,12 +276,35 @@ impl Assessment {
     ) -> Result<BTreeSet<&str>, Failure> {
         let baseline = version(dep.ecosystem, baseline)?;
         let target = version(dep.ecosystem, target)?;
-        let mut ids = BTreeSet::new();
-        for finding in self
-            .findings
+        let matching: Vec<_> = self
+            .resolved
             .iter()
-            .filter(|f| f.lockfile == lockfile && f.name == dep.name && f.match_status == "direct")
-        {
+            .filter(|r| {
+                r.lockfile == lockfile
+                    && r.declarations
+                        .iter()
+                        .any(|d| super::prepare::same_declaration(d, dep))
+            })
+            .collect();
+        let [record] = matching.as_slice() else {
+            return Err(Failure::new(
+                5,
+                "selected declaration does not have a unique resolution",
+            ));
+        };
+        if version(dep.ecosystem, &record.version)? != baseline {
+            return Err(Failure::new(
+                5,
+                "selected declaration baseline differs from scan",
+            ));
+        }
+        let mut ids = BTreeSet::new();
+        for finding in self.findings.iter().filter(|f| {
+            f.lockfile == lockfile
+                && f.name == dep.name
+                && f.match_status == "direct"
+                && f.location.as_deref() == Some(record.location.as_str())
+        }) {
             if version(dep.ecosystem, &finding.installed_version)? == baseline {
                 for fix in &finding.reported_fixes {
                     if version(dep.ecosystem, fix)? == target {
@@ -296,6 +321,20 @@ impl Assessment {
             .iter()
             .filter(|f| f.lockfile == lockfile && f.name == name)
             .map(|f| f.advisory.clone())
+            .collect()
+    }
+
+    pub(super) fn unresolved(&self) -> Vec<super::pr_context::UnresolvedFinding> {
+        self.findings
+            .iter()
+            .map(|f| super::pr_context::UnresolvedFinding {
+                package: f.name.clone(),
+                version: f.installed_version.clone(),
+                lockfile: f.lockfile.clone(),
+                location: f.location.clone(),
+                advisory: f.advisory.clone(),
+                severity: f.severity,
+            })
             .collect()
     }
 
@@ -380,6 +419,7 @@ pub(super) fn assess(
         report_sha256: digest_bytes(&bytes),
         findings,
         diagnostics,
+        resolved: inventory.resolved.clone(),
     })
 }
 

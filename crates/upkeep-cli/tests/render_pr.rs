@@ -48,7 +48,8 @@ fn single_update_renders_scope_and_escapes_untrusted_path() {
         "scanner_image":format!("sha256:{}","3".repeat(64)), "planning_report_sha256":"4".repeat(64),
         "before_sha256":"5".repeat(64), "after_sha256":"6".repeat(64),
         "checks":[{"package":"widget","lockfile":"uv.lock","baseline":"1.0.0","target":"1.1.0",
-                   "cleared":["TEST-1"],"remaining":["TEST-2"]}]
+                   "cleared":["TEST-1"],"remaining":["TEST-2"]}],
+        "unresolved_findings":[{"package":"inner","version":"2.0.0","lockfile":"uv.lock","location":"inner==2.0.0","advisory":"TEST-TRANSITIVE","severity":"CRITICAL"}]
     });
     fs::write(root.join("report"), security_report.to_string()).unwrap();
     fs::write(
@@ -75,6 +76,9 @@ fn single_update_renders_scope_and_escapes_untrusted_path() {
     assert!(body.contains("cleared <code>TEST&#45;1</code>"));
     assert!(body.contains("Remaining for this package: <code>TEST&#45;2</code>"));
     assert!(body.contains(&"6".repeat(64)));
+    assert!(body.contains("Post-scan unresolved findings: 1"));
+    assert!(body.contains("TEST&#45;TRANSITIVE"));
+    assert!(body.contains("CRITICAL"));
 }
 
 #[test]
