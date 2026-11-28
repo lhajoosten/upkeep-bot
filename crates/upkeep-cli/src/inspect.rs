@@ -58,11 +58,6 @@ struct Row {
 }
 
 pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
-    let optional = config_path.is_none();
-    let (config, _) = super::config_snapshot(
-        &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
-        optional,
-    )?;
     let ecosystem = match args.registry {
         Registry::Npm => "npm",
         Registry::Pypi => "python",
@@ -76,14 +71,29 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     } else {
         args.package.clone()
     };
-    let feed = if ecosystem == "cargo" {
-        "public"
+    let config = if ecosystem == "cargo" {
+        None
     } else {
-        config
-            .feed(ecosystem, &name)
-            .map_err(|e| Failure::new(4, e.to_string()))?
+        let optional = config_path.is_none();
+        Some(
+            super::config_snapshot(
+                &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
+                optional,
+            )?
+            .0,
+        )
     };
-    let policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
+    let feed = match &config {
+        None => "public",
+        Some(config) => config
+            .feed(ecosystem, &name)
+            .map_err(|e| Failure::new(4, e.to_string()))?,
+    };
+    let policy = if ecosystem == "cargo" {
+        super::feeds::Feeds::default()
+    } else {
+        super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?
+    };
     let body = if args.stdin {
         let mut body = Vec::new();
         io::stdin()
@@ -113,17 +123,26 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         }
     };
     let now = args.as_of.unwrap_or_else(Timestamp::now);
-    let row = |version, publication_times: Vec<Option<String>>, availability, source| Row {
-        age: assess(
-            publication_times.iter().map(Option::as_deref),
-            now,
-            args.minimum_days,
-        ),
-        feed: feed.to_owned(),
-        version,
-        publication_times,
-        availability,
-        source,
+    let row = |version, publication_times: Vec<Option<String>>, availability, source| {
+        let publication_times: Vec<Option<String>> = publication_times
+            .into_iter()
+            .map(|raw| {
+                raw.and_then(|s| s.parse::<Timestamp>().ok())
+                    .map(|t| t.to_string())
+            })
+            .collect();
+        Row {
+            age: assess(
+                publication_times.iter().map(Option::as_deref),
+                now,
+                args.minimum_days,
+            ),
+            feed: feed.to_owned(),
+            version,
+            publication_times,
+            availability,
+            source: if feed == "public" { source } else { None },
+        }
     };
     let rows: Vec<Row> = match args.registry {
         Registry::Cargo => upkeep_registry::cargo::parse_releases(&args.package, &body)

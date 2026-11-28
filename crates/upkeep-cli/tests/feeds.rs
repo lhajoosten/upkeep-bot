@@ -23,7 +23,7 @@ fn run_fixture(ecosystem: &str, status: &str) {
                 "package.json",
                 r#"{"dependencies":{"@Team/Widget":"1.0.0"}}"#,
             ),
-            r#"{"name":"@Team/Widget","versions":{"1.0.1":{}},"time":{"1.0.1":"2020-01-01T00:00:00Z"}}"#,
+            r#"{"name":"@Team/Widget","versions":{"1.0.1":{"changelog":"https://example.test/fixture-secret"}},"time":{"1.0.1":"2020-01-01T00:00:00Z"}}"#,
         )
     } else {
         (
@@ -204,4 +204,136 @@ fn preparation_rejects_private_feed_before_resolver_use() {
         String::from_utf8_lossy(&result.get_output().stderr)
             .contains("private feed resolver isolation")
     );
+}
+
+#[test]
+fn private_metadata_does_not_reflect_credentials_in_inspection_or_plan() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("package.json"),
+        r#"{"dependencies":{"widget":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  npm:\n    default: private\n",
+    )
+    .unwrap();
+    let body = json!({"name":"widget","versions":{"1.0.1":{"repository":"https://example.test/fixture-secret","changelog":"https://example.test/fixture-secret"}},"time":{"1.0.1":"fixture-secret"}});
+    let inspected = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["inspect", "npm", "widget", "--stdin"])
+        .write_stdin(body.to_string())
+        .assert()
+        .success();
+    let rows: Value = serde_json::from_slice(&inspected.get_output().stdout).unwrap();
+    assert_eq!(rows[0]["publication_times"][0], Value::Null);
+    assert_eq!(rows[0]["age"], "unknown");
+    assert!(rows[0]["source"].is_null());
+    assert!(!String::from_utf8_lossy(&inspected.get_output().stdout).contains("fixture-secret"));
+    let mut eligible = body.clone();
+    eligible["time"]["1.0.1"] = json!("2020-01-01T00:00:00Z");
+    let plan = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["plan", "--stdin", "--format", "json"])
+        .write_stdin(json!({"private:npm":{"widget":eligible}}).to_string())
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&plan.get_output().stdout).unwrap();
+    assert!(report["entries"][0]["release_notes"].is_null());
+    assert!(!String::from_utf8_lossy(&plan.get_output().stdout).contains("fixture-secret"));
+}
+
+#[test]
+fn duplicate_credential_references_are_rejected_before_requests() {
+    let repo = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("package.json"),
+        r#"{"dependencies":{"widget":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  npm:\n    default: first\n",
+    )
+    .unwrap();
+    let policy = operator.path().join("feeds.json");
+    fs::write(&policy, json!({"feeds":{"first":{"ecosystem":"npm","endpoint":"https://one.example","authorization_env":"FIXTURE_TOKEN"},"second":{"ecosystem":"npm","endpoint":"https://two.example","authorization_env":"FIXTURE_TOKEN"}}}).to_string()).unwrap();
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["plan", "--feed-policy"])
+        .arg(policy)
+        .assert()
+        .code(4);
+    assert!(
+        String::from_utf8_lossy(&result.get_output().stderr)
+            .contains("reuses a credential reference")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_policy_rejects_checkout_symlinks_and_nonregular_files() {
+    let repo = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    let policy = operator.path().join("feeds.json");
+    fs::write(&policy, r#"{"feeds":{}}"#).unwrap();
+    let link = repo.path().join("policy-link");
+    std::os::unix::fs::symlink(&policy, &link).unwrap();
+    let fifo = operator.path().join("pipe");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for path in [&link, &fifo, &operator.path().to_path_buf()] {
+        let result = cargo_bin_cmd!("upkeep")
+            .current_dir(repo.path())
+            .args(["inspect", "npm", "widget", "--stdin", "--feed-policy"])
+            .arg(path)
+            .write_stdin("{}")
+            .assert()
+            .code(4);
+        assert!(
+            String::from_utf8_lossy(&result.get_output().stderr).contains("runner feed policy")
+        );
+    }
+}
+
+#[test]
+fn cargo_inspection_ignores_unrelated_invalid_repository_configuration() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("upkeep.yaml"), "not: [valid").unwrap();
+    let body = r#"{"crate":{"id":"widget"},"versions":[{"crate":"widget","num":"1.0.0","created_at":"2020-01-01T00:00:00Z","yanked":false}]}"#;
+    cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["inspect", "crates-io", "widget", "--stdin"])
+        .write_stdin(body)
+        .assert()
+        .success();
+}
+
+#[test]
+fn private_python_inspection_suppresses_links_and_invalid_timestamps() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  python:\n    default: private\n",
+    )
+    .unwrap();
+    let body = json!({"info":{"name":"widget","project_urls":{"Source":"https://example.test/fixture-secret"}},"releases":{"1.0.1":[{"yanked":false,"upload_time_iso_8601":"fixture-secret"}]}});
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["inspect", "pypi", "widget", "--stdin"])
+        .write_stdin(body.to_string())
+        .assert()
+        .success();
+    let rows: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert!(rows[0]["publication_times"][0].is_null());
+    assert!(rows[0]["source"].is_null());
+    assert_eq!(rows[0]["age"], "unknown");
+    assert!(!String::from_utf8_lossy(&result.get_output().stdout).contains("fixture-secret"));
 }

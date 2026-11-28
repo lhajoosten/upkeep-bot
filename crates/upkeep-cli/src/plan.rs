@@ -158,10 +158,26 @@ fn releases(
     };
     match ecosystem {
         Ecosystem::Python => pypi::parse_releases(name, &body)
-            .map(Releases::Python)
+            .map(|mut releases| {
+                if feed != "public" {
+                    for release in &mut releases {
+                        release.release_notes = None;
+                        release.source = None;
+                    }
+                }
+                Releases::Python(releases)
+            })
             .map_err(|e| Failure::new(4, e.to_string())),
         Ecosystem::Npm => npm::parse_releases(name, &body)
-            .map(Releases::Npm)
+            .map(|mut releases| {
+                if feed != "public" {
+                    for release in &mut releases {
+                        release.release_notes = None;
+                        release.source = None;
+                    }
+                }
+                Releases::Npm(releases)
+            })
             .map_err(|e| Failure::new(4, e.to_string())),
     }
 }

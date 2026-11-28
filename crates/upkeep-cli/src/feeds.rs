@@ -1,7 +1,16 @@
 //! Runner-owned mapping from repository aliases to endpoints and credential references.
 use super::Failure;
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,12 +29,45 @@ impl Feeds {
         let Some(path) = path else {
             return Ok(Self::default());
         };
-        let resolved = path
-            .canonicalize()
+        // Reject checkout-controlled paths before resolving symlinks. Canonicalizing first
+        // would let a repository symlink point at an operator-owned policy.
+        let absolute = std::path::absolute(path)
             .map_err(|_| Failure::new(4, "cannot access runner feed policy"))?;
+        let mut lexical = PathBuf::new();
+        for part in absolute.components() {
+            match part {
+                Component::ParentDir => {
+                    lexical.pop();
+                }
+                Component::CurDir => {}
+                _ => lexical.push(part.as_os_str()),
+            }
+        }
         let root = checkout
             .canonicalize()
             .map_err(|_| Failure::new(4, "cannot access repository"))?;
+        if lexical.starts_with(&root) {
+            return Err(Failure::new(
+                4,
+                "runner feed policy must be outside the repository",
+            ));
+        }
+        let mut prefix = PathBuf::new();
+        for component in lexical.components() {
+            prefix.push(component.as_os_str());
+            if fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(Failure::new(
+                    4,
+                    "runner feed policy path cannot contain symlinks",
+                ));
+            }
+        }
+        if !fs::symlink_metadata(&lexical).is_ok_and(|m| m.file_type().is_file()) {
+            return Err(Failure::new(4, "runner feed policy must be a regular file"));
+        }
+        let resolved = lexical
+            .canonicalize()
+            .map_err(|_| Failure::new(4, "cannot access runner feed policy"))?;
         if resolved.starts_with(root) {
             return Err(Failure::new(
                 4,
@@ -33,9 +75,31 @@ impl Feeds {
             ));
         }
         let mut data = Vec::new();
-        File::open(path)
-            .map_err(|_| Failure::new(4, "cannot open runner feed policy"))?
-            .take(65537)
+        if !fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_file()) {
+            return Err(Failure::new(4, "runner feed policy must be a regular file"));
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let parent = resolved
+            .parent()
+            .ok_or_else(|| Failure::new(4, "cannot open runner feed policy"))?;
+        let name = resolved
+            .file_name()
+            .ok_or_else(|| Failure::new(4, "cannot open runner feed policy"))?;
+        let directory = Dir::open_ambient_dir(parent, ambient_authority())
+            .map_err(|_| Failure::new(4, "cannot open runner feed policy"))?;
+        let file = directory
+            .open_with(name, &options)
+            .map_err(|_| Failure::new(4, "cannot open runner feed policy"))?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(Failure::new(4, "runner feed policy must be a regular file"));
+        }
+        file.take(65537)
             .read_to_end(&mut data)
             .map_err(|_| Failure::new(4, "cannot read runner feed policy"))?;
         if data.len() > 65536 {
@@ -45,6 +109,17 @@ impl Feeds {
             .map_err(|_| Failure::new(4, "invalid runner feed policy"))?;
         if policy.feeds.contains_key("public") {
             return Err(Failure::new(4, "public feed cannot be overridden"));
+        }
+        let mut references = BTreeSet::new();
+        for feed in policy.feeds.values() {
+            if let Some(reference) = &feed.authorization_env
+                && !references.insert(reference)
+            {
+                return Err(Failure::new(
+                    4,
+                    "runner feed policy reuses a credential reference across feeds",
+                ));
+            }
         }
         Ok(policy)
     }
