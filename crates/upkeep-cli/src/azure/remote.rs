@@ -1,0 +1,453 @@
+//! Read Azure repository state through the fixed service origin or a loopback replay.
+use super::{Failure, Target};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::time::Duration;
+
+pub(super) struct Remote {
+    agent: ureq::Agent,
+    repository: String,
+    bearer: Option<String>,
+    organization: String,
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    value: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ref {
+    name: String,
+    object_id: String,
+    creator: Option<Identity>,
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pull {
+    pull_request_id: u64,
+    source_ref_name: String,
+    target_ref_name: String,
+    status: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct Observation {
+    base_head: String,
+    source_head: Option<String>,
+    active_pull_request: Option<u64>,
+}
+
+impl Remote {
+    pub(super) fn new(target: &Target, port: Option<u16>) -> Result<Self, Failure> {
+        let (origin, bearer) = match port {
+            Some(port) => (format!("http://127.0.0.1:{port}"), None),
+            None => (
+                "https://dev.azure.com".to_owned(),
+                Some(
+                    std::env::var("UPKEEP_AZURE_TOKEN")
+                        .ok()
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.len() <= 16384
+                                && s.bytes().all(|b| b.is_ascii_graphic())
+                        })
+                        .ok_or_else(|| Failure::new(5, "provide a scoped Azure bearer token"))?,
+                ),
+            ),
+        };
+        Ok(Self {
+            agent: ureq::Agent::config_builder()
+                .proxy(None)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(15)))
+                .http_status_as_error(false)
+                .build()
+                .new_agent(),
+            repository: format!(
+                "{origin}/{}/{}/_apis/git/repositories/{}",
+                target.organization, target.project_id, target.repository_id
+            ),
+            organization: format!("{origin}/{}", target.organization),
+            bearer,
+        })
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Failure> {
+        self.get_url(&format!("{}/{}", self.repository, path), "7.1", query)
+    }
+    fn get_url<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        version: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, Failure> {
+        let mut req = self
+            .agent
+            .get(url)
+            .query("api-version", version)
+            .header("Accept", "application/json");
+        for (key, value) in query {
+            req = req.query(*key, *value);
+        }
+        if let Some(token) = &self.bearer {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        let response = req
+            .call()
+            .map_err(|_| Failure::new(5, "Azure request failed"))?;
+        Self::decode(response)
+    }
+    fn decode<T: DeserializeOwned>(
+        mut response: ureq::http::Response<ureq::Body>,
+    ) -> Result<T, Failure> {
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(Failure::new(
+                5,
+                format!("Azure request returned HTTP {status}"),
+            ));
+        }
+        if response.headers().contains_key("x-ms-continuationtoken") {
+            return Err(Failure::new(
+                5,
+                "Azure result was paginated; ownership is ambiguous",
+            ));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| Failure::new(5, "could not read bounded Azure response"))?;
+        serde_json::from_slice(&bytes).map_err(|_| Failure::new(5, "invalid Azure response"))
+    }
+
+    fn post(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value, Failure> {
+        let mut req = self
+            .agent
+            .post(format!("{}/{}", self.repository, path))
+            .query("api-version", "7.1")
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json");
+        if let Some(token) = &self.bearer {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        let bytes =
+            serde_json::to_vec(body).map_err(|_| Failure::new(5, "invalid Azure request"))?;
+        let response = req
+            .send(bytes.as_slice())
+            .map_err(|_| Failure::new(5, "Azure write outcome unknown; rerun to reconcile"))?;
+        Self::decode(response)
+    }
+
+    fn verify_files(&self, report: &super::pr_context::Prepared) -> Result<(), Failure> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Item {
+            path: String,
+            git_object_type: String,
+            content: String,
+        }
+        for (path, digests) in &report.files {
+            let name = format!(
+                "/{}",
+                path.to_str()
+                    .ok_or_else(|| Failure::new(5, "invalid delivery path"))?
+            );
+            let item: Item = self.get(
+                "items",
+                &[
+                    ("path", &name),
+                    ("includeContent", "true"),
+                    ("versionDescriptor.versionType", "commit"),
+                    ("versionDescriptor.version", &report.base_revision),
+                ],
+            )?;
+            if item.path != name
+                || item.git_object_type != "blob"
+                || super::digest_bytes(item.content.as_bytes()) != digests.before
+            {
+                return Err(Failure::new(
+                    5,
+                    "Azure base file differs from verified preparation input",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn reference(&self, name: &str) -> Result<Option<Ref>, Failure> {
+        let filter = name
+            .strip_prefix("refs/")
+            .ok_or_else(|| Failure::new(5, "invalid ref"))?;
+        let page: Page<Ref> = self.get("refs", &[("filter", filter)])?;
+        let mut matched = page
+            .value
+            .into_iter()
+            .filter(|reference| reference.name == name);
+        let first = matched.next();
+        if matched.next().is_some()
+            || first.as_ref().is_some_and(|r| {
+                r.object_id.len() != 40 || !r.object_id.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err(Failure::new(5, "invalid Azure ref result"));
+        }
+        Ok(first)
+    }
+
+    fn head(&self, name: &str) -> Result<Option<String>, Failure> {
+        Ok(self.reference(name)?.map(|r| r.object_id))
+    }
+
+    fn reserve(&self, source: &str, base: &str, bot: &str) -> Result<(), Failure> {
+        if self.reference(source)?.is_none() {
+            let result=self.post("refs",&serde_json::json!([{"name":source,"oldObjectId":"0000000000000000000000000000000000000000","newObjectId":base}]))?;
+            let ok=result["value"].as_array().is_some_and(|rows|matches!(&rows[..],[r] if r["success"]==true && r["name"]==source && r["newObjectId"]==base));
+            if !ok {
+                return Err(Failure::new(
+                    5,
+                    "Azure branch reservation conflicted; rerun to reconcile",
+                ));
+            }
+        }
+        let owned = self.reference(source)?.is_some_and(|r| {
+            r.object_id == base && r.creator.is_some_and(|c| c.id.eq_ignore_ascii_case(bot))
+        });
+        if !owned {
+            return Err(Failure::new(
+                5,
+                "source branch reservation is foreign or has moved",
+            ));
+        }
+        Ok(())
+    }
+    pub(super) fn observe(
+        &self,
+        base: &str,
+        source: &str,
+        expected: &str,
+    ) -> Result<Observation, Failure> {
+        let base_head = self
+            .head(base)?
+            .ok_or_else(|| Failure::new(5, "Azure target branch does not exist"))?;
+        if !base_head.eq_ignore_ascii_case(expected) {
+            return Err(Failure::new(
+                5,
+                "Azure base advanced; regenerate the plan and patch",
+            ));
+        }
+        let source_head = self.head(source)?;
+        let page: Page<Pull> = self.get(
+            "pullrequests",
+            &[
+                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.targetRefName", base),
+                ("searchCriteria.status", "active"),
+            ],
+        )?;
+        let active_pull_request = match &page.value[..] {
+            [] => None,
+            [pr] if pr.source_ref_name == source
+                && pr.target_ref_name == base
+                && pr.status == "active"
+                && pr.pull_request_id > 0
+                && source_head.is_some() =>
+            {
+                Some(pr.pull_request_id)
+            }
+            _ => return Err(Failure::new(5, "conflicting Azure pull request state")),
+        };
+        Ok(Observation {
+            base_head,
+            source_head,
+            active_pull_request,
+        })
+    }
+}
+
+impl Remote {
+    fn assert_bot(&self, bot: &str) -> Result<(), Failure> {
+        let data: serde_json::Value = self.get_url(
+            &format!("{}/_apis/connectionData", self.organization),
+            "7.1-preview.1",
+            &[],
+        )?;
+        if !data
+            .pointer("/authenticatedUser/id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case(bot))
+        {
+            return Err(Failure::new(
+                5,
+                "authenticated Azure identity differs from configured bot",
+            ));
+        }
+        Ok(())
+    }
+
+    fn history(&self, source: &str, base: &str, bot: &str) -> Result<Option<u64>, Failure> {
+        let page: Page<serde_json::Value> = self.get(
+            "pullrequests",
+            &[
+                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.status", "all"),
+            ],
+        )?;
+        let mut active = None;
+        for pr in page.value {
+            if pr["sourceRefName"] != source
+                || pr["targetRefName"] != base
+                || !pr
+                    .pointer("/createdBy/id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| id.eq_ignore_ascii_case(bot))
+            {
+                return Err(Failure::new(
+                    5,
+                    "existing Azure pull request belongs to another identity or target",
+                ));
+            }
+            match pr["status"].as_str() {
+                Some("active") if active.is_none() => {
+                    let id = pr["pullRequestId"]
+                        .as_u64()
+                        .filter(|v| *v > 0)
+                        .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
+                    active = Some(id);
+                }
+                Some("completed") => {}
+                Some("abandoned") => {
+                    return Err(Failure::new(
+                        5,
+                        "Azure update PR was abandoned; review before reopening",
+                    ));
+                }
+                _ => return Err(Failure::new(5, "ambiguous Azure PR history")),
+            }
+        }
+        Ok(active)
+    }
+
+    fn verify_tip(
+        &self,
+        source: &str,
+        head: &str,
+        marker: &str,
+        bot: &str,
+        base: &str,
+    ) -> Result<(), Failure> {
+        let pushes: Page<serde_json::Value> = self.get(
+            "pushes",
+            &[
+                ("searchCriteria.refName", source),
+                ("searchCriteria.includeRefUpdates", "true"),
+                ("$top", "1"),
+            ],
+        )?;
+        let [push] = &pushes.value[..] else {
+            return Err(Failure::new(5, "missing Azure source ownership evidence"));
+        };
+        let by_bot = push
+            .pointer("/pushedBy/id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case(bot));
+        let exact_ref = push["refUpdates"].as_array().is_some_and(|refs| {
+            refs.iter()
+                .any(|r| r["name"] == source && r["newObjectId"] == head)
+        });
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        if !by_bot
+            || !exact_ref
+            || commit["commitId"] != head
+            || commit["parents"] != serde_json::json!([base])
+            || commit["comment"].as_str().map(str::trim_end) != Some(marker)
+        {
+            return Err(Failure::new(
+                5,
+                "source branch contains changes outside the verified update; review before refreshing",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(
+        &self,
+        bot: &str,
+        base: &str,
+        source: &str,
+        report: &super::pr_context::Prepared,
+        draft: &serde_json::Value,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<serde_json::Value, Failure> {
+        self.assert_bot(bot)?;
+        self.verify_files(report)?;
+        let pr = self.history(source, base, bot)?;
+        let state = self.observe(base, source, &report.base_revision)?;
+        let marker = format!(
+            "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
+            report.base_revision, report.patch_sha256
+        );
+        let head = if let Some(head) = state.source_head.filter(|id| id != &report.base_revision) {
+            self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
+            head
+        } else {
+            if pr.is_some() {
+                return Err(Failure::new(5, "active PR lost its source branch"));
+            }
+            self.reserve(source, &report.base_revision, bot)?;
+            if self.head(base)?.as_deref() != Some(&report.base_revision) {
+                return Err(Failure::new(5, "Azure base changed before push"));
+            }
+            let edits: Vec<_>=changes.iter().map(|(path,content)|serde_json::json!({"changeType":"edit","item":{"path":format!("/{}",path.display())},"newContent":{"content":content,"contentType":"rawtext"}})).collect();
+            let pushed=self.post("pushes",&serde_json::json!({"refUpdates":[{"name":source,"oldObjectId":report.base_revision}],"commits":[{"comment":marker,"changes":edits}]}))?;
+            let head = pushed
+                .pointer("/commits/0/commitId")
+                .and_then(|v| v.as_str())
+                .filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| {
+                    Failure::new(5, "Azure push outcome unconfirmed; rerun to reconcile")
+                })?;
+            self.verify_tip(source, head, &marker, bot, &report.base_revision)?;
+            head.to_owned()
+        };
+        let checked = self.observe(base, source, &report.base_revision)?;
+        if checked.source_head.as_deref() != Some(&head) {
+            return Err(Failure::new(
+                5,
+                "Azure source changed before PR publication",
+            ));
+        }
+        let (id, outcome) = if let Some(id) = self.history(source, base, bot)? {
+            (id, "unchanged")
+        } else {
+            let result = self.post("pullrequests", draft)?;
+            let id = result["pullRequestId"]
+                .as_u64()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| {
+                    Failure::new(5, "Azure PR creation unconfirmed; rerun to reconcile")
+                })?;
+            (id, "created")
+        };
+        let confirmed = self.observe(base, source, &report.base_revision)?;
+        if confirmed.active_pull_request != Some(id)
+            || confirmed.source_head.as_deref() != Some(&head)
+        {
+            return Err(Failure::new(
+                5,
+                "Azure PR state changed during reconciliation",
+            ));
+        }
+        Ok(
+            serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":report.base_revision,"source_ref":source,"source_head":head}),
+        )
+    }
+}

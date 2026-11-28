@@ -1,0 +1,68 @@
+# Copy into the target repository. Authorize this pipeline to use the named
+# federated service connection and the pipeline producing the verified artifact.
+trigger: none
+pr: none
+
+parameters:
+  - name: operation
+    displayName: Azure Repos operation
+    type: string
+    default: inspect
+    values: [inspect, publish]
+
+resources:
+  pipelines:
+    - pipeline: preparation
+      source: upkeep-prepare
+      branch: refs/heads/main
+      trigger: none
+
+pool:
+  vmImage: ubuntu-24.04
+
+steps:
+  - checkout: self
+    persistCredentials: false
+
+  - download: preparation
+    artifact: upkeep-delivery
+
+  - task: AzureCLI@3
+    displayName: Run Upkeep against Azure Repos
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['resources.pipeline.preparation.sourceBranch'], 'refs/heads/main'))
+    inputs:
+      connectionType: azureDevOps
+      azureDevOpsServiceConnection: upkeep-federated
+      scriptType: bash
+      scriptLocation: inlineScript
+      useGlobalConfig: false
+      visibleAzLogin: false
+      inlineScript: |
+        set -euo pipefail
+        set +x
+        [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+        docker pull "$UPKEEP_IMAGE"
+        UPKEEP_AZURE_TOKEN="$(az account get-access-token \
+          --resource 499b84ac-1321-427f-aa17-267ca6975798 \
+          --query accessToken --output tsv --only-show-errors)"
+        test -n "$UPKEEP_AZURE_TOKEN"
+        export UPKEEP_AZURE_TOKEN
+        trap 'unset UPKEEP_AZURE_TOKEN' EXIT
+        case "$OPERATION" in
+          inspect) action=(azure-preview --inspect) ;;
+          publish) action=(azure-publish) ;;
+          *) exit 2 ;;
+        esac
+        docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+          --env UPKEEP_AZURE_TOKEN --env UPKEEP_AZURE_REPOSITORY_ID --env UPKEEP_AZURE_BOT_ID \
+          --mount "type=bind,src=$SETTINGS,dst=/workspace/.upkeep/azure.json,readonly" \
+          --mount "type=bind,src=$ARTIFACT,dst=/evidence,readonly" \
+          "$UPKEEP_IMAGE" "${action[@]}" \
+          --report /evidence/prepared.json --patch /evidence/update.patch
+    env:
+      OPERATION: ${{ parameters.operation }}
+      UPKEEP_AZURE_BOT_ID: $(UpkeepAzureBotId)
+      UPKEEP_IMAGE: $(UpkeepImage)
+      UPKEEP_AZURE_REPOSITORY_ID: $(Build.Repository.ID)
+      SETTINGS: $(Build.SourcesDirectory)/.upkeep/azure.json
+      ARTIFACT: $(Pipeline.Workspace)/preparation/upkeep-delivery

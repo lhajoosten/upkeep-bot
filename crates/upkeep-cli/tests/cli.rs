@@ -509,3 +509,19 @@ fn cli_replays_the_three_registry_http_contracts() {
         });
     }
 }
+
+#[test]
+fn azure_publish_rejects_an_inspection_request_during_argument_parsing() {
+    let result = cargo_bin_cmd!("upkeep")
+        .args([
+            "azure-publish",
+            "--inspect",
+            "--patch",
+            "patch",
+            "--report",
+            "report",
+        ])
+        .assert()
+        .code(2);
+    assert!(String::from_utf8_lossy(&result.get_output().stderr).contains("--inspect"));
+}

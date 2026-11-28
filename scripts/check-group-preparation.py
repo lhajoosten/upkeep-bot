@@ -2,6 +2,9 @@
 
 import argparse
 import json
+import http.server
+import threading
+import urllib.parse
 import os
 from pathlib import Path
 import subprocess
@@ -26,7 +29,52 @@ def wheel(index, name, version):
         page.write(f'<a href="{filename}">{filename}</a>\n')
 
 
-def rehearse(cli, image, root):
+def inspect_azure(delivery, target, source, base, repo):
+    requests = []
+
+    class Azure(http.server.BaseHTTPRequestHandler):
+        head = base
+
+        def do_GET(self):
+            url = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(url.query)
+            requests.append((url.path, query, self.headers.get("Authorization")))
+            if url.path.endswith("/refs"):
+                name = "refs/" + query["filter"][0]
+                rows = [{"name": name, "objectId": self.head if name == "refs/heads/main" else "a"*40}]
+            else:
+                rows = [{"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}]
+            body = json.dumps({"count":len(rows),"value":rows}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Azure) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            command = [*delivery, "--inspect", "--replay-port", str(server.server_port)]
+            env = dict(os.environ, UPKEEP_AZURE_TOKEN="fixture-must-stay-local")
+            observed = json.loads(run(*command, cwd=repo, env=env))["observation"]
+            assert observed == {"base_head":base,"source_head":"a"*40,"active_pull_request":17}
+            prefix = "/{organization}/{project_id}/_apis/git/repositories/{repository_id}/".format(**target)
+            assert [path for path, _, _ in requests] == [prefix+"refs",prefix+"refs",prefix+"pullrequests"]
+            assert all(auth is None and query["api-version"] == ["7.1"] for _,query,auth in requests)
+            assert requests[-1][1]["searchCriteria.sourceRefName"] == [source]
+            Azure.head = "f"*40
+            changed = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+            assert changed.returncode == 5 and "base advanced" in changed.stderr
+            assert len(requests) == 4
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def rehearse(cli, image, root, delivery_image=None):
     cache = root / "cache"
     index = cache / "index"
     index.mkdir(parents=True)
@@ -73,6 +121,40 @@ def rehearse(cli, image, root):
     assert preview["title"] == "Update dependency group tools"
     assert preview["body"].count("Release notes unavailable") == 3
     assert "Offline resolution verified" in preview["body"]
+    azure_target = root / "azure-target.json"
+    target = {"organization":"fixture","project_id":"00000000-0000-4000-8000-000000000001",
+              "repository_id":"00000000-0000-4000-8000-000000000002","branch":"main"}
+    azure_target.write_text(json.dumps(target))
+    delivery = [cli, "azure-preview", "--report", report_file, "--patch", output, "--target", azure_target]
+    request = json.loads(run(*delivery, cwd=repo))
+    assert request == json.loads(run(*delivery, cwd=repo))
+    assert request["files"] == ["a/pyproject.toml", "a/uv.lock", "b/pyproject.toml", "b/uv.lock"]
+    evidence = json.loads(report_file.read_text())
+    altered = root / "incorrect-base.json"
+    evidence["files"]["b/uv.lock"]["before"] = "0"*64
+    altered.write_text(json.dumps(evidence))
+    bad_base = subprocess.run([cli,"azure-preview","--report",altered,"--patch",output,"--target",azure_target],
+                              cwd=repo, capture_output=True, text=True)
+    assert bad_base.returncode == 5 and "committed base" in bad_base.stderr
+    assert request["expected_base"] == run("git","rev-parse","HEAD",cwd=repo).strip()
+    assert request["pull_request"]["title"] == preview["title"]
+    assert request["pull_request"]["description"] == preview["body"]
+    assert request["pull_request"]["isDraft"] and request["pull_request"]["targetRefName"] == "refs/heads/main"
+    branch = request["pull_request"]["sourceRefName"]
+    assert branch.startswith("refs/heads/upkeep/")
+    inspect_azure(delivery, target, branch, request["expected_base"], repo)
+    if delivery_image:
+        from runpy import run_path
+        publish = run_path(str(Path(__file__).with_name("rehearse_azure_publish.py")))["publish"]
+        directory = root / "delivery"
+        directory.mkdir()
+        patch = directory / "update.patch"
+        cmd = [*prepare[:-1], patch, "--delivery-report"]
+        (directory / "prepared.json").write_text(run(*cmd,cwd=repo))
+        publish(delivery_image,directory,repo,azure_target,request,patch)
+    target["branch"] = "release/maintenance"
+    azure_target.write_text(json.dumps(target))
+    assert json.loads(run(*delivery, cwd=repo))["pull_request"]["sourceRefName"] != branch
     template = root / "template.json"
     template.write_text(json.dumps({"title": "deps - {{summary}}", "body": "{{validation}}\n{{updates}}"}))
     assert json.loads(run(*render, "--template", template, cwd=repo))["title"] == "deps - Update dependency group tools"
@@ -102,7 +184,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--resolver-image", required=True, help="local sha256 image ID with uv and UV_DEFAULT_INDEX=file:///seed/index")
+    parser.add_argument("--delivery-image", help="locally built Upkeep image for the Azure publication rehearsal")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        rehearse(args.cli.resolve(), args.resolver_image, Path(temporary))
+        rehearse(args.cli.resolve(), args.resolver_image, Path(temporary), args.delivery_image)
     print("Grouped resolution, rollback, and patch application passed.")

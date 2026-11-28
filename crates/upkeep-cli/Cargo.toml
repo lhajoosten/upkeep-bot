@@ -10,6 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+ureq.workspace = true
 upkeep-edit.workspace = true
 cap-std.workspace = true
 ring.workspace = true

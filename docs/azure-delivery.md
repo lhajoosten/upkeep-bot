@@ -1,0 +1,38 @@
+# Azure Repos delivery preview
+
+Use a trusted preparation report and its patch to preview the Azure draft pull request. The command runs offline and requires no credentials. Store the target descriptor in operator-controlled configuration. Use the project and repository GUIDs so renames preserve the target identity.
+
+```json
+{
+  "organization": "example",
+  "project_id": "00000000-0000-4000-8000-000000000001",
+  "repository_id": "00000000-0000-4000-8000-000000000002",
+  "branch": "main"
+}
+```
+
+```sh
+upkeep azure-preview --target azure-target.json \
+  --report /tmp/tools-prepared.json --patch /tmp/tools.patch
+```
+
+The output includes the expected base commit, verified patch digest, REST endpoint and proposed draft fields. The branch name is derived from the organization, project ID, repository ID, base branch and logical update identity. Group membership and target versions can change while retaining the same source branch. Preview checks that the description fits the Azure limit of 4,000 UTF-16 code units. For a large update group, pass a shorter PR template with `--template` or split the group before publishing. The report describes local intent. Select remote inspection to check the current branch pair. [Azure Repos create pull request API](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/create?view=azure-devops-rest-7.1)
+
+Add `--inspect` to read the target and source refs and look for an active PR for that exact branch pair. Supply a repository-scoped read token from the runner through `UPKEEP_AZURE_TOKEN`. The adapter calls the fixed Azure DevOps HTTPS origin, disables redirects and applies time and response-size limits. A moved base requires preparation against the new revision. An observed PR or source branch still requires ownership verification before publication.
+
+Run the preview from a checkout containing the recorded base commit or pass `--path CHECKOUT`. The CLI checks the original file digests against Git blobs, applies the patch in a temporary index and verifies the resulting bytes and changed paths against the preparation report. The preview lists those paths. Regenerate older reports that lack file digests before using them for delivery.
+
+## Azure Pipelines with Microsoft Entra workload identity federation
+
+Put the target descriptor above in `.upkeep/azure.json` on the protected branch. The container discovers this file in its working directory. Configure a pipeline variable named `UpkeepImage` with the immutable digest of an Upkeep build containing the Azure commands. The example pulls that digest and mounts the settings and preparation artifact read-only. It checks the target repository ID against the pipeline's built-in repository ID. [Manual pipeline example](../examples/azure-pipelines/upkeep.yml)
+
+1. Add the Entra service principal or user-assigned managed identity to the Azure DevOps organization connected to its tenant. Assign Basic access, project membership and Read on the target repository for inspection. [Azure DevOps identity setup](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/service-principal-managed-identity?view=azure-devops)
+2. In Project settings → Service connections, create a connection of type **Azure DevOps**. Select the identity and name the connection `upkeep-federated`, or change `azureDevOpsServiceConnection` in the example to match. Complete the federated credential setup and authorize the delivery pipeline to use the connection. [Configure the Azure DevOps service connection](https://learn.microsoft.com/en-us/azure/devops/pipelines/library/add-devops-entra-service-connection?view=azure-devops)
+3. From a trusted preparation run, use `prepare --delivery-report --output update.patch` and redirect stdout to `prepared.json`. Publish those two files as a restricted pipeline artifact named `upkeep-delivery`. The delivery report carries the full text of changed manifests and lockfiles. Set the example's pipeline resource to that producer and select the intended run on manual dispatch.
+4. The AzureCLI@3 task requests a short-lived Entra access token for Azure DevOps, resource ID `499b84ac-1321-427f-aa17-267ca6975798`. Docker passes it through the environment to Upkeep, which uses HTTPS bearer authentication. Only the runner needs Azure CLI. The container needs the two artifact files and repository settings. [Azure CLI task](https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/azure-cli-v3?view=azure-pipelines)
+
+Run the credentialed job from trusted pipeline YAML and settings. Keep access to the pipeline resource and service connection scoped to the authorized pipeline. The sample defaults to inspection. Choose `publish` explicitly to create a draft PR. Set the protected pipeline variable `UpkeepAzureBotId` to the authenticated Azure DevOps identity GUID for that service connection. This is the ID returned by Azure DevOps connection data, which is separate from the Entra application client ID. Upkeep verifies the identity before writing.
+
+For publication grant the service principal **Read**, **Create branch**, **Contribute** on bot-owned branches and **Contribute to pull requests** for the target repository. Keep the base branch protected. Upkeep sends the verified files in a single commit to the deterministic source branch and creates a draft PR. Rerunning after an interrupted PR creation reuses the verified push. A changed or foreign branch, abandoned PR, or advanced base needs review. Changing the contents of an already prepared source branch is a separate reconciliation case.
+
+Configure branch control on the federated service connection for the protected pipeline and producer branch. The sample also checks the selected checkout and preparation run are on `refs/heads/main`. Use a project-scoped Azure DevOps identity with the required rights on the intended repository and reserve `refs/heads/upkeep/` for that identity. Keep the image digest and bot identity in protected pipeline configuration. Inspect mode can use a separate read-only identity.

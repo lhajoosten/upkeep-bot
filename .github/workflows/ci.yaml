@@ -96,6 +96,7 @@ jobs:
           version=$(PYTHONPATH=scripts python3 -B -c 'from container_release import cli_version; print(cli_version())')
           docker build --platform linux/amd64 --provenance=false --tag upkeep-candidate:release .
           bash scripts/check-container.sh upkeep-candidate:release "$version"
+          python3 scripts/rehearse_azure_publish.py upkeep-candidate:release
 
   quality:
     needs: [plan, rust, container]

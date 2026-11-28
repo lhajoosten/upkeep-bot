@@ -11,12 +11,22 @@ use upkeep_core::Dependency;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Prepared {
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<PathBuf, FileEvidence>,
     pub schema_version: u32,
     pub base_revision: String,
     pub patch_sha256: String,
     pub resolver_image: String,
     pub update_group: Option<String>,
     pub updates: Vec<Member>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct FileEvidence {
+    pub before: String,
+    pub after: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,7 +47,7 @@ pub(super) struct Args {
     report: PathBuf,
     /// Verified Git patch emitted by the same run.
     #[arg(long)]
-    patch: PathBuf,
+    pub(super) patch: PathBuf,
     /// Optional repository JSON template containing title and body strings.
     #[arg(long)]
     template: Option<PathBuf>,
@@ -50,7 +60,7 @@ struct Template {
     body: String,
 }
 
-fn read(path: &Path, limit: usize) -> Result<Vec<u8>, Failure> {
+pub(super) fn read(path: &Path, limit: usize) -> Result<Vec<u8>, Failure> {
     let invalid = || Failure::new(5, "cannot read a bounded regular input file");
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
         return Err(invalid());
@@ -119,7 +129,7 @@ fn expand(template: &str, fields: &[(&str, &str)]) -> Result<String, Failure> {
     Ok(out)
 }
 
-pub(super) fn run(args: Args) -> Result<(), Failure> {
+pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure> {
     let report: Prepared = serde_json::from_slice(&read(&args.report, 32 * 1024 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid preparation report"))?;
     let patch = read(&args.patch, 32 * 1024 * 1024)?;
@@ -133,8 +143,8 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
             "preparation evidence and patch do not match",
         ));
     }
-    let template = match args.template {
-        Some(path) => serde_json::from_slice(&read(&path, 64 * 1024)?)
+    let template = match &args.template {
+        Some(path) => serde_json::from_slice(&read(path, 64 * 1024)?)
             .map_err(|_| Failure::new(5, "invalid PR template"))?,
         None => Template {
             title: "{{summary}}".into(),
@@ -196,6 +206,11 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     if title.trim().is_empty() || title.chars().any(char::is_control) || body.trim().is_empty() {
         return Err(Failure::new(5, "invalid rendered title or body"));
     }
+    Ok((report, title, body))
+}
+
+pub(super) fn run(args: Args) -> Result<(), Failure> {
+    let (_, title, body) = render(&args)?;
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &serde_json::json!({"title":title,"body":body}))
         .map_err(|_| Failure::new(1, "cannot write PR preview"))?;

@@ -13,3 +13,7 @@ For #21, individual npm and Python changes passed offline resolver rehearsals fo
 Grouped preparation for #21 and #24 passed a reproducible two-project uv rehearsal. The group contained two exact declarations and one range. An unavailable wheel in the second project blocked the group and preserved both checkouts. After seeding the wheel, one patch applied cleanly and all three resolved versions matched the group. Platform PR reconciliation remains open.
 
 For #22, the public CLI rendered default and custom PR text from an actual grouped preparation report and patch. The rehearsal rejected a modified patch and an unknown template placeholder. Advisory context depends on #25 and publication depends on #23.
+
+For #23, the Azure preview reuses verified PR rendering and binds its draft request to an explicit Azure repository, base branch and logical update identity. Remote ownership checks, branch writes, retry recovery and PR reconciliation remain open.
+
+For #23 the locally built Upkeep image consumed repository settings and a verified delivery report without Git or Azure CLI in the container. A loopback Azure Repos rehearsal confirmed branch reservation, exact file contents, recovery after an interrupted PR request, duplicate suppression and rejection of a foreign branch head. The manual pipeline pulls a digest-pinned image and passes an Entra bearer token obtained through a workload identity federation service connection. A live tenant exchange and safe refresh of a changed update remain outstanding.
