@@ -62,3 +62,35 @@ fn rejects_ambiguous_left_hyphens_invalid_branches_and_oversized_ranges() {
     );
     assert!(Config::parse(&config).is_ok());
 }
+
+#[test]
+fn rejects_invalid_tilde_operators_and_unicode_hyphen_bypasses() {
+    for range in [
+        "~=>1.2.3",
+        "~>>1.2.3",
+        "~==>1.2.3",
+        "~ =>1.2.3",
+        "~> =>1.2.3",
+        "1.x.3\u{feff}-\u{feff}2",
+        "1.x.3\u{feff}- 2",
+        "1.x.3 -\u{feff}2",
+    ] {
+        let config = format!(
+            "version: 1\nexceptions:\n  r:\n    ecosystem: npm\n    package: JSONStream\n    reason: Test\n    block: '{range}'\n"
+        );
+        assert!(Config::parse(&config).is_err(), "{range:?}");
+    }
+    for range in [
+        "~>=1.2.3",
+        "~=1.2.3",
+        "~>1.2.3",
+        "~> >1.2.3",
+        "~> =1.2.3",
+        "1.x.x\u{feff}-\u{feff}2",
+    ] {
+        let config = format!(
+            "version: 1\nexceptions:\n  r:\n    ecosystem: npm\n    package: JSONStream\n    reason: Test\n    block: '{range}'\n"
+        );
+        assert!(Config::parse(&config).is_ok(), "{range:?}");
+    }
+}

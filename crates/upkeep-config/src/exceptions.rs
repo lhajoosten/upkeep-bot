@@ -39,7 +39,27 @@ impl NpmRange {
             return None;
         }
         for branch in input.split("||") {
-            let tokens: Vec<_> = branch.split_whitespace().collect();
+            // Match js-semver's ECMAScript whitespace normalization, including BOM.
+            let tokens: Vec<_> = branch
+                .split(|ch: char| (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}')
+                .filter(|token| !token.is_empty())
+                .collect();
+            for (index, token) in tokens.iter().enumerate() {
+                if let Some(operand) = token.strip_prefix('~') {
+                    // npm allows at most one `>` before any `=` in each token.
+                    let invalid = |s: &str| {
+                        let prefix = s.trim_start_matches('>');
+                        s.len() - prefix.len() > 1
+                            || prefix.trim_start_matches('=').starts_with('>')
+                    };
+                    if invalid(operand)
+                        || (matches!(*token, "~" | "~>")
+                            && tokens.get(index + 1).is_some_and(|next| invalid(next)))
+                    {
+                        return None;
+                    }
+                }
+            }
             for pair in tokens.windows(2) {
                 if pair[1] != "-" {
                     continue;
