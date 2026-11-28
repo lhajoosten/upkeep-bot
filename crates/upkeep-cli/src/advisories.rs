@@ -132,6 +132,7 @@ struct Finding {
     installed_version: String,
     advisory: String,
     reported_fixes: BTreeSet<String>,
+    fix_evidence: &'static str,
     match_status: &'static str,
     location: Option<String>,
 }
@@ -191,10 +192,16 @@ fn inspect_result(
             diagnostics.insert((result.target.clone(), "finding_without_unique_resolution"));
         }
         let mut fixes = BTreeSet::new();
+        let mut fix_evidence = "none_reported";
         if !vuln.fixed_version.trim().is_empty() {
+            fix_evidence = "reported";
             for fix in vuln.fixed_version.split(',').map(str::trim) {
-                version(ecosystem, fix)?;
-                fixes.insert(fix.to_owned());
+                if version(ecosystem, fix).is_ok() {
+                    fixes.insert(fix.to_owned());
+                } else {
+                    fix_evidence = "incomplete";
+                    diagnostics.insert((result.target.clone(), "unrecognized_fix_version"));
+                }
             }
         }
         findings.insert(Finding {
@@ -204,6 +211,7 @@ fn inspect_result(
             installed_version: vuln.installed_version,
             advisory: vuln.id,
             reported_fixes: fixes,
+            fix_evidence,
             match_status: status,
             location,
         });

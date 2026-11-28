@@ -35,6 +35,15 @@ fn matches_direct_and_transitive_findings_and_reports_stale_coverage() {
         report["findings"][1]["reported_fixes"],
         json!(["1.3.0", "2.1.0"])
     );
+    result["Vulnerabilities"][0]["FixedVersion"] =
+        json!("1.3.0, https://example.invalid/raw-value");
+    let incomplete = inspect(dir.path(), result.clone(), 4);
+    assert_eq!(incomplete["findings"][1]["fix_evidence"], "incomplete");
+    assert_eq!(
+        incomplete["findings"][1]["reported_fixes"],
+        json!(["1.3.0"])
+    );
+    assert!(!incomplete.to_string().contains("raw-value"));
     result["Vulnerabilities"] = json!([]);
     assert_eq!(
         inspect(dir.path(), result.clone(), 0)["findings"],
