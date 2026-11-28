@@ -96,26 +96,7 @@ fn execute(args: Args, operation: Operation) -> Result<serde_json::Value, Failur
     let target_path = args
         .target
         .unwrap_or_else(|| args.path.join(".upkeep/azure.json"));
-    let mut target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
-        .map_err(|_| Failure::new(5, "invalid Azure delivery target"))?;
-    if target.organization.is_empty()
-        || target.organization.len() > 50
-        || !target
-            .organization
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        || !guid(&target.project_id)
-        || !guid(&target.repository_id)
-        || !branch_name(&target.branch)
-    {
-        return Err(Failure::new(
-            5,
-            "invalid Azure organization, project ID, repository ID or base branch",
-        ));
-    }
-    target.organization.make_ascii_lowercase();
-    target.project_id.make_ascii_lowercase();
-    target.repository_id.make_ascii_lowercase();
+    let target = parse_target(&pr_context::read(&target_path, 64 * 1024)?)?;
     let (report, title, description) = pr_context::render(&args.evidence, Some(4000))?;
     if description.encode_utf16().count() > 4000 {
         return Err(Failure::new(
@@ -240,6 +221,66 @@ fn execute(args: Args, operation: Operation) -> Result<serde_json::Value, Failur
     Ok(preview)
 }
 
+fn parse_target(bytes: &[u8]) -> Result<Target, Failure> {
+    let mut target: Target = serde_json::from_slice(bytes)
+        .map_err(|_| Failure::new(5, "invalid Azure delivery target"))?;
+    if target.organization.is_empty()
+        || target.organization.len() > 50
+        || !target
+            .organization
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !guid(&target.project_id)
+        || !guid(&target.repository_id)
+        || !branch_name(&target.branch)
+    {
+        return Err(Failure::new(
+            5,
+            "invalid Azure organization, project ID, repository ID or base branch",
+        ));
+    }
+    target.organization.make_ascii_lowercase();
+    target.project_id.make_ascii_lowercase();
+    target.repository_id.make_ascii_lowercase();
+    Ok(target)
+}
+
+pub(super) fn validate_target(bytes: &[u8]) -> Result<(), Failure> {
+    let target = parse_target(bytes)?;
+    if target.branch != "main" {
+        return Err(Failure::new(
+            5,
+            "fixed Azure pipeline requires the main branch",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn preflight(
+    target: PathBuf,
+    path: PathBuf,
+    report: PathBuf,
+    patch: PathBuf,
+) -> Result<String, Failure> {
+    let result = execute(
+        Args {
+            target: Some(target),
+            path,
+            replay_port: None,
+            evidence: pr_context::Args {
+                report,
+                patch,
+                template: None,
+            },
+        },
+        Operation::OfflinePreview,
+    )?;
+    result["pull_request"]["sourceRefName"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(5, "invalid Azure run candidate identity"))
+}
+
 /// Run a fixed set of independently prepared candidates against one target.
 #[derive(ClapArgs)]
 pub(super) struct RunArgs {
@@ -254,23 +295,23 @@ pub(super) struct RunArgs {
     replay_port: Option<u16>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct RunManifest {
-    target: PathBuf,
-    target_sha256: String,
-    path: PathBuf,
-    creation_budget: usize,
-    candidates: Vec<RunCandidate>,
+pub(super) struct RunManifest {
+    pub(super) target: PathBuf,
+    pub(super) target_sha256: String,
+    pub(super) path: PathBuf,
+    pub(super) creation_budget: usize,
+    pub(super) candidates: Vec<RunCandidate>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct RunCandidate {
-    report: PathBuf,
-    report_sha256: String,
-    patch: PathBuf,
-    patch_sha256: String,
+pub(super) struct RunCandidate {
+    pub(super) report: PathBuf,
+    pub(super) report_sha256: String,
+    pub(super) patch: PathBuf,
+    pub(super) patch_sha256: String,
 }
 
 pub(super) fn run_once(args: RunArgs) -> Result<(), Failure> {
