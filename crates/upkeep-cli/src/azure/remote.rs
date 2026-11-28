@@ -8,6 +8,38 @@ pub(super) struct Remote {
     repository: String,
     bearer: Option<String>,
     organization: String,
+    repository_id: String,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Ledger {
+    held: Option<String>,
+    ready: bool,
+    slots: std::collections::BTreeMap<String, Option<u64>>,
+}
+
+struct Guard<'a> {
+    name: &'a str,
+    bot: &'a str,
+    base: &'a str,
+    head: String,
+    token: String,
+    ledger: Ledger,
+    limit: Option<u32>,
+}
+
+fn ledger_marker(ledger: &Ledger) -> Result<String, Failure> {
+    let json = serde_json::to_string(ledger)
+        .map_err(|_| Failure::new(5, "invalid coordination ledger"))?;
+    Ok(format!(
+        "Upkeep coordination v2: {json} {}",
+        if ledger.held.is_some() {
+            "held"
+        } else {
+            "free"
+        }
+    ))
 }
 
 #[derive(Deserialize)]
@@ -120,6 +152,7 @@ impl Remote {
                 target.organization, target.project_id, target.repository_id
             ),
             organization: format!("{origin}/{}", target.organization),
+            repository_id: target.repository_id.clone(),
             bearer,
         })
     }
@@ -764,9 +797,24 @@ impl Remote {
             .to_owned();
         let valid_marker = marker == "Upkeep coordination v1: free"
             || marker
-                .strip_prefix("Upkeep coordination v1: held ")
-                .is_some_and(|token| {
-                    token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
+                .strip_prefix("Upkeep coordination v2: ")
+                .and_then(|json| {
+                    json.strip_suffix(" free")
+                        .or_else(|| json.strip_suffix(" held"))
+                })
+                .and_then(|json| serde_json::from_str::<Ledger>(json).ok())
+                .is_some_and(|ledger| {
+                    ledger.slots.len() <= 100
+                        && ledger.held.as_ref().is_none_or(|token| {
+                            token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                        && ledger.slots.iter().all(|(source, id)| {
+                            source.starts_with("refs/heads/upkeep/")
+                                && source.len() == 50
+                                && source[18..].bytes().all(|b| b.is_ascii_hexdigit())
+                                && id.is_none_or(|id| id > 0)
+                        })
+                        && ledger_marker(&ledger).is_ok_and(|canonical| canonical == marker)
                 });
         if !push
             .pointer("/pushedBy/id")
@@ -855,18 +903,63 @@ impl Remote {
         Ok(new)
     }
 
-    fn capacity_available(
-        &self,
-        base: &str,
-        source: &str,
-        bot: &str,
-        limit: u32,
-    ) -> Result<bool, Failure> {
+    fn persist_guard(&self, guard: &mut Guard<'_>) -> Result<(), Failure> {
+        let marker = ledger_marker(&guard.ledger)?;
+        guard.head = self.coordination_push(guard.name, &guard.head, &marker, guard.bot)?;
+        Ok(())
+    }
+
+    fn admit(&self, guard: &mut Guard<'_>, source: &str, reserve: bool) -> Result<bool, Failure> {
+        let Some(limit) = guard.limit else {
+            return Ok(true);
+        };
+        if guard.ledger.slots.values().any(Option::is_none) {
+            return Err(Failure::new(
+                5,
+                "pending Azure publication requires operator recovery",
+            ));
+        }
+        let mut active = std::collections::BTreeMap::new();
+        let mut retired = Vec::new();
+        for (name, id) in &guard.ledger.slots {
+            let id = id.ok_or_else(|| {
+                Failure::new(5, "pending Azure publication requires operator recovery")
+            })?;
+            let pr: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+            if pr["pullRequestId"] != id
+                || pr["sourceRefName"] != *name
+                || pr["targetRefName"] != guard.base
+                || !pr
+                    .pointer("/createdBy/id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| id.eq_ignore_ascii_case(guard.bot))
+                || pr.get("forkSource").is_some_and(|v| !v.is_null())
+            {
+                return Err(Failure::new(5, "invalid ledger PR identity"));
+            }
+            match pr["status"].as_str() {
+                Some("active" | "abandoned") => {
+                    if active.insert(id, name.clone()).is_some() {
+                        return Err(Failure::new(5, "duplicate coordination PR identity"));
+                    }
+                }
+                Some("completed") => retired.push(name.clone()),
+                _ => return Err(Failure::new(5, "invalid ledger PR status")),
+            }
+        }
+        if !retired.is_empty() {
+            for name in retired {
+                guard.ledger.slots.remove(&name);
+            }
+            self.persist_guard(guard)?;
+        }
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
             &[
-                ("searchCriteria.targetRefName", base),
+                ("searchCriteria.targetRefName", guard.base),
                 ("searchCriteria.status", "active"),
+                ("searchCriteria.creatorId", guard.bot),
+                ("searchCriteria.sourceRepositoryId", &self.repository_id),
                 ("$top", "101"),
             ],
         )?;
@@ -876,9 +969,8 @@ impl Remote {
                 "Azure active PR count exceeds reconciliation limit",
             ));
         }
-        let mut ids = std::collections::BTreeSet::new();
-        let mut sources = std::collections::BTreeSet::new();
-        for pr in &page.value {
+        let mut observed_sources = std::collections::BTreeMap::new();
+        for pr in page.value {
             let name = pr["sourceRefName"]
                 .as_str()
                 .ok_or_else(|| Failure::new(5, "invalid Azure active PR"))?;
@@ -886,10 +978,13 @@ impl Remote {
                 .pointer("/createdBy/id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| Failure::new(5, "invalid Azure active PR owner"))?;
-            if pr["status"] != "active" || pr["targetRefName"] != base {
-                return Err(Failure::new(5, "invalid Azure active PR target"));
+            if pr["status"] != "active"
+                || pr["targetRefName"] != guard.base
+                || !creator.eq_ignore_ascii_case(guard.bot)
+            {
+                return Err(Failure::new(5, "invalid Azure active PR result"));
             }
-            if !name.starts_with("refs/heads/upkeep/") || !creator.eq_ignore_ascii_case(bot) {
+            if !name.starts_with("refs/heads/upkeep/") {
                 continue;
             }
             let id = pr["pullRequestId"]
@@ -897,13 +992,54 @@ impl Remote {
                 .filter(|id| *id > 0)
                 .ok_or_else(|| Failure::new(5, "invalid Azure active PR identity"))?;
             if pr.get("forkSource").is_some_and(|v| !v.is_null())
-                || !ids.insert(id)
-                || !sources.insert(name.to_owned())
+                || pr.pointer("/repository/id").is_some_and(|value| {
+                    !value
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&self.repository_id))
+                })
             {
                 return Err(Failure::new(5, "ambiguous Azure active PR count"));
             }
+            if guard
+                .ledger
+                .slots
+                .get(name)
+                .is_some_and(|known| *known != Some(id))
+                || observed_sources
+                    .insert(name.to_owned(), id)
+                    .is_some_and(|known| known != id)
+            {
+                return Err(Failure::new(5, "conflicting Azure source PR identity"));
+            }
+            if let Some(previous) = active.insert(id, name.to_owned())
+                && previous != name
+            {
+                return Err(Failure::new(5, "duplicate Azure active PR identity"));
+            }
         }
-        Ok(sources.contains(source) || sources.len() < limit as usize)
+        if active.len() >= limit as usize {
+            return Ok(false);
+        }
+        if observed_sources.contains_key(source) {
+            return Err(Failure::new(
+                5,
+                "active PR list conflicts with source history",
+            ));
+        }
+        if guard.ledger.slots.len() >= 100 {
+            return Err(Failure::new(5, "coordination ledger full"));
+        }
+        if reserve {
+            if guard.ledger.slots.contains_key(source) {
+                return Err(Failure::new(
+                    5,
+                    "coordination source slot already occupied; operator review required",
+                ));
+            }
+            guard.ledger.slots.insert(source.to_owned(), None);
+            self.persist_guard(guard)?;
+        }
+        Ok(true)
     }
 
     pub(super) fn publish_coordinated(
@@ -924,10 +1060,39 @@ impl Remote {
         );
         let coordination = coordination.as_str();
         let (old, marker) = self.coordination_tip(coordination, bot)?;
-        if marker != "Upkeep coordination v1: free" {
+        let mut ledger = if marker == "Upkeep coordination v1: free" {
+            if limit.is_some() {
+                return Err(Failure::new(
+                    5,
+                    "initialize a verified v2 coordination ledger before enabling capacity",
+                ));
+            }
+            Ledger::default()
+        } else {
+            serde_json::from_str::<Ledger>(
+                marker
+                    .strip_prefix("Upkeep coordination v2: ")
+                    .and_then(|s| s.strip_suffix(" free").or_else(|| s.strip_suffix(" held")))
+                    .ok_or_else(|| Failure::new(5, "invalid coordination ledger"))?,
+            )
+            .map_err(|_| Failure::new(5, "invalid coordination ledger"))?
+        };
+        if limit.is_some() && !ledger.ready {
+            return Err(Failure::new(
+                5,
+                "initialize a verified v2 coordination ledger before enabling capacity",
+            ));
+        }
+        if ledger.held.is_some() {
             return Err(Failure::new(
                 5,
                 "coordination ref held; operator recovery may be required",
+            ));
+        }
+        if ledger.slots.values().any(Option::is_none) {
+            return Err(Failure::new(
+                5,
+                "pending Azure publication requires operator recovery",
             ));
         }
         let mut random = [0u8; 16];
@@ -935,36 +1100,54 @@ impl Remote {
             .fill(&mut random)
             .map_err(|_| Failure::new(5, "cannot generate coordination token"))?;
         let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let held = format!("Upkeep coordination v1: held {token}");
-        let acquired = self.coordination_push(coordination, &old, &held, bot)?;
-        let marker = format!(
-            "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
-            report.base_revision, report.patch_sha256
-        );
-        let completed = matches!(
-            self.history(source, base, bot, &report.base_revision, &marker)?,
-            Some(PriorPull::Completed { .. })
-        );
-        let available = if completed {
-            None
-        } else {
-            limit
-                .map(|n| self.capacity_available(base, source, bot, n))
-                .transpose()?
+        ledger.held = Some(token.clone());
+        let mut guard = Guard {
+            name: coordination,
+            bot,
+            base,
+            head: old,
+            token,
+            ledger,
+            limit,
         };
-        let result = if available == Some(false) {
-            serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"})
-        } else {
-            self.publish(bot, base, source, report, draft, changes)?
-        };
+        self.persist_guard(&mut guard)?;
+        let result =
+            self.publish_internal(bot, base, source, report, draft, changes, Some(&mut guard))?;
+        if let Some(id) = result.get("pull_request_id").and_then(|id| id.as_u64())
+            && result["result"] != "completed"
+        {
+            if guard
+                .ledger
+                .slots
+                .get(source)
+                .is_some_and(|existing| existing.is_some_and(|existing| existing != id))
+            {
+                return Err(Failure::new(
+                    5,
+                    "coordination source slot conflicts with PR identity",
+                ));
+            }
+            guard.ledger.slots.insert(source.to_owned(), Some(id));
+            self.persist_guard(&mut guard)?;
+        }
+        if guard.ledger.slots.values().any(Option::is_none) {
+            return Err(Failure::new(
+                5,
+                "pending Azure publication requires operator recovery",
+            ));
+        }
         let (current, current_marker) = self.coordination_tip(coordination, bot)?;
-        if current != acquired || current_marker != held {
+        if current != guard.head
+            || current_marker != ledger_marker(&guard.ledger)?
+            || guard.ledger.held.as_deref() != Some(&guard.token)
+        {
             return Err(Failure::new(
                 5,
                 "coordination ownership changed; operator recovery required",
             ));
         }
-        self.coordination_push(coordination, &acquired, "Upkeep coordination v1: free", bot)?;
+        guard.ledger.held = None;
+        self.persist_guard(&mut guard)?;
         Ok(result)
     }
 
@@ -976,6 +1159,20 @@ impl Remote {
         report: &super::pr_context::Prepared,
         draft: &serde_json::Value,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<serde_json::Value, Failure> {
+        self.publish_internal(bot, base, source, report, draft, changes, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_internal(
+        &self,
+        bot: &str,
+        base: &str,
+        source: &str,
+        report: &super::pr_context::Prepared,
+        draft: &serde_json::Value,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        mut guard: Option<&mut Guard<'_>>,
     ) -> Result<serde_json::Value, Failure> {
         self.assert_bot(bot)?;
         self.verify_files(report, None)?;
@@ -1002,6 +1199,14 @@ impl Remote {
         let pr = history()?;
         if let Some(done) = pr.as_ref().and_then(receipt) {
             return done;
+        }
+        if pr.is_none()
+            && let Some(guard) = guard.as_mut()
+            && !self.admit(guard, source, false)?
+        {
+            return Ok(
+                serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"}),
+            );
         }
         let state = self.observe(base, source, &report.base_revision)?;
         let initial_head = match state.source_head {
@@ -1056,7 +1261,19 @@ impl Remote {
         let (id, outcome) = if let Some(PriorPull::Active(id)) = before_create {
             (id, "unchanged")
         } else {
+            if let Some(guard) = guard.as_mut()
+                && !self.admit(guard, source, true)?
+            {
+                return Ok(
+                    serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"}),
+                );
+            }
             let creation = self.post("pullrequests", draft);
+            let creation = if guard.is_some() {
+                Ok(creation?)
+            } else {
+                creation
+            };
             let after_create = history()?;
             if let Some(done) = after_create.as_ref().and_then(receipt) {
                 return done;
