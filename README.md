@@ -69,4 +69,6 @@ Use `upkeep prepare` to produce a verified local Git patch from an individually 
 
 Preview dependency PR titles and descriptions from a verified patch with `upkeep render-pr`. See [PR context and templates](docs/pr-context.md).
 
+Run `upkeep monitor --path . --target <repository-id>` for one report-only inventory and planning pass. The reusable Azure Pipelines job pulls a pinned image and retains the run summary with the exact source revision. [Scheduled monitoring and replay](docs/monitoring.md)
+
 Preview or publish a verified update from the Upkeep container with an Azure Pipelines federated service connection. See [Azure Repos delivery](docs/azure-delivery.md).
