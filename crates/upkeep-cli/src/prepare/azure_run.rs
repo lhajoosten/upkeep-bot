@@ -29,6 +29,9 @@ pub(crate) struct RunArgs {
     /// Runner-owned offline cache outside the checkout.
     #[arg(long)]
     resolver_cache: PathBuf,
+    /// Local immutable Trivy image containing the approved vulnerability database.
+    #[arg(long)]
+    scanner_image: Option<String>,
     /// Runner-owned feed policy, if required by the plan.
     #[arg(long)]
     feed_policy: Option<PathBuf>,
@@ -75,10 +78,13 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
     .map_err(|_| fail("cannot snapshot plan"))?;
     let plan = read_plan(&snapshot)?;
     validate_run_plan(&plan, &checkout, config.as_deref())?;
-    if plan.advisory_assessment.is_some() {
-        return Err(fail(
-            "Azure run preparation does not support advisory plans",
-        ));
+    match (
+        plan.advisory_assessment.is_some(),
+        args.scanner_image.is_some(),
+    ) {
+        (true, false) => return Err(fail("advisory run requires --scanner-image")),
+        (false, true) => return Err(fail("scanner verification requires an advisory plan")),
+        _ => {}
     }
     let target_path = checkout.join(".upkeep/azure.json");
     if !fs::symlink_metadata(checkout.join(".upkeep")).is_ok_and(|m| m.is_dir()) {
@@ -95,6 +101,9 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
         .ok_or_else(|| fail("Azure Repos requires a SHA-1 base commit"))?;
     check_committed_target(&checkout, base, &target_snapshot)?;
     let selections = selections(&plan)?;
+    if plan.advisory_assessment.is_some() && selections.is_empty() {
+        return Err(fail("advisory run has no proposed remediation"));
+    }
     let mut candidates = Vec::new();
     let mut sources = BTreeSet::new();
     let mut total = target.len();
@@ -130,7 +139,7 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
                 resolver_image: args.resolver_image.clone(),
                 feed_policy: args.feed_policy.clone(),
                 resolver_cache: args.resolver_cache.clone(),
-                scanner_image: None,
+                scanner_image: args.scanner_image.clone(),
                 report: false,
                 delivery_report: true,
                 output: patch_path.clone(),
@@ -245,10 +254,21 @@ enum Selection<'a> {
 
 fn selections(plan: &Report) -> Result<Vec<Selection<'_>>, Failure> {
     let mut groups = BTreeSet::new();
+    let mut advisory_declarations = BTreeSet::new();
     let mut individuals: BTreeMap<(Ecosystem, &Path, &str, &str), (&str, bool)> = BTreeMap::new();
     for entry in &plan.entries {
         if entry.action != "update_candidate" || entry.policy.as_deref() != Some("propose") {
             continue;
+        }
+        if plan.advisory_assessment.is_some() {
+            let dep = &entry.declaration;
+            if entry.reported_fix_for.is_empty() {
+                return Err(fail("advisory proposal lacks remediation evidence"));
+            }
+            if !advisory_declarations.insert((dep.ecosystem, &dep.manifest, &dep.group, &dep.name))
+            {
+                return Err(fail("advisory declaration has multiple proposed targets"));
+            }
         }
         match entry.matched_groups.as_slice() {
             [group] => {

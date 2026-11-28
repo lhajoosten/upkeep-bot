@@ -108,6 +108,64 @@ fn incomplete_stale_and_failed_preparation_publish_no_run() {
         String::from_utf8_lossy(&invoke().get_output().stderr).contains("exceeds 10 candidates")
     );
     assert!(!output.exists());
+    let mut advisory = report.clone();
+    advisory["advisory_assessment"] = json!({"complete": true, "report_sha256": "a".repeat(64)});
+    advisory["entries"][0]["reported_fix_for"] = json!(["CVE-2024-1234"]);
+    fs::write(&saved, advisory.to_string()).unwrap();
+    assert!(
+        String::from_utf8_lossy(&invoke().get_output().stderr).contains("requires --scanner-image")
+    );
+    let advisory_invoke = || {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .arg("azure-prepare-run")
+            .arg("--plan")
+            .arg(&saved)
+            .args([
+                "--creation-budget",
+                "1",
+                "--resolver-image",
+                "invalid",
+                "--scanner-image",
+                "invalid",
+                "--resolver-cache",
+            ])
+            .arg(operator.path())
+            .arg("--output")
+            .arg(&output)
+            .assert()
+            .code(5)
+    };
+    let mut multiple = advisory.clone();
+    let mut second = multiple["entries"][0].clone();
+    second["target"] = "1.0.2".into();
+    multiple["entries"].as_array_mut().unwrap().push(second);
+    for grouped in [false, true] {
+        if grouped {
+            for entry in multiple["entries"].as_array_mut().unwrap() {
+                entry["matched_groups"] = json!(["security"]);
+            }
+        }
+        fs::write(&saved, multiple.to_string()).unwrap();
+        assert!(
+            String::from_utf8_lossy(&advisory_invoke().get_output().stderr)
+                .contains("multiple proposed targets")
+        );
+        assert!(!output.exists());
+    }
+    advisory["entries"][0]["reported_fix_for"] = json!([]);
+    fs::write(&saved, advisory.to_string()).unwrap();
+    assert!(
+        String::from_utf8_lossy(&advisory_invoke().get_output().stderr)
+            .contains("lacks remediation evidence")
+    );
+    advisory["entries"] = json!([]);
+    fs::write(&saved, advisory.to_string()).unwrap();
+    assert!(
+        String::from_utf8_lossy(&advisory_invoke().get_output().stderr)
+            .contains("no proposed remediation")
+    );
+    assert!(!output.exists());
     report["entries"] = json!([]);
     fs::write(&saved, json!({"plan":report}).to_string()).unwrap();
     cargo_bin_cmd!("upkeep")
