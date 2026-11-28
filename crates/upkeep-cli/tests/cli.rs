@@ -525,3 +525,29 @@ fn azure_publish_rejects_an_inspection_request_during_argument_parsing() {
         .code(2);
     assert!(String::from_utf8_lossy(&result.get_output().stderr).contains("--inspect"));
 }
+
+#[test]
+fn public_inspection_preserves_valid_timestamp_spelling_and_hides_invalid_values() {
+    let body = r#"{"name":"widget","versions":{"1.0.1":{},"1.0.2":{}},"time":{"1.0.1":"2020-01-01T12:00:00.123400+02:00","1.0.2":"invalid-private-text"}}"#;
+    let result = cargo_bin_cmd!("upkeep")
+        .args([
+            "inspect",
+            "npm",
+            "widget",
+            "--stdin",
+            "--as-of",
+            "2021-01-01T00:00:00Z",
+        ])
+        .write_stdin(body)
+        .assert()
+        .success();
+    let rows: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        rows[0]["publication_times"][0],
+        "2020-01-01T12:00:00.123400+02:00"
+    );
+    assert_eq!(rows[0]["age"], "eligible");
+    assert!(rows[1]["publication_times"][0].is_null());
+    assert_eq!(rows[1]["age"], "unknown");
+    assert!(!String::from_utf8_lossy(&result.get_output().stdout).contains("invalid-private-text"));
+}

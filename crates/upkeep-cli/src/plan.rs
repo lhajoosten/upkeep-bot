@@ -17,7 +17,7 @@ use upkeep_core::{
 };
 use upkeep_registry::{
     age::{ReleaseAge, assess},
-    fetch, npm, pypi,
+    npm, pypi,
 };
 
 #[derive(ClapArgs)]
@@ -34,6 +34,9 @@ pub(super) struct Options {
     /// Repository root to scan.
     #[arg(long, default_value = ".")]
     path: PathBuf,
+    /// Runner-owned JSON feed policy outside the repository.
+    #[arg(long)]
+    feed_policy: Option<PathBuf>,
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
     #[arg(long)]
     stdin: bool,
@@ -144,6 +147,7 @@ struct Resolution<'a> {
 #[derive(Serialize)]
 struct Entry<'a> {
     declaration: &'a Dependency,
+    feed: Option<&'a str>,
     resolution: Option<Resolution<'a>>,
     matched_groups: Vec<&'a str>,
     #[serde(flatten)]
@@ -175,32 +179,58 @@ fn releases(
     ecosystem: Ecosystem,
     name: &str,
     catalog: Option<&Catalog>,
+    feed: &str,
+    policy: &super::feeds::Feeds,
 ) -> Result<Releases, Failure> {
     let body = if let Some(catalog) = catalog {
         let key = match ecosystem {
             Ecosystem::Python => "pypi",
             Ecosystem::Npm => "npm",
         };
+        let catalog_key = if feed == "public" {
+            key.to_owned()
+        } else {
+            format!("{feed}:{key}")
+        };
         let value = catalog
-            .get(key)
+            .get(&catalog_key)
             .and_then(|group| group.get(name))
             .ok_or_else(|| {
                 Failure::new(4, format!("registry catalog lacks {key} package {name}"))
             })?;
         serde_json::to_vec(value).map_err(|_| Failure::new(4, "invalid registry catalog entry"))?
     } else {
-        match ecosystem {
-            Ecosystem::Python => fetch::pypi(name),
-            Ecosystem::Npm => fetch::npm(name),
-        }
-        .map_err(|e| Failure::new(4, e.to_string()))?
+        policy.fetch(
+            feed,
+            match ecosystem {
+                Ecosystem::Python => "python",
+                Ecosystem::Npm => "npm",
+            },
+            name,
+        )?
     };
     match ecosystem {
         Ecosystem::Python => pypi::parse_releases(name, &body)
-            .map(Releases::Python)
+            .map(|mut releases| {
+                if feed != "public" {
+                    for release in &mut releases {
+                        release.release_notes = None;
+                        release.source = None;
+                    }
+                }
+                Releases::Python(releases)
+            })
             .map_err(|e| Failure::new(4, e.to_string())),
         Ecosystem::Npm => npm::parse_releases(name, &body)
-            .map(Releases::Npm)
+            .map(|mut releases| {
+                if feed != "public" {
+                    for release in &mut releases {
+                        release.release_notes = None;
+                        release.source = None;
+                    }
+                }
+                Releases::Npm(releases)
+            })
             .map_err(|e| Failure::new(4, e.to_string())),
     }
 }
@@ -511,6 +541,7 @@ pub(super) fn execute(
         }
     }
     let catalog = args.stdin.then(catalog).transpose()?;
+    let feed_policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
     let mut grouped = BTreeMap::new();
     for dep in &scan.dependencies {
         if args.group.is_empty() || args.group.contains(&dep.group) {
@@ -529,7 +560,7 @@ pub(super) fn execute(
                 Ecosystem::Npm => "npm",
                 Ecosystem::Python => "python",
             };
-
+            let feed = config.feed(manager, name).ok();
             let manifest = declaration
                 .manifest
                 .iter()
@@ -573,12 +604,21 @@ pub(super) fn execute(
                 {
                     vec![Decision::NotInstalled]
                 }
+                _ if feed.is_none() => vec![Decision::Incomplete {
+                    reason: "ambiguous feed routing rules".into(),
+                }],
                 _ => match releases_for_package.get_or_insert_with(|| {
                     if monitor.is_some_and(|(_, limit)| registry_packages >= usize::from(limit)) {
                         return Err(Failure::new(4, "monitoring registry package limit reached"));
                     }
                     registry_packages += 1;
-                    releases(ecosystem, name, catalog.as_ref())
+                    releases(
+                        ecosystem,
+                        name,
+                        catalog.as_ref(),
+                        feed.unwrap_or("public"),
+                        &feed_policy,
+                    )
                 }) {
                     Ok(all) => select(
                         declaration,
@@ -596,6 +636,7 @@ pub(super) fn execute(
             };
             entries.extend(decisions.into_iter().map(|decision| Entry {
                 declaration,
+                feed,
                 matched_groups: if matches!(
                     decision,
                     Decision::UpdateCandidate {
@@ -730,6 +771,7 @@ pub(super) fn execute(
                     };
                     writeln!(out, "{label} {:?}", entry.matched_groups).map_err(write_error)?;
                 }
+                let feed = entry.feed.unwrap_or("ambiguous");
                 let detail = match entry.decision {
                     Decision::UpdateCandidate {
                         target,
@@ -771,10 +813,11 @@ pub(super) fn execute(
                 };
                 writeln!(
                     out,
-                    "{:?} [{:?}] {:?} — {}",
+                    "{:?} [{:?}] {:?} (feed {}) — {}",
                     entry.declaration.manifest,
                     entry.declaration.group,
                     entry.declaration.name,
+                    feed,
                     detail.escape_debug()
                 )
                 .map_err(write_error)?;

@@ -34,3 +34,5 @@ The open specifications supply the detailed acceptance criteria for these milest
 3. Implement isolated change preparation (#21) before publishing patches. Supply structured PR context (#22) and verified remediation evidence (#25).
 4. Rehearse Azure delivery (#23), then scheduling (#27), reconciliation (#33), rollout controls (#34) and notifications (#26).
 5. Use #28 for additional platform adapters. Deliver pinned workflow and template updates (#43) through the same discovery, planning and delivery contracts.
+
+For #30, alias routing and Warehouse-compatible metadata inspection are implemented locally. Completion still requires isolated resolver source and cache provenance for direct and transitive dependencies, PEP 503/691 index support where needed, and verified Azure Artifacts compatibility. Until then, preparation fails closed for a selected ecosystem with private routes.

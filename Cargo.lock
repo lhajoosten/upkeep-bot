@@ -1320,6 +1320,7 @@ dependencies = [
  "cap-std",
  "clap",
  "jiff",
+ "libc",
  "node-semver",
  "pep508_rs",
  "ring",

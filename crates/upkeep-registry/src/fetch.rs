@@ -91,8 +91,35 @@ impl Registry {
             Some(port) => format!("http://127.0.0.1:{port}{path}"),
             None => format!("{origin}{path}"),
         };
-        get(&url, Duration::from_secs(15))
+        get(&url, Duration::from_secs(15), None)
     }
+}
+
+/// Fetch from a trusted runner endpoint using the ecosystem's metadata path.
+/// The endpoint must be HTTPS, except for loopback HTTP fixtures. Credentials
+/// are sent only to this endpoint and redirects are disabled.
+pub fn from_endpoint(
+    registry: Registry,
+    name: &str,
+    endpoint: &str,
+    authorization: Option<&str>,
+) -> Result<Vec<u8>, FetchError> {
+    let parsed = url::Url::parse(endpoint).map_err(|_| FetchError::Request)?;
+    let loopback = parsed
+        .host_str()
+        .is_some_and(|h| h == "127.0.0.1" || h == "[::1]");
+    if !(parsed.scheme() == "https" || parsed.scheme() == "http" && loopback)
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(FetchError::Request);
+    }
+    let (_, path) = registry.endpoint(name)?;
+    let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
+    get(&url, Duration::from_secs(15), authorization)
 }
 
 /// Fetch full npm metadata, including its publication-time map.
@@ -127,24 +154,24 @@ fn transport_error(error: ureq::Error) -> FetchError {
     }
 }
 
-fn get(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
+fn get(url: &str, timeout: Duration, authorization: Option<&str>) -> Result<Vec<u8>, FetchError> {
     let deadline = std::time::Instant::now() + timeout;
     let request = |remaining| {
-        ureq::Agent::config_builder()
+        let agent = ureq::Agent::config_builder()
             .timeout_global(Some(remaining))
             .proxy(None)
             .max_redirects(0)
             .http_status_as_error(false)
             .build()
-            .new_agent()
-            .get(url)
-            .header("Accept", "application/json")
-            .header(
-                "User-Agent",
-                "upkeep (https://github.com/lhajoosten/upkeep-bot)",
-            )
-            .call()
-            .map_err(transport_error)
+            .new_agent();
+        let mut request = agent.get(url).header("Accept", "application/json").header(
+            "User-Agent",
+            "upkeep (https://github.com/lhajoosten/upkeep-bot)",
+        );
+        if let Some(value) = authorization {
+            request = request.header("Authorization", value);
+        }
+        request.call().map_err(transport_error)
     };
     let mut response = request(timeout)?;
     // Retry one transient gateway failure within the original wall-clock budget.
@@ -248,7 +275,7 @@ mod tests {
                 }
                 Ok(())
             });
-            let result = get(&format!("http://{addr}/package"), timeout);
+            let result = get(&format!("http://{addr}/package"), timeout, None);
             handle.join().map_err(|_| "fixture server failed")??;
             Ok(result)
         })
@@ -287,7 +314,11 @@ mod tests {
             }
             Ok(())
         });
-        let data = get(&format!("http://{addr}/package"), Duration::from_secs(3))?;
+        let data = get(
+            &format!("http://{addr}/package"),
+            Duration::from_secs(3),
+            None,
+        )?;
         handle.join().map_err(|_| "fixture server failed")??;
         assert_eq!(data, b"[]");
         Ok(())

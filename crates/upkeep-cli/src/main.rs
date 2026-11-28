@@ -1,6 +1,7 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod advisories;
 mod azure;
+mod feeds;
 mod inspect;
 mod monitor;
 mod plan;
@@ -162,12 +163,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 Err(Failure::new(4, "inventory is incomplete; see diagnostics"))
             }
         }
-        Command::Inspect(args) => {
-            if cli.config.is_some() {
-                return Err(Failure::new(2, "--config applies to check and scan"));
-            }
-            inspect::run(args)
-        }
+        Command::Inspect(args) => inspect::run(args, cli.config),
         Command::Init { force } => {
             if cli.config.is_some() {
                 return Err(Failure::new(
