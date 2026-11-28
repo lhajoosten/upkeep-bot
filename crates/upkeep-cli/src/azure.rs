@@ -42,6 +42,9 @@ struct Target {
     project_id: String,
     repository_id: String,
     branch: String,
+    // Only stable target coordinates participate in the source branch identity.
+    #[serde(default, skip_serializing)]
+    rollout: upkeep_config::Rollout,
 }
 
 fn guid(id: &str) -> bool {
@@ -139,6 +142,28 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
             "configured Azure repository differs from pipeline repository",
         ));
     }
+    let base = format!("refs/heads/{}", target.branch);
+    let deferral = target.rollout.deferral(
+        report.update_group.as_deref(),
+        report
+            .updates
+            .iter()
+            .map(|m| match m.declaration.ecosystem {
+                upkeep_core::Ecosystem::Python => "python",
+                upkeep_core::Ecosystem::Npm => "npm",
+            }),
+    );
+    let write_enabled = publish && deferral.is_none();
+    if write_enabled
+        && !(std::env::var("UPKEEP_AZURE_REPOSITORY_ID")
+            .is_ok_and(|id| id.eq_ignore_ascii_case(&target.repository_id))
+            && std::env::var("UPKEEP_AZURE_TARGET_REF").as_deref() == Ok(base.as_str()))
+    {
+        return Err(Failure::new(
+            5,
+            "runner must authorize the Azure repository and target ref for publication",
+        ));
+    }
     let changes = match files::embedded(&report)? {
         Some(changes) => changes,
         None => files::apply(&args.path, &report, &args.evidence.patch)?,
@@ -151,9 +176,8 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
         "https://dev.azure.com/{}/{}/_apis/git/repositories/{}/pullrequests?api-version=7.1",
         target.organization, target.project_id, target.repository_id
     );
-    let base = format!("refs/heads/{}", target.branch);
     let draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
-    let remote = if publish || inspect {
+    let remote = if write_enabled || inspect {
         Some(remote::Remote::new(&target, args.replay_port)?)
     } else {
         None
@@ -163,7 +187,7 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
         .filter(|_| !publish)
         .map(|r| r.observe(&base, &source, &report.base_revision))
         .transpose()?;
-    let preview = if publish {
+    let preview = if write_enabled {
         let bot = std::env::var("UPKEEP_AZURE_BOT_ID")
             .ok()
             .filter(|id| guid(id))
@@ -178,8 +202,22 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
             .ok_or_else(|| Failure::new(5, "missing Azure connection"))?;
         remote.publish(&bot, &base, &source, &report, &draft, &changes)?
     } else {
-        serde_json::json!({"mode":"dry_run","files":changes.keys().collect::<Vec<_>>(),"observation":observation,"target":target,"expected_base":report.base_revision,"patch_sha256":report.patch_sha256,
-        "pull_request_endpoint":endpoint,"pull_request":draft})
+        let mut preview = serde_json::json!({
+            "mode": if publish { "publish" } else { "dry_run" },
+            "publication": if deferral.is_some() { "deferred" } else { "eligible" },
+            "reason": deferral,
+            "files": changes.keys().collect::<Vec<_>>(),
+            "observation": observation,
+            "target": target,
+            "expected_base": report.base_revision,
+            "patch_sha256": report.patch_sha256,
+            "pull_request_endpoint": endpoint,
+            "pull_request": draft,
+        });
+        if publish {
+            preview["result"] = "deferred".into();
+        }
+        preview
     };
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &preview)
