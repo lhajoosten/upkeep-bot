@@ -19,6 +19,8 @@ CI runs these checks for pull requests and pushes to main, avoiding duplicate fe
 
 The Rust checks, native CLI journey, and Linux container smoke test run in parallel. Branch protection uses the `quality` job to report their combined result and honor release-controller skips. CI verifies the SHA-256 of the pinned upstream `cargo-deny` executable archive before running the same dependency policy command as local development.
 
+The Rust job caches dependencies, excluding workspace crates and installed binaries; only pushes to main save the cache. Pull requests may restore it but still run every check. To assess the hosted benefit, compare cache restore and save times plus Rust job duration across representative cold and warm runs, including changes to the lockfile or toolchain. Hosted savings are not yet verified.
+
 ## Lints and dependency policy
 
 The workspace forbids unsafe code, documents public interfaces, and warns on missing Debug implementations. Clippy checks include fallible `unwrap`/`expect`; CI treats warnings as errors. Any future exception must be narrow and explain its invariant or test-only purpose. Test setup/assertions narrowly allow `clippy::unwrap_used` to fail fast; production code propagates errors. No broad warning suppression is permitted.

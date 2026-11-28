@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+concurrency:
+  group: rust-ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
   pull-requests: read
@@ -58,6 +61,12 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component rustfmt --component clippy --component rust-analyzer
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-bin: false
+          cache-workspace-crates: false
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -113,6 +122,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The consumer rehearsal resolves the protected provider commit.
+          fetch-depth: 0
       - name: Test container release tooling
         run: python3 -B -m unittest discover -s tests -p test_container_release.py
       - name: Build and smoke test the Linux container
@@ -121,6 +132,7 @@ jobs:
           docker build --platform linux/amd64 --provenance=false --tag upkeep-candidate:release .
           bash scripts/check-container.sh upkeep-candidate:release "$version"
           python3 scripts/rehearse_azure_publish.py upkeep-candidate:release
+          bash scripts/rehearse-monitor.sh upkeep-candidate:release
 
   quality:
     needs: [plan, rust, portable-windows, portable-macos, container]

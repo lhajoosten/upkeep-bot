@@ -95,11 +95,7 @@ fn matches(pattern: &str, value: &str) -> bool {
 impl Updates {
     pub(super) fn normalize(&mut self) -> Result<(), super::ConfigError> {
         for (name, group) in &self.groups {
-            if name.is_empty()
-                || name.len() > 80
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            if !super::valid_group_name(name)
                 || !matches!(group.ecosystem.as_str(), "python" | "npm")
                 || group.packages.is_empty()
                 || group
