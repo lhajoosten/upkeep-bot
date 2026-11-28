@@ -289,3 +289,42 @@ fn npm_exceptions_validate_ranges_and_keep_exact_publication_spelling() {
             .any(|r| r["target"] == "1.0.3+7" && r["policy"] == "skip")
     );
 }
+
+#[test]
+fn npm_zero_lower_bound_preserves_prerelease_union_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let owner = json!({"dependencies":{"JSONStream":"0.0.0"}});
+    fs::write(root.join("package.json"), owner.to_string()).unwrap();
+    fs::write(root.join("package-lock.json"), json!({"lockfileVersion":3,"packages":{"":owner,"node_modules/JSONStream":{"version":"0.0.0"}}}).to_string()).unwrap();
+    let catalog = json!({"npm":{"JSONStream":{"name":"JSONStream","versions":{"1.2.3-alpha":{}},"time":{"1.2.3-alpha":"2024-01-01T00:00:00Z"}}}});
+    for (range, policy) in [
+        (">=v0.0.0 || >=1.2.3-alpha", "skip"),
+        (">=0.0.0 || >=1.2.3-alpha", "propose"),
+    ] {
+        fs::write(root.join("upkeep.yaml"), format!("version: 1\nexceptions:\n  hold:\n    ecosystem: npm\n    package: JSONStream\n    reason: Compatibility\n    block: '{range}'\nupdates:\n  defaults:\n    major: propose\n")).unwrap();
+        let output = cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args([
+                "plan",
+                "--stdin",
+                "--format",
+                "json",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+                "--prereleases",
+            ])
+            .write_stdin(catalog.to_string())
+            .assert()
+            .success();
+        let plan: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert!(
+            plan["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["target"] == "1.2.3-alpha" && r["policy"] == policy),
+            "{range}: {plan}"
+        );
+    }
+}

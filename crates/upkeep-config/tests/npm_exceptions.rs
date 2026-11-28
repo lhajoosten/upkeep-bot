@@ -172,3 +172,42 @@ fn strict_comparators_hyphens_and_compact_unions_follow_npm() {
         assert!(Config::parse(&config).is_ok(), "{range}");
     }
 }
+
+#[test]
+fn npm_zero_lower_bounds_preserve_prerelease_semantics() {
+    let versions = [
+        "0.0.0-alpha",
+        "0.0.0-beta",
+        "0.0.0",
+        "1.2.3-alpha",
+        "1.2.3",
+        "2.0.0-alpha",
+        "2.0.0",
+    ];
+    let mut mismatches = Vec::new();
+    for line in include_str!("fixtures/npm-zero-bound-matrix.tsv").lines() {
+        let (encoded, expected) = line.split_once('\t').unwrap();
+        let range: String = serde_json::from_str(encoded).unwrap();
+        let source = format!(
+            "version: 1\nexceptions:\n  r:\n    ecosystem: npm\n    package: JSONStream\n    reason: Test\n    block: {}\n",
+            serde_json::to_string(&range).unwrap()
+        );
+        match Config::parse(&source) {
+            Ok(config) if expected != "invalid" => {
+                let rules = config.package_exceptions("npm", "JSONStream", "package.json");
+                for (version, expected) in versions.iter().zip(expected.bytes()) {
+                    let parsed = node_semver::Version::parse(version).unwrap();
+                    if rules[0].restricts_npm(&parsed, version) != (expected == b'1') {
+                        mismatches.push(format!("{range:?} / {version}: npm={}", expected as char));
+                    }
+                }
+            }
+            Err(_) if expected == "invalid" => {}
+            result => mismatches.push(format!(
+                "{range:?}: npm={expected}, accepted={}",
+                result.is_ok()
+            )),
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}

@@ -31,7 +31,26 @@ enum Constraint {
 // wildcard component is followed by a numeric component (e.g. 1.x.3 - 2).
 // Reject that narrow syntax until the upstream parser supports it.
 #[derive(Debug)]
-struct NpmRange(Vec<js_semver::Range>);
+struct NpmRange(Vec<NpmAlternative>);
+
+#[derive(Debug)]
+struct NpmAlternative {
+    range: js_semver::Range,
+    retained_zero_lower: bool,
+}
+
+// npm removes the literal >=0.0.0 before parsing Comparator. An equivalent
+// comparator retaining a version prefix survives that step, even though the
+// evaluator canonicalizes both spellings to the same version.
+fn retained_zero_lower(comparator: &str) -> bool {
+    if comparator == ">=0.0.0" {
+        return false;
+    }
+    comparator
+        .strip_prefix(">=")
+        .and_then(|version| js_semver::Version::parse(version).ok())
+        .is_some_and(|version| version == js_semver::Version::new(0, 0, 0))
+}
 
 // Build stripping follows node-semver 7.8.6's BUILDSTRIPRE, which runs
 // separately on each alternative after the initial whitespace normalization.
@@ -166,7 +185,11 @@ impl NpmRange {
                     .get(7)?
                     .as_str()
                     .trim_start_matches(['v', '=', ' ']);
-                alternatives.push(format!("{left} - {right}"));
+                let keep_zero = numeric(2)
+                    && numeric(3)
+                    && numeric(4)
+                    && retained_zero_lower(&format!(">={}", captures.get(1)?.as_str()));
+                alternatives.push((format!("{left} - {right}"), keep_zero));
                 continue;
             }
             let branch = patterns
@@ -177,6 +200,7 @@ impl NpmRange {
             // The evaluator accepts extra operator prefixes. Require npm's
             // anchored grammar for every comparator before passing it onward.
             let mut comparators = Vec::new();
+            let mut keep_zero = false;
             for token in branch.split(' ').filter(|token| !token.is_empty()) {
                 if !patterns.tilde.is_match(token) && !patterns.caret.is_match(token) {
                     let captures = patterns.xrange.captures(token)?;
@@ -194,6 +218,9 @@ impl NpmRange {
                     {
                         return None;
                     }
+                    if numeric(2) && numeric(3) && numeric(4) {
+                        keep_zero |= retained_zero_lower(token);
+                    }
                 }
                 // npm accepts any v/= version prefix; remove it after grammar
                 // validation so the evaluator sees an equivalent partial version.
@@ -204,15 +231,23 @@ impl NpmRange {
                 let version = token[operator.len()..].trim_start_matches(['v', '=']);
                 comparators.push(format!("{operator}{version}"));
             }
-            alternatives.push(comparators.join(" "));
+            alternatives.push((comparators.join(" "), keep_zero));
         }
         let mut ranges = alternatives
             .iter()
-            .map(|branch| js_semver::Range::parse(branch).ok())
+            .map(|(branch, keep_zero)| {
+                Some(NpmAlternative {
+                    range: js_semver::Range::parse(branch).ok()?,
+                    retained_zero_lower: *keep_zero,
+                })
+            })
             .collect::<Option<Vec<_>>>()?;
         // npm collapses an OR with an unconstrained branch to that branch,
         // including its default exclusion of prerelease versions.
-        if let Some(index) = ranges.iter().position(|range| range.to_string() == "*") {
+        if let Some(index) = ranges
+            .iter()
+            .position(|branch| !branch.retained_zero_lower && branch.range.to_string() == "*")
+        {
             ranges = vec![ranges.swap_remove(index)];
         }
         Some(Self(ranges))
@@ -221,7 +256,12 @@ impl NpmRange {
     fn matches(&self, published: &str) -> bool {
         // If the publication cannot be interpreted by this parser, do not propose it.
         js_semver::Version::parse(published).map_or(true, |version| {
-            self.0.iter().any(|range| range.satisfies(&version))
+            self.0.iter().any(|branch| {
+                let below_zero_release = (version.major, version.minor, version.patch) == (0, 0, 0)
+                    && !version.pre_release.is_empty();
+                (!branch.retained_zero_lower || !below_zero_release)
+                    && branch.range.satisfies(&version)
+            })
         })
     }
 }
