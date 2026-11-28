@@ -207,28 +207,30 @@ impl Remote {
         Ok(self.reference(name)?.map(|r| r.object_id))
     }
 
-    fn reserve(&self, source: &str, base: &str, bot: &str) -> Result<(), Failure> {
+    fn reserve(&self, source: &str, base: &str, bot: &str) -> Result<String, Failure> {
         if self.reference(source)?.is_none() {
-            let result=self.post("refs",&serde_json::json!([{"name":source,"oldObjectId":"0000000000000000000000000000000000000000","newObjectId":base}]))?;
-            let ok=result["value"].as_array().is_some_and(|rows|matches!(&rows[..],[r] if r["success"]==true && r["name"]==source && r["newObjectId"]==base));
-            if !ok {
-                return Err(Failure::new(
-                    5,
-                    "Azure branch reservation conflicted; rerun to reconcile",
-                ));
+            let request = serde_json::json!([{
+                "name": source,
+                "oldObjectId": "0000000000000000000000000000000000000000",
+                "newObjectId": base,
+            }]);
+            if let Err(error) = self.post("refs", &request)
+                && self.reference(source)?.is_none()
+            {
+                return Err(error);
             }
         }
-        let owned = self.reference(source)?.is_some_and(|r| {
-            r.object_id == base && r.creator.is_some_and(|c| c.id.eq_ignore_ascii_case(bot))
-        });
-        if !owned {
-            return Err(Failure::new(
-                5,
-                "source branch reservation is foreign or has moved",
-            ));
-        }
-        Ok(())
+        let reference = self
+            .reference(source)?
+            .filter(|r| {
+                r.creator
+                    .as_ref()
+                    .is_some_and(|c| c.id.eq_ignore_ascii_case(bot))
+            })
+            .ok_or_else(|| Failure::new(5, "source branch reservation is foreign or missing"))?;
+        Ok(reference.object_id)
     }
+
     pub(super) fn observe(
         &self,
         base: &str,
@@ -395,28 +397,43 @@ impl Remote {
             "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
             report.base_revision, report.patch_sha256
         );
-        let head = if let Some(head) = state.source_head.filter(|id| id != &report.base_revision) {
-            self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
-            head
+        let initial_head = match state.source_head {
+            Some(head) if head != report.base_revision => head,
+            _ if pr.is_some() => return Err(Failure::new(5, "active PR lost its source branch")),
+            _ => self.reserve(source, &report.base_revision, bot)?,
+        };
+        let head = if initial_head != report.base_revision {
+            self.verify_tip(source, &initial_head, &marker, bot, &report.base_revision)?;
+            initial_head
         } else {
-            if pr.is_some() {
-                return Err(Failure::new(5, "active PR lost its source branch"));
-            }
-            self.reserve(source, &report.base_revision, bot)?;
             if self.head(base)?.as_deref() != Some(&report.base_revision) {
                 return Err(Failure::new(5, "Azure base changed before push"));
             }
-            let edits: Vec<_>=changes.iter().map(|(path,content)|serde_json::json!({"changeType":"edit","item":{"path":format!("/{}",path.display())},"newContent":{"content":content,"contentType":"rawtext"}})).collect();
-            let pushed=self.post("pushes",&serde_json::json!({"refUpdates":[{"name":source,"oldObjectId":report.base_revision}],"commits":[{"comment":marker,"changes":edits}]}))?;
-            let head = pushed
-                .pointer("/commits/0/commitId")
-                .and_then(|v| v.as_str())
-                .filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-                .ok_or_else(|| {
+            let edits: Vec<_> = changes
+                .iter()
+                .map(|(path, content)| {
+                    serde_json::json!({
+                        "changeType": "edit",
+                        "item": {"path": format!("/{}", path.display())},
+                        "newContent": {"content": content, "contentType": "rawtext"}
+                    })
+                })
+                .collect();
+            let request = serde_json::json!({
+                "refUpdates": [{"name": source, "oldObjectId": report.base_revision}],
+                "commits": [{"comment": marker, "changes": edits}]
+            });
+            let push = self.post("pushes", &request);
+            let head = self
+                .head(source)?
+                .filter(|head| head != &report.base_revision);
+            let Some(head) = head else {
+                return Err(push.err().unwrap_or_else(|| {
                     Failure::new(5, "Azure push outcome unconfirmed; rerun to reconcile")
-                })?;
-            self.verify_tip(source, head, &marker, bot, &report.base_revision)?;
-            head.to_owned()
+                }));
+            };
+            self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
+            head
         };
         let checked = self.observe(base, source, &report.base_revision)?;
         if checked.source_head.as_deref() != Some(&head) {
@@ -428,14 +445,18 @@ impl Remote {
         let (id, outcome) = if let Some(id) = self.history(source, base, bot)? {
             (id, "unchanged")
         } else {
-            let result = self.post("pullrequests", draft)?;
-            let id = result["pullRequestId"]
-                .as_u64()
-                .filter(|v| *v > 0)
-                .ok_or_else(|| {
+            let creation = self.post("pullrequests", draft);
+            let Some(id) = self.history(source, base, bot)? else {
+                return Err(creation.err().unwrap_or_else(|| {
                     Failure::new(5, "Azure PR creation unconfirmed; rerun to reconcile")
-                })?;
-            (id, "created")
+                }));
+            };
+            let result = match creation {
+                Ok(response) if response["pullRequestId"].as_u64() == Some(id) => "created",
+                Ok(_) => return Err(Failure::new(5, "Azure PR identity changed during creation")),
+                Err(_) => "unchanged",
+            };
+            (id, result)
         };
         let confirmed = self.observe(base, source, &report.base_revision)?;
         if confirmed.active_pull_request != Some(id)

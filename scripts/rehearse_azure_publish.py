@@ -15,6 +15,9 @@ def publish(image, directory, repo, target, draft, patch):
     source = draft["pull_request"]["sourceRefName"]
     head = "3" * 40
     state = {"branch": None, "pr": None, "marker": None, "actor": bot, "writes": []}
+    uncertain_writes = False
+    competing_marker = None
+    pr_creator = bot
     report = json.loads((directory / "prepared.json").read_text())
 
     class Azure(http.server.BaseHTTPRequestHandler):
@@ -58,8 +61,14 @@ def publish(image, directory, repo, target, draft, patch):
             path = urllib.parse.urlsplit(self.path).path
             if path.endswith("/refs"):
                 assert state["branch"] is None and body == [{"name":source,"oldObjectId":"0"*40,"newObjectId":base}]
+                if competing_marker:
+                    state.update(branch=head, marker=competing_marker)
+                    state["writes"].append("peer-push")
+                    return self.reply({}, 409)
                 state["branch"]=base
                 state["writes"].append("reserve")
+                if uncertain_writes:
+                    return self.reply({}, 503)
                 return self.reply({"value":[{"name":source,"newObjectId":base,"success":True}]})
             if path.endswith("/pushes"):
                 assert state["branch"] == base and body["refUpdates"] == [{"name":source,"oldObjectId":base}]
@@ -73,14 +82,18 @@ def publish(image, directory, repo, target, draft, patch):
                 assert sorted(paths) == draft["files"]
                 state["branch"], state["marker"] = head, commit["comment"]
                 state["writes"].append("push")
+                if uncertain_writes:
+                    return self.reply({}, 503)
                 return self.reply({"commits":[{"commitId":head}]},201)
             if path.endswith("/pullrequests"):
                 assert body == draft["pull_request"] and state["pr"] is None
-                if state["writes"] == ["reserve","push"]:
+                if not uncertain_writes and state["writes"] == ["reserve","push"]:
                     state["writes"].append("interrupted")
                     return self.reply({},503)
-                state["pr"] = {**body,"createdBy":{"id":bot},"pullRequestId":17,"status":"active"}
+                state["pr"] = {**body,"createdBy":{"id":pr_creator},"pullRequestId":17,"status":"active"}
                 state["writes"].append("pr")
+                if uncertain_writes:
+                    return self.reply({}, 503)
                 return self.reply(state["pr"],201)
             self.reply({},404)
 
@@ -119,6 +132,34 @@ def publish(image, directory, repo, target, draft, patch):
             foreign=invoke()
             assert foreign.returncode==5 and "outside the verified update" in foreign.stderr,foreign.stderr
             assert state["writes"]==["reserve","push","interrupted","pr"]
+
+            # Each write takes effect, but the gateway reports a failure to the caller.
+            uncertain_writes = True
+            state.update(branch=None, pr=None, marker=None, actor=bot, writes=[])
+            for _ in range(2):
+                recovered = invoke()
+                assert recovered.returncode == 0, recovered.stderr
+                observed = json.loads(recovered.stdout)
+                assert observed["pull_request_id"] == 17 and observed["source_head"] == head
+                assert observed["result"] == "unchanged"
+            assert state["writes"] == ["reserve", "push", "pr"]
+
+            # A concurrent runner wins the ref reservation and pushes the same candidate.
+            uncertain_writes = False
+            competing_marker = state["marker"]
+            state.update(branch=None, pr=None, marker=None, actor=bot, writes=[])
+            concurrent = invoke()
+            assert concurrent.returncode == 0, concurrent.stderr
+            assert json.loads(concurrent.stdout)["result"] == "created"
+            assert state["writes"] == ["peer-push", "pr"]
+
+            # A competing PR authored by someone else cannot confirm this write.
+            state.update(pr=None, writes=[])
+            uncertain_writes = True
+            pr_creator = "44444444-4444-4444-8444-444444444444"
+            foreign_pr = invoke()
+            assert foreign_pr.returncode == 5 and "another identity" in foreign_pr.stderr, foreign_pr.stderr
+            assert state["writes"] == ["pr"]
         finally:
             server.shutdown()
             thread.join()
