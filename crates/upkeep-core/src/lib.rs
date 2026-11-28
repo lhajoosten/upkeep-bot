@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub mod portable_path;
+
 /// Implemented package ecosystems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,6 +18,7 @@ pub enum Ecosystem {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Dependency {
     /// Path relative to the scan root.
+    #[serde(serialize_with = "portable_path::path")]
     pub manifest: PathBuf,
     /// Manifest section: `project` or `optional:<extra>`.
     pub group: String,
@@ -51,6 +54,7 @@ pub enum DiagnosticCode {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Diagnostic {
     /// Affected path relative to scan root.
+    #[serde(serialize_with = "portable_path::path")]
     pub manifest: PathBuf,
     /// Machine-readable category.
     pub code: DiagnosticCode,
@@ -62,6 +66,7 @@ pub struct Diagnostic {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct ScanReport {
     /// Sorted relative paths of discovered manifests, including failed parses.
+    #[serde(serialize_with = "portable_path::paths")]
     pub manifests: Vec<PathBuf>,
     /// Dependencies sorted by manifest, group, name, and declaration.
     pub dependencies: Vec<Dependency>,
@@ -83,6 +88,7 @@ pub mod planning;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct ResolvedPackage {
     /// Lockfile relative to the repository.
+    #[serde(serialize_with = "portable_path::path")]
     pub lockfile: PathBuf,
     /// Package-manager-specific identity within that lockfile.
     pub location: String,
@@ -98,6 +104,7 @@ pub struct ResolvedPackage {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct InventoryDiagnostic {
     /// Declaration source whose lockfile coverage was affected.
+    #[serde(serialize_with = "portable_path::path")]
     pub owner: PathBuf,
     /// Failed input, diagnostic category and explanation.
     #[serde(flatten)]
@@ -108,6 +115,7 @@ pub struct InventoryDiagnostic {
 #[derive(Debug, Default, Serialize)]
 pub struct Inventory {
     /// SHA-256 of the exact manifest and lockfile bytes consumed by inventory.
+    #[serde(serialize_with = "portable_path::map")]
     pub input_sha256: std::collections::BTreeMap<PathBuf, String>,
     /// Declaration report, including discovery diagnostics.
     pub discovery: ScanReport,
@@ -122,6 +130,7 @@ pub struct Inventory {
     /// Number of excluded paths beyond the per-report path limit.
     pub excluded_manifests_omitted: usize,
     /// Lockfiles opened by the inventory reader.
+    #[serde(serialize_with = "portable_path::paths")]
     pub lockfiles: Vec<PathBuf>,
     /// Verified package records, ordered by lockfile and location.
     pub resolved: Vec<ResolvedPackage>,

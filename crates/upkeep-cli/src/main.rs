@@ -138,22 +138,47 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::Inventory { path } => {
             let (_, inventory) = local_inventory(&path, cli.config.as_deref())?;
             let mut out = io::stdout().lock();
-            let report = serde_json::json!({
-                "complete": inventory.complete(),
-                "summary": {
-                    "manifests": inventory.discovery.manifests.len(),
-                    "lockfiles": inventory.lockfiles.len(),
-                    "declarations": inventory.discovery.dependencies.len(),
-                    "resolutions": inventory.resolved.len(),
-                    "diagnostics": inventory.diagnostics.len()+inventory.discovery.diagnostics.len(),
+            #[derive(serde::Serialize)]
+            struct Summary {
+                declarations: usize,
+                diagnostics: usize,
+                lockfiles: usize,
+                manifests: usize,
+                resolutions: usize,
+            }
+            #[derive(serde::Serialize)]
+            struct Report<'a> {
+                complete: bool,
+                diagnostics: &'a [upkeep_core::InventoryDiagnostic],
+                discovery: &'a upkeep_core::ScanReport,
+                excluded_ecosystems: &'a [upkeep_core::Ecosystem],
+                excluded_manifests_omitted: usize,
+                project_coverage: std::collections::BTreeMap<String, upkeep_core::CoverageStatus>,
+                declaration_only: Vec<&'a upkeep_core::Dependency>,
+                #[serde(serialize_with = "upkeep_core::portable_path::paths")]
+                lockfiles: &'a [PathBuf],
+                resolved: &'a [upkeep_core::ResolvedPackage],
+                summary: Summary,
+            }
+            let report = Report {
+                complete: inventory.complete(),
+                diagnostics: &inventory.diagnostics,
+                discovery: &inventory.discovery,
+                excluded_ecosystems: &inventory.excluded_ecosystems,
+                excluded_manifests_omitted: inventory.excluded_manifests_omitted,
+                project_coverage: inventory.project_coverage(),
+                declaration_only: inventory.declaration_only(),
+                lockfiles: &inventory.lockfiles,
+                resolved: &inventory.resolved,
+                summary: Summary {
+                    declarations: inventory.discovery.dependencies.len(),
+                    diagnostics: inventory.diagnostics.len()
+                        + inventory.discovery.diagnostics.len(),
+                    lockfiles: inventory.lockfiles.len(),
+                    manifests: inventory.discovery.manifests.len(),
+                    resolutions: inventory.resolved.len(),
                 },
-                "discovery": inventory.discovery, "lockfiles": inventory.lockfiles,
-                "resolved": inventory.resolved, "diagnostics":inventory.diagnostics,
-                "excluded_ecosystems":inventory.excluded_ecosystems,
-                "project_coverage":inventory.project_coverage(),
-                "excluded_manifests_omitted":inventory.excluded_manifests_omitted,
-                "declaration_only":inventory.declaration_only(),
-            });
+            };
             serde_json::to_writer_pretty(&mut out, &report)
                 .map_err(|_| Failure::new(1, "cannot write inventory"))?;
             writeln!(out).map_err(|_| Failure::new(1, "cannot write inventory"))?;
