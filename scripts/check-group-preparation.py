@@ -38,12 +38,16 @@ def inspect_azure(delivery, target, source, base, repo):
         iteration_head = "a" * 40
         continuation = False
         move_on_status = False
+        status_iteration = 2
+        fork = False
 
         def do_GET(self):
             url = urllib.parse.urlsplit(self.path)
             query = urllib.parse.parse_qs(url.query)
             requests.append((url.path, query, self.headers.get("Authorization")))
             pr = {"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}
+            if Azure.fork:
+                pr["forkSource"] = {"repository": {"id": "foreign"}}
             if url.path.endswith("/refs"):
                 name = "refs/" + query["filter"][0]
                 data = {"value": [{"name": name, "objectId": self.head if name == "refs/heads/main" else Azure.source_head}]}
@@ -58,6 +62,9 @@ def inspect_azure(delivery, target, source, base, repo):
                 data = {"value": [{"id": 3, "context": {"name": "future"}, "state": "newState"},
                                   {"id": 1, "context": {"name": "build", "genre": "CI"}, "state": "failed"},
                                   {"id": 2, "context": {"name": "test"}, "state": "pending"}]}
+                for status in data["value"]:
+                    if Azure.status_iteration is not None:
+                        status["iterationId"] = Azure.status_iteration
                 if Azure.move_on_status:
                     Azure.source_head = "c" * 40
             else:
@@ -87,6 +94,14 @@ def inspect_azure(delivery, target, source, base, repo):
             assert evidence["iteration"] == 2 and evidence["source_commit"] == "a" * 40
             assert [status["state"] for status in evidence["statuses"]] == ["failed", "pending", "unknown"]
             assert all(auth is None and query["api-version"] == ["7.1"] for _,query,auth in requests)
+            for bad_iteration in (1, None):
+                Azure.status_iteration = bad_iteration
+                invalid = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+                assert invalid.returncode == 5 and "invalid Azure iteration status" in invalid.stderr
+            Azure.status_iteration = 2
+            Azure.fork = True
+            assert json.loads(run(*command, cwd=repo, env=env))["observation"]["iteration_statuses"] is None
+            Azure.fork = False
             Azure.iteration_head = "b" * 40
             assert json.loads(run(*command, cwd=repo, env=env))["observation"]["iteration_statuses"] is None
             Azure.iteration_head = "a" * 40

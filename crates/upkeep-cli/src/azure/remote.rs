@@ -35,6 +35,7 @@ struct Pull {
     source_ref_name: String,
     target_ref_name: String,
     status: String,
+    fork_source: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -66,8 +67,10 @@ struct Commit {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Status {
     id: u64,
+    iteration_id: Option<u64>,
     context: StatusContext,
     state: Option<String>,
 }
@@ -321,17 +324,31 @@ impl Remote {
             }
             _ => return Err(Failure::new(5, "conflicting Azure pull request state")),
         };
-        let iteration_statuses = match (active_pull_request, source_head.as_deref()) {
-            (Some(id), Some(head)) => self.iteration_statuses(id, source, base, head)?,
-            _ => None,
-        };
         Ok(Observation {
             base_head,
             source_head,
             active_pull_request,
-            iteration_statuses,
+            iteration_statuses: None,
         })
     }
+
+    pub(super) fn inspect(
+        &self,
+        base: &str,
+        source: &str,
+        expected: &str,
+    ) -> Result<Observation, Failure> {
+        let mut observation = self.observe(base, source, expected)?;
+        observation.iteration_statuses = match (
+            observation.active_pull_request,
+            observation.source_head.as_deref(),
+        ) {
+            (Some(id), Some(head)) => self.iteration_statuses(id, source, base, head)?,
+            _ => None,
+        };
+        Ok(observation)
+    }
+
     fn iteration_statuses(
         &self,
         id: u64,
@@ -345,6 +362,7 @@ impl Remote {
                 && pr.source_ref_name == source
                 && pr.target_ref_name == base
                 && pr.status == "active"
+                && pr.fork_source.is_none()
         };
         let detail: Pull = self.get(&path, &[])?;
         if !current(&detail) || self.head(source)?.as_deref() != Some(head) {
@@ -379,6 +397,7 @@ impl Remote {
         let mut observations = Vec::with_capacity(statuses.value.len());
         for status in statuses.value {
             if status.id == 0
+                || status.iteration_id != Some(latest.id)
                 || status.context.name.is_empty()
                 || status.context.name.len() > 1024
                 || status.context.genre.len() > 1024

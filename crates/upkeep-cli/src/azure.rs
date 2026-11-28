@@ -185,7 +185,7 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
     let observation = remote
         .as_ref()
         .filter(|_| !publish)
-        .map(|r| r.observe(&base, &source, &report.base_revision))
+        .map(|r| r.inspect(&base, &source, &report.base_revision))
         .transpose()?;
     let preview = if write_enabled {
         let bot = std::env::var("UPKEEP_AZURE_BOT_ID")
