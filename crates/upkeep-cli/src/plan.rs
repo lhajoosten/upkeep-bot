@@ -255,9 +255,9 @@ fn select(
                 .rev()
                 .filter_map(|r| {
                     let ids = match fixes {
-                        Some(fixes) => {
-                            Some(fixes.get(&advisories::Version::Npm(r.version.to_string()))?)
-                        }
+                        Some(fixes) => Some(fixes.get(
+                            &advisories::version(Ecosystem::Npm, &r.published_version).ok()?,
+                        )?),
                         None => None,
                     };
                     Some((r, ids))

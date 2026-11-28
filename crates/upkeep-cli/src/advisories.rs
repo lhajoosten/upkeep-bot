@@ -96,9 +96,17 @@ pub(super) fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Fail
     }
     let parsed = match ecosystem {
         Ecosystem::Python => value.parse().ok().map(Version::Python),
-        Ecosystem::Npm => node_semver::Version::parse(value)
-            .ok()
-            .map(|v| Version::Npm(v.to_string())),
+        Ecosystem::Npm => node_semver::Version::parse(value).ok().map(|v| {
+            let canonical = v.to_string();
+            let core = canonical
+                .split_once('+')
+                .map_or(canonical.as_str(), |(core, _)| core);
+            let identity = match value.split_once('+') {
+                Some((_, build)) => format!("{core}+{build}"),
+                None => core.to_owned(),
+            };
+            Version::Npm(identity)
+        }),
     };
     parsed.ok_or_else(|| Failure::new(4, "invalid package version in advisory evidence"))
 }
