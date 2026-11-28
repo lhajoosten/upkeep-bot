@@ -1,6 +1,6 @@
-# GitHub delivery preview
+# GitHub delivery
 
-GitHub delivery currently supports offline preview and read-only remote inspection. It does not publish or modify branches or pull requests. Create and retry reconciliation remain future work.
+GitHub delivery supports offline preview, read-only inspection, and explicitly opted-in creation of draft pull requests.
 
 Store a target descriptor in operator-controlled configuration, for example `.upkeep/github.json`:
 
@@ -20,4 +20,12 @@ The command renders the same review context as Azure. It emits a draft PR propos
 
 Add `--inspect` and supply `UPKEEP_GITHUB_TOKEN` with repository read access to inspect GitHub. The adapter uses the fixed GitHub API origin, does not follow redirects, and limits request time and response size. It confirms the numeric repository identity, exact ref names, expected base head, PR branch pair, PR author ID and PR source head, then reads both refs again and rejects movement during inspection. A moved base or conflicting PR fails closed. Inspection does not prove who created a source branch or that its content matches the patch; the output reports `source_ownership: unverified`. It must not be used as authorization to write. `--replay-port` is a credential-free loopback fixture for inspection.
 
-A later publication increment must establish branch and commit ownership and content, use explicit runner target authorization and report-only defaults, and reconcile ambiguous writes without changing human work. Candidate-specific refs enable a create-only design; an occupied or unverifiable ref must fail closed.
+To enable publication, the repository target must explicitly set `"rollout":{"mode":"publish"}` and include `"app_id"` for the trusted GitHub App. Optional `ecosystems` and `groups` in `rollout` restrict eligible updates, as with Azure. GitHub delivery rejects `max_active_prs`; capacity limits are not supported. Without opt-in, `github-publish` reports a deferral and makes no remote requests. Use a trusted runner to mint an installation access token for the pinned App, scoped to only the target repository and limited to contents and pull requests write permissions. Supply it as `UPKEEP_GITHUB_TOKEN`, and separately authorize the exact target by setting `UPKEEP_GITHUB_REPOSITORY_ID`, `UPKEEP_GITHUB_TARGET_REF` (for example, `refs/heads/main`), `UPKEEP_GITHUB_APP_ID`, and `UPKEEP_GITHUB_BOT_ID` from runner-controlled settings. These values must match the target descriptor.
+
+```sh
+upkeep github-publish --target .upkeep/github.json --report prepared.json --patch update.patch
+```
+
+The runner is the trust anchor for the App identity and token minting: the adapter cannot infer the App ID from an installation token. It verifies the token has exactly the named repository through GitHub's [installation repositories endpoint](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation), then checks repository identity and the exact expected base. The adapter uses the [Git data API](https://docs.github.com/en/rest/git) to create blobs, a tree based on the exact base tree, a single-parent commit, and a new source ref. It compares every recursive tree path, mode, type and leaf object before creating a ref. It never updates an existing ref. It checks the base and source again before the PR request, but GitHub does not offer an atomic operation combining those checks and PR creation; concurrent branch changes can still occur in that interval.
+
+A retry accepts an existing open draft only when its author is the authorized bot and its exact title, body, target, source, commit parent and complete tree match. This includes advisory context. An ambiguous PR response is reconciled using those same checks. A source branch without such a PR has no independently provable owner and causes a conservative failure, including after an ambiguous ref creation; an operator must investigate it. Closed PR history blocks recreation of the same candidate, including after its source ref is removed. Publication does not update, merge or close PRs, recover completed PRs, or delete refs. `--replay-port` is a credential-free local fixture and must not be used as a production authorization mechanism.

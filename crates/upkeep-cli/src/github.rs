@@ -1,4 +1,5 @@
-//! GitHub delivery preview and read-only inspection.
+//! GitHub delivery preview, inspection, and create-only publication.
+mod publish;
 use super::{Failure, azure, delivery_files, digest_bytes, pr_context};
 use clap::Args as ClapArgs;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -18,7 +19,7 @@ pub(super) struct Args {
     #[arg(long)]
     inspect: bool,
     /// Replay GitHub responses on loopback without credentials.
-    #[arg(long, requires = "inspect")]
+    #[arg(long)]
     replay_port: Option<u16>,
     /// Checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
@@ -35,6 +36,10 @@ struct Target {
     repository_id: u64,
     bot_id: u64,
     branch: String,
+    #[serde(default, skip_serializing)]
+    rollout: upkeep_config::Rollout,
+    #[serde(default, skip_serializing)]
+    app_id: u64,
 }
 
 fn component(s: &str) -> bool {
@@ -49,7 +54,13 @@ fn sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(super) fn run(args: Args) -> Result<(), Failure> {
+pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
+    if args.replay_port.is_some() && !args.inspect && !publish {
+        return Err(Failure::new(
+            5,
+            "replay requires remote inspection or publication",
+        ));
+    }
     let target_path = args
         .target
         .unwrap_or_else(|| args.path.join(".upkeep/github.json"));
@@ -64,6 +75,12 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         return Err(Failure::new(
             5,
             "invalid GitHub repository, identity or base branch",
+        ));
+    }
+    if target.rollout.max_active_prs().is_some() {
+        return Err(Failure::new(
+            5,
+            "GitHub delivery does not support max_active_prs",
         ));
     }
     target.owner.make_ascii_lowercase();
@@ -100,7 +117,27 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     ))
     .map_err(|_| Failure::new(5, "invalid target identity"))?;
     let source = format!("upkeep/{}", &digest_bytes(&key)[..32]);
-    let observation = if args.inspect {
+    let deferral = target.rollout.deferral(
+        report.update_group.as_deref(),
+        report
+            .updates
+            .iter()
+            .map(|m| match m.declaration.ecosystem {
+                upkeep_core::Ecosystem::Python => "python",
+                upkeep_core::Ecosystem::Npm => "npm",
+            }),
+    );
+    let observation = if publish && deferral.is_none() {
+        Some(publish::create(
+            &target,
+            args.replay_port,
+            &source,
+            &report.base_revision,
+            &changes,
+            &title,
+            &body,
+        )?)
+    } else if args.inspect {
         Some(Remote::new(&target, args.replay_port)?.observe(
             &target,
             &source,
@@ -109,7 +146,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     } else {
         None
     };
-    let output = serde_json::json!({"mode":"dry_run", "target":target, "expected_base":report.base_revision,
+    let output = serde_json::json!({"mode":if publish { "publish" } else { "dry_run" }, "publication":if deferral.is_some() { "deferred" } else { "eligible" }, "reason":deferral, "target":target, "expected_base":report.base_revision,
         "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(),
         "pull_request_endpoint":format!("https://api.github.com/repos/{}/{}/pulls",target.owner,target.repository),
         "pull_request":{"head":source,"base":target.branch,"title":title,"body":body,"draft":true}, "observation":observation});
