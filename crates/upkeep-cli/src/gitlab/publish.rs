@@ -505,6 +505,7 @@ mod tests {
             project_path: "group/project".into(),
             bot_id: 1,
             branch: "main".into(),
+            rollout: upkeep_config::Rollout::default(),
         };
         let git = Git::new(&target, Some(temp.path()), None).ok().unwrap();
         let start = Instant::now();

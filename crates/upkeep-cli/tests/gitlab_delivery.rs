@@ -339,6 +339,14 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
         .as_str()
         .unwrap()
         .to_owned();
+    let legacy_key = format!(
+        r#"[{{"project_id":7,"project_path":"group/sub/project","bot_id":11,"branch":"feature/main"}},["package","npm","nested/package.json","dependencies","widget"],"{base}","{}"]"#,
+        digest(&patch)
+    );
+    assert_eq!(
+        source,
+        format!("upkeep/{}", &digest(legacy_key.as_bytes())[..32])
+    );
     let title = preview["merge_request"]["title"]
         .as_str()
         .unwrap()
@@ -352,6 +360,8 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
     listener.set_nonblocking(true).unwrap();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server_stop = stop.clone();
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server_requests = requests.clone();
     let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server_closed = closed.clone();
     let foreign_author = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -375,6 +385,7 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
                 }
                 Err(e) => panic!("{e}"),
             };
+            server_requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut reader = std::io::BufReader::new(&mut stream);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -477,6 +488,74 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
             .output()
             .unwrap()
     };
+    let set_rollout = |rollout: Value| {
+        let target = json!({"project_id":7,"project_path":"group/sub/project","bot_id":11,"branch":"feature/main","rollout":rollout});
+        fs::write(root.join("target"), target.to_string()).unwrap();
+    };
+    let report_only = run();
+    assert!(report_only.status.success());
+    let result: Value = serde_json::from_slice(&report_only.stdout).unwrap();
+    assert_eq!(result["reason"], "report_only");
+    assert_eq!(result["publication"], "deferred");
+    assert_eq!(result["merge_request"]["source_branch"], source);
+    for (rollout, reason) in [
+        (
+            json!({"mode":"publish", "ecosystems":["python"]}),
+            "ecosystem_excluded",
+        ),
+        (
+            json!({"mode":"publish", "groups":["tools"]}),
+            "group_excluded",
+        ),
+    ] {
+        set_rollout(rollout);
+        let deferred = run();
+        assert!(deferred.status.success());
+        let result: Value = serde_json::from_slice(&deferred.stdout).unwrap();
+        assert_eq!(result["reason"], reason);
+        assert_eq!(result["merge_request"]["source_branch"], source);
+    }
+    for capacity in [0, 1] {
+        set_rollout(json!({"mode":"publish", "max_active_prs":capacity}));
+        let rejected = run();
+        assert_eq!(rejected.status.code(), Some(5));
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("does not support max_active_prs")
+        );
+    }
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let refs = Command::new("git")
+        .arg("--git-dir")
+        .arg(&bare)
+        .args(["show-ref", "--verify", &format!("refs/heads/{source}")])
+        .output()
+        .unwrap();
+    assert!(!refs.status.success());
+    let mut grouped_report = report.clone();
+    grouped_report["update_group"] = json!("tools");
+    fs::write(root.join("report"), grouped_report.to_string()).unwrap();
+    set_rollout(json!({"mode":"publish", "ecosystems":["npm"], "groups":["tools"]}));
+    let group_preview = cargo_bin_cmd!("upkeep")
+        .current_dir(root)
+        .args([
+            "gitlab-preview",
+            "--report",
+            "report",
+            "--patch",
+            "patch",
+            "--target",
+            "target",
+        ])
+        .output()
+        .unwrap();
+    assert!(group_preview.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&group_preview.stdout).unwrap()["publication"],
+        "eligible"
+    );
+    fs::write(root.join("report"), report.to_string()).unwrap();
+    set_rollout(json!({"mode":"publish", "ecosystems":["npm"]}));
     let first = run();
     assert!(
         first.status.success(),

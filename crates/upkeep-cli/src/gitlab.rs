@@ -38,6 +38,8 @@ struct Target {
     project_path: String,
     bot_id: u64,
     branch: String,
+    #[serde(default, skip_serializing)]
+    rollout: upkeep_config::Rollout,
 }
 fn sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -92,6 +94,12 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             "invalid GitLab project, identity or base branch",
         ));
     }
+    if target.rollout.max_active_prs().is_some() {
+        return Err(Failure::new(
+            5,
+            "GitLab delivery does not support max_active_prs",
+        ));
+    }
     let (report, title, body) = pr_context::render(&args.evidence, None)?;
     if !sha(&report.base_revision) {
         return Err(Failure::new(5, "GitLab requires a SHA-1 base commit"));
@@ -123,7 +131,17 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     ))
     .map_err(|_| Failure::new(5, "invalid target identity"))?;
     let source = format!("upkeep/{}", &digest_bytes(&key)[..32]);
-    let observation = if publish {
+    let deferral = target.rollout.deferral(
+        report.update_group.as_deref(),
+        report
+            .updates
+            .iter()
+            .map(|m| match m.declaration.ecosystem {
+                upkeep_core::Ecosystem::Python => "python",
+                upkeep_core::Ecosystem::Npm => "npm",
+            }),
+    );
+    let observation = if publish && deferral.is_none() {
         Some(publish::create(
             &target,
             args.replay_port,
@@ -143,7 +161,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     } else {
         None
     };
-    let output = serde_json::json!({"mode":if publish { "publish" } else { "dry_run" }, "target":target, "expected_base":report.base_revision, "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(), "merge_request":{"source_branch":source,"target_branch":target.branch,"title":format!("Draft: {title}"),"description":body,"draft":true}, "observation":observation});
+    let output = serde_json::json!({"mode":if publish { "publish" } else { "dry_run" }, "publication":if deferral.is_some() { "deferred" } else { "eligible" }, "reason":deferral, "target":target, "expected_base":report.base_revision, "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(), "merge_request":{"source_branch":source,"target_branch":target.branch,"title":format!("Draft: {title}"),"description":body,"draft":true}, "observation":observation});
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &output)
         .map_err(|_| Failure::new(1, "cannot write GitLab preview"))?;
