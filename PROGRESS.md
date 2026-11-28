@@ -1,6 +1,6 @@
 # Implementation progress
 
-For #33, `azure-preview --verify-active <PR_ID>` checks an exact active bot draft against a retained prepared report and patch. A read-only loopback rehearsal verified nested lockfile-only changes after the target advanced, and rejected foreign or forked PRs, moved refs, incomplete change lists and content digest mismatches. The receipt records the observed heads, path changes and blob checks. Hosted Azure validation, tree-mode verification and safe replacement remain open.
+For #33, `azure-preview --verify-active <PR_ID>` checks an exact active bot draft against a retained prepared report and patch. A read-only loopback rehearsal verified nested lockfile-only changes after the target advanced, and rejected foreign or forked PRs, moved refs, incomplete change lists and content digest mismatches. The receipt records the observed heads, path changes and blob checks. Tree verification also checks bounded, hashed base-to-source directory entries and file modes in local replay. Hosted Azure validation and safe replacement remain open.
 
 For #25, the fixed-run producer accepts a complete Trivy-backed plan with an explicit pinned scanner image and one evidenced proposal per declaration. A local offline Trivy and npm rehearsal cleared two findings through a direct lodash update and retained two remaining findings in the verified preparation receipt. A fixture with a persistent claimed fix produced no deliverable artifact. Scheduled advisory scanning and transitive remediation remain open.
 
