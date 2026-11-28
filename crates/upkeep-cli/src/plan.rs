@@ -434,9 +434,15 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 .join("/");
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
             let record = records.first().copied();
-            let fixes = record.and_then(|r| targets.as_ref()?.get(&r.lockfile)?.get(&r.location));
+            let fixes = records.iter().find_map(|r| {
+                targets
+                    .as_ref()?
+                    .get(&r.lockfile)?
+                    .get(&r.location)
+                    .filter(|versions| !versions.is_empty())
+            });
             if assessment.as_ref().is_some_and(|scan| !scan.complete)
-                || (targets.is_some() && fixes.is_none_or(|v| v.is_empty()))
+                || (targets.is_some() && fixes.is_none())
             {
                 continue;
             }

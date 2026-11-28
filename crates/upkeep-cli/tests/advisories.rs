@@ -243,3 +243,46 @@ fn advisory_plan_preserves_python_constraints_and_published_version_spelling() {
     assert_eq!(entries[0]["footprint"], "lockfile_only");
     assert_eq!(entries[0]["reported_fix_for"], json!(["TEST-1"]));
 }
+
+#[test]
+fn affected_second_installation_keeps_multi_version_declaration_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        "[project]\nname='partition-test'\nversion='0.1.0'\ndependencies=['widget>=1']\n",
+    )
+    .unwrap();
+    let original = include_str!("../../../tests/fixtures/inventory/uv-partitions/uv.lock");
+    let (prefix, rest) = original.split_once("requires-dist = [").unwrap();
+    let (_, suffix) = rest.split_once("\n]").unwrap();
+    fs::write(
+        dir.path().join("uv.lock"),
+        format!("{prefix}requires-dist = [{{ name='widget', specifier='>=1' }}]{suffix}"),
+    )
+    .unwrap();
+    let report = json!({"ArtifactType":"filesystem","SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Type":"uv","Target":"uv.lock","Packages":[{"Name":"widget","Version":"1.2.3"},{"Name":"widget","Version":"2.1.0"}],"Vulnerabilities":[{"VulnerabilityID":"TEST-2","PkgName":"widget","InstalledVersion":"2.1.0","Severity":"HIGH","FixedVersion":"2.1.1"}]}]});
+    fs::write(dir.path().join("trivy.json"), report.to_string()).unwrap();
+    let run = cargo_bin_cmd!("upkeep")
+        .current_dir(dir.path())
+        .args([
+            "plan",
+            "--trivy-report",
+            "trivy.json",
+            "--stdin",
+            "--format",
+            "json",
+        ])
+        .write_stdin("{}")
+        .assert()
+        .code(4);
+    let plan: Value = serde_json::from_slice(&run.get_output().stdout).unwrap();
+    assert_eq!(plan["advisory_assessment"]["complete"], true);
+    assert_eq!(plan["complete"], false);
+    assert_eq!(plan["entries"][0]["action"], "incomplete");
+    assert!(
+        plan["entries"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("multiple locked installations")
+    );
+}
