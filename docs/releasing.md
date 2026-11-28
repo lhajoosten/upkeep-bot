@@ -1,18 +1,18 @@
-# Rolling releases
+# Releasing Upkeep Bot
 
-On merged PRs, the legacy GitHub Actions workflow previews releases with `ghcr.io/lhajoosten/release-log:latest` and a read-only App token. A separate SHA-pinned writer independently recomputes the release before using its own token to open or update the proposal. The writer verifies the exact landing before creating the tag and GitHub Release. It uses no preview outputs or artifacts.
+## Rolling Release pilot
 
-Writes are enabled when the App is configured. Set the Actions variable `RELEASE_LOG_WRITE_ENABLED` to `false` to keep previews and disable writes.
+The caller pins the release cycle and release proposal verifier to Rolling Release v0.10.0. Ordinary PRs retain the existing Rust, Windows, macOS and container gates. The existing required `quality` check also requires the provider verifier for a same-repository `release/next` PR targeting `main`. [Rolling Release consumer setup](https://github.com/lhajoosten/rolling-release/blob/v0.10.0/docs/consumer-setup.md)
 
-Manual dispatch of **Rolling Release** on `main` rehearses the replacement provider against the current repository and its existing stable tags. It uses the read-only workflow token. The fallback App login `rolling-release-log[bot]` corresponds to the configured bot user ID. Set `ROLLING_RELEASE_BOT` when changing that identity. The preview pins the provider commit because the proposed `consumer-v1` channel was unavailable at adoption. [Pinned preview workflow](https://github.com/lhajoosten/rolling-release/blob/fc38b82798496c6fb268251e0d57ba13d73b3eb3/.github/workflows/release-propose.yaml)
+The stable release boundary is `v0.1.0` at `34a6d49ef01840de33da11c40cc91bc7656d971c`. The legacy bootstrap commits, old release landings and both commit-message repairs are ancestors of that tag. The existing changelog and legacy capture remain in Git. Leave `ROLLING_RELEASE_START_SHA` unset so the provider uses the stable tag.
 
-Before switching the merged-PR trigger to the new controller, compare the preview's starting tag and proposed Cargo version with the existing release state. Reconcile the legacy proposal branch and choose one image publisher that preserves Upkeep's smoke test, Grype gate, provenance labels and stable tag behavior. The new provider's publish job also writes GHCR images. Roll back the manual rehearsal by reverting the caller change. [Provider publication workflow](https://github.com/lhajoosten/rolling-release/blob/fc38b82798496c6fb268251e0d57ba13d73b3eb3/.github/workflows/release-publish.yaml)
+The existing release App ID, private key and bot login are reused. The replacement caller stays paused until an administrator sets `ROLLING_RELEASE_V010_ENABLED=true` after reviewing the read-only dispatch and restricting creation, updates and deletion of `release/next` to the release App. Before cutover, confirm there are no outstanding legacy proposals or publication runs. The caller also honors `RELEASE_LOG_WRITE_ENABLED=false`.
 
-The first release starts at `0.1.0`. The initial Upkeep commit is the exclusive changelog baseline. The `main` commit that merged PR #9 is the fixed cutoff for accepting legacy PR metadata. It covers the initial release-log setup in PRs #7–#9, whose authored commits used scopes. Keep both configured SHAs fixed. For subsequent PRs, use a scoped conventional PR title such as `fix(config): reject duplicate settings` and unscoped conventional commit subjects such as `fix: reject duplicate settings`. Release context is optional. If you include the block from the PR template, fill it in completely. When the block is absent, release-log uses the title and warns that context is missing. [Initial adoption](https://github.com/lhajoosten/rolling-release/blob/v0.4.1/docs/initial-adoption.md)
+To preview, dispatch **Rolling Release** without a retry number. It reads the default branch with the read-only runner token. Review the stable boundary, selected PRs, version and proposed file changes before enabling writes. A manual retry by PR number requires protected `main` and enabled writes. Merge each release proposal only after its version, changelog and Cargo changes have been reviewed.
 
-Install the GitHub App on Upkeep with Contents and Pull requests write permissions. Store the private key as the Actions secret `RELEASE_APP_PRIVATE_KEY`, then set `RELEASE_APP_ID` and `RELEASE_BOT_USER_ID` as Actions variables. The caller skips the release job until both IDs are set.
+The release cycle receives `image-enabled: 'false'`. It owns the stable Git tag and GitHub Release. The tag-triggered Upkeep workflow owns GHCR publication and retains its smoke test and Grype gate. The Rolling Release pilot needs no GHCR setting change.
 
-Before merging the generated release proposal, review its version, changelog entries and PR attribution, and the changes to the Cargo manifests and lockfile.
+To roll back, pause the replacement writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow active publication attempts to settle, then revert the caller and CI together. Check for existing proposals and stable tags before enabling the prior caller. Preserve the release App settings and release history throughout.
 
 ## Container images
 
