@@ -151,6 +151,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 diagnostics: &'a [upkeep_core::InventoryDiagnostic],
                 discovery: &'a upkeep_core::ScanReport,
                 excluded_ecosystems: &'a [upkeep_core::Ecosystem],
+                excluded_manifests_omitted: usize,
+                project_coverage: std::collections::BTreeMap<String, upkeep_core::CoverageStatus>,
+                declaration_only: Vec<&'a upkeep_core::Dependency>,
                 #[serde(serialize_with = "upkeep_core::portable_path::paths")]
                 lockfiles: &'a [PathBuf],
                 resolved: &'a [upkeep_core::ResolvedPackage],
@@ -161,6 +164,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 diagnostics: &inventory.diagnostics,
                 discovery: &inventory.discovery,
                 excluded_ecosystems: &inventory.excluded_ecosystems,
+                excluded_manifests_omitted: inventory.excluded_manifests_omitted,
+                project_coverage: inventory.project_coverage(),
+                declaration_only: inventory.declaration_only(),
                 lockfiles: &inventory.lockfiles,
                 resolved: &inventory.resolved,
                 summary: Summary {
