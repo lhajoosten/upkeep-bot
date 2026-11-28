@@ -83,6 +83,7 @@ enum Footprint {
 
 #[derive(Serialize)]
 struct Resolution<'a> {
+    #[serde(serialize_with = "upkeep_core::portable_path::path")]
     lockfile: &'a std::path::Path,
     location: &'a str,
     version: &'a str,
@@ -539,6 +540,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 schema_version: u32,
                 config_fingerprint: String,
                 base_revision: Option<String>,
+                #[serde(serialize_with = "upkeep_core::portable_path::map")]
                 input_sha256: &'a BTreeMap<PathBuf, String>,
                 complete: bool,
                 entries: &'a [Entry<'a>],

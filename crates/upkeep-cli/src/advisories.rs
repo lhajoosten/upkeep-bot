@@ -130,6 +130,7 @@ fn identity(
 #[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
 struct Finding {
     severity: Severity,
+    #[serde(serialize_with = "upkeep_core::portable_path::path")]
     lockfile: PathBuf,
     name: String,
     installed_version: String,
@@ -357,6 +358,7 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
         #[serde(flatten)]
         assessment: &'a Assessment,
         inventory_complete: bool,
+        #[serde(serialize_with = "upkeep_core::portable_path::map")]
         inputs: &'a BTreeMap<PathBuf, String>,
         discovery_diagnostics: &'a [upkeep_core::Diagnostic],
         inventory_diagnostics: &'a [upkeep_core::InventoryDiagnostic],

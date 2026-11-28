@@ -40,7 +40,9 @@ Licensed under [MIT](LICENSE).
 
 Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies/optional groups use PEP 508/440 semantics. TypeScript and JavaScript package.json dependencies/devDependencies/peerDependencies/optionalDependencies use npm range semantics. Sorted JSON preserves source paths, groups, and original declarations. Unsupported/dynamic inputs produce explicit diagnostics and exit 4. No registries, scripts, file updates, or pull-request automation run during scanning.
 
-Both managers are enabled by default, including mixed repositories and nested packages. npm tags, workspace protocols, aliases, file/Git/URL sources, and overrides/resolutions are explicitly unsupported in this slice. TypeScript source imports and tsconfig path mappings are not package manifests. Lockfile parsing and dependency resolution are not implemented.
+The offline `scan`, `inventory`, and recorded-metadata `plan` commands have CI coverage configured for Linux, macOS, and Windows. Their JSON repository paths use forward slashes as separators; a literal backslash in a Unix filename remains a literal character. JSON paths must be valid UTF-8. Native preparation and delivery workflows and container execution are not covered by those platform checks.
+
+Both managers are enabled by default, including mixed repositories and nested packages. npm tags, workspace protocols, aliases, file/Git/URL sources, and overrides/resolutions are explicitly unsupported in this slice. TypeScript source imports and tsconfig path mappings are not package manifests. Inventory supports adjacent npm package-lock and single-project uv lockfiles as described below; other lockfile formats remain unsupported.
 
 Use `upkeep inspect npm is-number --minimum-days 7` or `upkeep inspect pypi sampleproject --minimum-days 7` to inspect public releases. The command returns version-ordered JSON with publication times and an age assessment. The default minimum is zero days. Missing timestamps yield unknown age. PyPI eligibility requires every available non-yanked file to meet the cutoff.
 

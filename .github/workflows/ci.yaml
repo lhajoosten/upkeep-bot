@@ -80,6 +80,22 @@ jobs:
       - name: Dependency policies
         run: cargo deny --locked check
 
+  portable-cli:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise offline CLI journey
+        run: cargo test -p upkeep-cli --test portable_journey --locked
+
   container:
     needs: plan
     if: needs.plan.outputs.skip != 'true'
@@ -99,7 +115,7 @@ jobs:
           python3 scripts/rehearse_azure_publish.py upkeep-candidate:release
 
   quality:
-    needs: [plan, rust, container]
+    needs: [plan, rust, portable-cli, container]
     if: ${{ always() && needs.plan.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -109,12 +125,13 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           SKIP: ${{ needs.plan.outputs.skip }}
           RUST_RESULT: ${{ needs.rust.result }}
+          PORTABLE_RESULT: ${{ needs.portable-cli.result }}
           CONTAINER_RESULT: ${{ needs.container.result }}
         run: |
           if [[ "$PLAN_RESULT" == success && "$SKIP" == true ]]; then
             exit 0
           fi
-          if [[ "$PLAN_RESULT" != success || "$RUST_RESULT" != success || "$CONTAINER_RESULT" != success ]]; then
-            echo "::error::CI results (plan=$PLAN_RESULT, rust=$RUST_RESULT, container=$CONTAINER_RESULT)"
+          if [[ "$PLAN_RESULT" != success || "$RUST_RESULT" != success || "$PORTABLE_RESULT" != success || "$CONTAINER_RESULT" != success ]]; then
+            echo "::error::CI results (plan=$PLAN_RESULT, rust=$RUST_RESULT, portable=$PORTABLE_RESULT, container=$CONTAINER_RESULT)"
             exit 1
           fi

@@ -15,9 +15,9 @@ cargo install cargo-deny --version 0.21.0 --locked
 cargo deny --locked check
 ```
 
-CI runs these checks for pull requests and pushes to main, avoiding duplicate feature-branch push runs. It uses Linux and enforces Cargo.lock. GitHub Actions are pinned by commit. Configuration tests cover parsing, invalid schemas, budgets, command statuses, overwrite protection, and symlink refusal. Rustdoc examples are executed as tests.
+CI runs these checks for pull requests and pushes to main, avoiding duplicate feature-branch push runs. The full gate uses Linux and enforces Cargo.lock; a separate Windows and macOS matrix runs the offline mixed-repository CLI journey. GitHub Actions are pinned by commit. Configuration tests cover parsing, invalid schemas, budgets, command statuses, overwrite protection, and symlink refusal. Rustdoc examples are executed as tests.
 
-The Rust checks and Linux container smoke test run in parallel. Branch protection uses the `quality` job to report their combined result and honor release-controller skips. CI verifies the SHA-256 of the pinned upstream `cargo-deny` executable archive before running the same dependency policy command as local development.
+The Rust checks, native CLI journey, and Linux container smoke test run in parallel. Branch protection uses the `quality` job to report their combined result and honor release-controller skips. CI verifies the SHA-256 of the pinned upstream `cargo-deny` executable archive before running the same dependency policy command as local development.
 
 ## Lints and dependency policy
 

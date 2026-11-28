@@ -1,0 +1,112 @@
+//! Offline public CLI journey on each supported host platform.
+#![allow(clippy::unwrap_used)]
+use assert_cmd::cargo::cargo_bin_cmd;
+use serde_json::{Value, json};
+use std::fs;
+
+#[test]
+fn nested_mixed_repository_has_stable_relative_paths_and_stays_read_only() {
+    let root = tempfile::tempdir().unwrap();
+    let npm = root.path().join("apps/web");
+    let python = root.path().join("services/api");
+    fs::create_dir_all(&npm).unwrap();
+    fs::create_dir_all(&python).unwrap();
+    let inputs = [
+        ("apps/web/package.json", r#"{"dependencies":{"js":"^1"}}"#.as_bytes()),
+        ("apps/web/package-lock.json", r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"js":"^1"}},"node_modules/js":{"version":"1.0.0"}}}"#.as_bytes()),
+        ("services/api/pyproject.toml", include_bytes!("../../../tests/fixtures/inventory/uv/pyproject.toml").as_slice()),
+        ("services/api/uv.lock", include_bytes!("../../../tests/fixtures/inventory/uv/uv.lock").as_slice()),
+    ];
+    for (path, bytes) in inputs {
+        fs::write(root.path().join(path), bytes).unwrap();
+    }
+    let catalog = json!({"npm":{"js":{"name":"js","versions":{"1.2.0":{}},"time":{"1.2.0":"2023-01-01T00:00:00Z"}}},
+        "pypi":{"widget":{"info":{"name":"widget"},"releases":{"1.2.4":[{"yanked":false,"upload_time_iso_8601":"2023-01-01T00:00:00Z"}]}}}});
+    for command in ["scan", "inventory", "plan"] {
+        let run = || {
+            let mut cmd = cargo_bin_cmd!("upkeep");
+            cmd.current_dir(root.path()).arg(command);
+            if command == "scan" {
+                cmd.args(["--format", "json"]);
+            }
+            if command == "plan" {
+                cmd.args([
+                    "--format",
+                    "json",
+                    "--stdin",
+                    "--as-of",
+                    "2025-01-01T00:00:00Z",
+                ])
+                .write_stdin(catalog.to_string());
+            }
+            cmd.assert().success().get_output().stdout.clone()
+        };
+        let output = run();
+        assert_eq!(output, run());
+        let report: Value = serde_json::from_slice(&output).unwrap();
+        match command {
+            "scan" => assert_eq!(
+                report["manifests"],
+                json!(["apps/web/package.json", "services/api/pyproject.toml"])
+            ),
+            "inventory" => {
+                assert_eq!(
+                    report["lockfiles"],
+                    json!(["apps/web/package-lock.json", "services/api/uv.lock"])
+                );
+                assert_eq!(
+                    report["resolved"][0]["declarations"][0]["manifest"],
+                    "apps/web/package.json"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    report["entries"][0]["resolution"]["lockfile"],
+                    "apps/web/package-lock.json"
+                );
+                assert!(report["input_sha256"].get("services/api/uv.lock").is_some());
+            }
+        }
+    }
+    for (path, bytes) in inputs {
+        assert_eq!(fs::read(root.path().join(path)).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_literal_backslash_remains_part_of_the_filename() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("literal\\name");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("package.json"), "{}").unwrap();
+    fs::write(
+        directory.join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+    )
+    .unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args([
+            "plan",
+            "--format",
+            "json",
+            "--stdin",
+            "--as-of",
+            "2025-01-01T00:00:00Z",
+        ])
+        .write_stdin("{}")
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert!(
+        report["input_sha256"]
+            .get("literal\\name/package.json")
+            .is_some()
+    );
+    assert!(
+        report["input_sha256"]
+            .get("literal\\name/package-lock.json")
+            .is_some()
+    );
+}
