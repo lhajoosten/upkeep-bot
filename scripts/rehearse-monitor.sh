@@ -18,15 +18,34 @@ ref=$(yq -r '.resources.repositories[0].ref' "$caller")
 template=$(yq -r '.jobs[0].template' "$caller")
 [[ "$template" == *@upkeep ]]
 path=${template%@upkeep}
-[[ "$path" == examples/azure-pipelines/templates/monitor.yml ]]
+[[ "$path" == /examples/azure-pipelines/templates/monitor.yml ]]
+path=${path#/}
 git cat-file -e "$ref^{commit}"
 git show "$ref:$path" > "$fixture/template.yml"
+# Validate the narrow Azure parameter and environment contract before substituting
+# local fixture values. This does not attempt general Azure template expansion.
+[[ "$(yq -r '.jobs | length' "$caller")" == 1 ]]
+[[ "$(yq -r '.jobs[0].parameters | length' "$caller")" == 1 ]]
+expected_id=$(yq -er '.jobs[0].parameters.repositoryId' "$caller")
+[[ "$expected_id" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
+[[ "$(yq -r '.parameters | length' "$fixture/template.yml")" == 1 ]]
+[[ "$(yq -r '.parameters[0].name' "$fixture/template.yml")" == repositoryId ]]
+[[ "$(yq -r '.parameters[0].type' "$fixture/template.yml")" == string ]]
+[[ "$(yq -r '[.jobs[0].steps[] | select(.bash)] | length' "$fixture/template.yml")" == 1 ]]
+env_value() { yq -r ".jobs[0].steps[] | select(.bash) | .env.$1" "$fixture/template.yml"; }
+[[ "$(env_value EXPECTED_ID)" == '${{ parameters.repositoryId }}' ]]
+[[ "$(env_value REPOSITORY_ID)" == '$(Build.Repository.ID)' ]]
+[[ "$(env_value SOURCE_SHA)" == '$(Build.SourceVersion)' ]]
+[[ "$(env_value SOURCE_BRANCH)" == '$(Build.SourceBranch)' ]]
+[[ "$(env_value CHECKOUT)" == '$(Build.SourcesDirectory)' ]]
+[[ "$(env_value REPORT_DIR)" == '$(Build.ArtifactStagingDirectory)/upkeep-monitor-$(System.JobAttempt)' ]]
+[[ "$(env_value UPKEEP_IMAGE)" == '$(UpkeepImage)' ]]
 # Changes to the provider job need a new reachable pin before they can be rehearsed.
 cmp "$fixture/template.yml" "$path"
 yq -er '.jobs[0].steps[] | select(.bash) | .bash' "$fixture/template.yml" > "$job"
 [[ -s "$job" ]]
 export CHECKOUT="$fixture/repo" REPORT_DIR SOURCE_SHA
-export REPOSITORY_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee EXPECTED_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee SOURCE_BRANCH=refs/heads/main
+export REPOSITORY_ID="$expected_id" EXPECTED_ID="$expected_id" SOURCE_BRANCH=refs/heads/main
 git init --quiet -b main "$CHECKOUT"
 commit_fixture() {
     git -C "$CHECKOUT" add .

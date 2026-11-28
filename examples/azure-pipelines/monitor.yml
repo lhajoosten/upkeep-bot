@@ -19,6 +19,6 @@ resources:
       ref: 8da63ea69f75a9c5c018e396be6a368561559c66
 
 jobs:
-  - template: examples/azure-pipelines/templates/monitor.yml@upkeep
+  - template: /examples/azure-pipelines/templates/monitor.yml@upkeep
     parameters:
       repositoryId: '00000000-0000-0000-0000-000000000000'
