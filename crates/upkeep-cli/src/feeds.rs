@@ -37,7 +37,10 @@ impl Feeds {
         for part in absolute.components() {
             match part {
                 Component::ParentDir => {
-                    lexical.pop();
+                    return Err(Failure::new(
+                        4,
+                        "runner feed policy path cannot contain parent traversal",
+                    ));
                 }
                 Component::CurDir => {}
                 _ => lexical.push(part.as_os_str()),
@@ -158,12 +161,44 @@ impl Feeds {
                 std::env::var(key).map_err(|_| Failure::new(4, "feed credential unavailable"))
             })
             .transpose()?;
-        upkeep_registry::fetch::from_endpoint(
+        let body = upkeep_registry::fetch::from_endpoint(
             registry,
             name,
             &feed.endpoint,
             authorization.as_deref(),
         )
-        .map_err(|e| Failure::new(4, e.to_string()))
+        .map_err(|e| Failure::new(4, e.to_string()))?;
+        if let Some(credential) = authorization.as_deref() {
+            reject_credential_reflection(&body, credential)?;
+        }
+        Ok(body)
     }
+}
+
+// Inspect decoded JSON keys and string values before any metadata is interpreted or emitted.
+// Reject the entire response; changing an identity would select a different release.
+fn reject_credential_reflection(body: &[u8], authorization: &str) -> Result<(), Failure> {
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| Failure::new(4, "invalid authenticated registry metadata"))?;
+    let mut secrets = vec![authorization];
+    secrets.extend(authorization.split_whitespace().skip(1));
+    secrets.retain(|s| !s.is_empty());
+    fn contains(value: &serde_json::Value, secrets: &[&str]) -> bool {
+        let reflected = |s: &str| secrets.iter().any(|secret| s.contains(secret));
+        match value {
+            serde_json::Value::String(s) => reflected(s),
+            serde_json::Value::Array(values) => values.iter().any(|v| contains(v, secrets)),
+            serde_json::Value::Object(values) => values
+                .iter()
+                .any(|(key, value)| reflected(key) || contains(value, secrets)),
+            _ => false,
+        }
+    }
+    if contains(&value, &secrets) {
+        return Err(Failure::new(
+            4,
+            "registry metadata contains credential material",
+        ));
+    }
+    Ok(())
 }

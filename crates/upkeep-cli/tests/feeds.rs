@@ -23,7 +23,7 @@ fn run_fixture(ecosystem: &str, status: &str) {
                 "package.json",
                 r#"{"dependencies":{"@Team/Widget":"1.0.0"}}"#,
             ),
-            r#"{"name":"@Team/Widget","versions":{"1.0.1":{"changelog":"https://example.test/fixture-secret"}},"time":{"1.0.1":"2020-01-01T00:00:00Z"}}"#,
+            r#"{"name":"@Team/Widget","versions":{"1.0.1":{"changelog":"https://example.test/changes"}},"time":{"1.0.1":"2020-01-01T00:00:00Z"}}"#,
         )
     } else {
         (
@@ -336,4 +336,146 @@ fn private_python_inspection_suppresses_links_and_invalid_timestamps() {
     assert!(rows[0]["source"].is_null());
     assert_eq!(rows[0]["age"], "unknown");
     assert!(!String::from_utf8_lossy(&result.get_output().stdout).contains("fixture-secret"));
+}
+
+#[test]
+fn authenticated_responses_reject_credential_material_before_metadata_is_used() {
+    let cases = [
+        (
+            "npm",
+            "inspect",
+            r#"{"name":"widget","versions":{"1.0.1+leak123":{}},"time":{}}"#,
+        ),
+        (
+            "npm",
+            "json",
+            r#"{"name":"widget","versions":{"1.0.1+le\u0061k123":{}},"time":{}}"#,
+        ),
+        (
+            "npm",
+            "human",
+            r#"{"name":"widget-leak123","versions":{"1.0.1":{}},"time":{}}"#,
+        ),
+        (
+            "npm",
+            "json",
+            r#"{"name":"widget","versions":{"1.0.1":{}},"time":{},"extra":"Bearer leak123"}"#,
+        ),
+        (
+            "python",
+            "inspect",
+            r#"{"info":{"name":"widget"},"releases":{"1.0.1+leak123":[{"yanked":false}]}}"#,
+        ),
+        (
+            "python",
+            "human",
+            r#"{"info":{"name":"widget"},"releases":{"1.0.1+le\u0061k123":[{"yanked":false}]}}"#,
+        ),
+    ];
+    for (ecosystem, mode, body) in cases {
+        let repo = tempfile::tempdir().unwrap();
+        let operator = tempfile::tempdir().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let policy = operator.path().join("feeds.json");
+        fs::write(&policy, json!({"feeds":{"private":{"ecosystem":ecosystem,"endpoint":format!("http://{address}"),"authorization_env":"FIXTURE_REFLECTION_TOKEN"}}}).to_string()).unwrap();
+        fs::write(
+            repo.path().join("upkeep.yaml"),
+            format!("version: 1\nfeeds:\n  {ecosystem}:\n    default: private\n"),
+        )
+        .unwrap();
+        if ecosystem == "npm" {
+            fs::write(
+                repo.path().join("package.json"),
+                r#"{"dependencies":{"widget":"1.0.0"}}"#,
+            )
+            .unwrap();
+        } else {
+            fs::write(
+                repo.path().join("pyproject.toml"),
+                "[project]\ndependencies = ['widget==1.0.0']\n",
+            )
+            .unwrap();
+        }
+        let body = body.to_owned();
+        let server_thread = thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let lines: Vec<String> = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|s| !s.is_empty())
+                .collect();
+            assert!(
+                lines
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("authorization: Bearer leak123"))
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let mut command = cargo_bin_cmd!("upkeep");
+        command
+            .current_dir(repo.path())
+            .env("FIXTURE_REFLECTION_TOKEN", "Bearer leak123");
+        if mode == "inspect" {
+            command.args([
+                "inspect",
+                if ecosystem == "npm" { "npm" } else { "pypi" },
+                "widget",
+            ]);
+        } else {
+            command.args(["plan", "--format", mode]);
+        }
+        let result = command.arg("--feed-policy").arg(policy).assert().code(4);
+        server_thread.join().unwrap();
+        let stdout = String::from_utf8_lossy(&result.get_output().stdout);
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(!stdout.contains("leak123") && !stderr.contains("leak123"));
+        assert!(
+            stdout.contains("registry metadata contains credential material")
+                || stderr.contains("registry metadata contains credential material")
+        );
+        assert!(!stdout.contains("1.0.1+"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_symlink_parent_traversal_is_rejected_before_lookup() {
+    let repo = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("package.json"),
+        r#"{"dependencies":{"widget":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  npm:\n    default: private\n",
+    )
+    .unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let policy = operator.path().join("policy.json");
+    fs::write(&policy, json!({"feeds":{"private":{"ecosystem":"npm","endpoint":format!("http://{}",server.local_addr().unwrap())}}}).to_string()).unwrap();
+    let nested = operator.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    let link = operator.path().join("link");
+    std::os::unix::fs::symlink(nested, &link).unwrap();
+    let traversal = link.join("..").join("policy.json");
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["plan", "--feed-policy"])
+        .arg(traversal)
+        .assert()
+        .code(4);
+    assert!(String::from_utf8_lossy(&result.get_output().stderr).contains("parent traversal"));
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
