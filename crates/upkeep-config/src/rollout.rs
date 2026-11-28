@@ -15,10 +15,20 @@ enum Mode {
 #[serde(deny_unknown_fields)]
 pub struct Rollout {
     mode: Mode,
+    #[serde(default, deserialize_with = "capacity")]
+    max_active_prs: Option<u32>,
     #[serde(default, deserialize_with = "ecosystems")]
     ecosystems: Option<BTreeSet<String>>,
     #[serde(default, deserialize_with = "groups")]
     groups: Option<BTreeSet<String>>,
+}
+
+fn capacity<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
+    let value = u32::deserialize(input)?;
+    if value > 100 {
+        return Err(D::Error::custom("max_active_prs must be between 0 and 100"));
+    }
+    Ok(Some(value))
 }
 
 fn scope<'de, D: Deserializer<'de>>(
@@ -43,6 +53,11 @@ fn groups<'de, D: Deserializer<'de>>(input: D) -> Result<Option<BTreeSet<String>
 }
 
 impl Rollout {
+    /// Optional maximum number of active bot-owned update pull requests.
+    pub fn max_active_prs(&self) -> Option<u32> {
+        self.max_active_prs
+    }
+
     /// Reason to defer the entire candidate, or None if every member is eligible for publication.
     pub fn deferral<'a>(
         &self,
@@ -69,6 +84,18 @@ impl Rollout {
 #[cfg(test)]
 mod tests {
     use super::Rollout;
+
+    #[test]
+    fn capacity_accepts_zero_and_rejects_out_of_range_or_null() {
+        for value in ["0", "1", "100"] {
+            let input = format!("mode: publish\nmax_active_prs: {value}");
+            assert!(serde_saphyr::from_str::<Rollout>(&input).is_ok());
+        }
+        for value in ["101", "-1", "null"] {
+            let input = format!("mode: publish\nmax_active_prs: {value}");
+            assert!(serde_saphyr::from_str::<Rollout>(&input).is_err());
+        }
+    }
 
     #[test]
     fn every_group_member_must_be_in_an_enabled_ecosystem() -> Result<(), serde_saphyr::Error> {

@@ -199,7 +199,18 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
         let remote = remote
             .as_ref()
             .ok_or_else(|| Failure::new(5, "missing Azure connection"))?;
-        remote.publish(&bot, &base, &source, &report, &draft, &changes)?
+        if target.rollout.max_active_prs().is_some() {
+            remote.publish_coordinated(
+                &bot,
+                (&base, target.rollout.max_active_prs()),
+                &source,
+                &report,
+                &draft,
+                &changes,
+            )?
+        } else {
+            remote.publish(&bot, &base, &source, &report, &draft, &changes)?
+        }
     } else {
         let mut preview = serde_json::json!({
             "mode": if publish { "publish" } else { "dry_run" },
