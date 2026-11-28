@@ -55,7 +55,33 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
         .to_owned();
     fs::write(root.join("package.json"), after_manifest).unwrap();
     fs::write(root.join("package-lock.json"), after_lock).unwrap();
-    let patch = git(&["diff", "--binary", "HEAD"]);
+    fs::create_dir(root.join("a")).unwrap();
+    fs::create_dir(root.join("b")).unwrap();
+    for (name, before, after) in [
+        ("package.json", before_manifest, after_manifest),
+        ("package-lock.json", before_lock, after_lock),
+    ] {
+        fs::write(root.join("a").join(name), before).unwrap();
+        fs::write(root.join("b").join(name), after).unwrap();
+    }
+    let output = Command::new("git")
+        .current_dir(root)
+        .args([
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-prefix",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--",
+            "a",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let patch = output.stdout;
     fs::write(root.join("patch"), &patch).unwrap();
     let mut report = json!({"schema_version":1,"base_revision":base,"patch_sha256":digest(&patch),"resolver_image":"fixture","update_group":null,
       "files":{"package.json":{"before":digest(before_manifest.as_bytes()),"after":digest(after_manifest.as_bytes()),"content":after_manifest},
@@ -162,6 +188,21 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
         assert_eq!(value["observation"]["active_pull_request"], 42);
         assert_eq!(value["observation"]["source_ownership"], "unverified");
     }
+    // Index mode changes reproduce chmod without depending on the host filesystem's executable bits.
+    git(&["add", "package.json", "package-lock.json"]);
+    git(&["update-index", "--chmod=+x", "package.json"]);
+    let mode_patch = git(&["diff", "--cached", "--binary", "HEAD"]);
+    assert!(String::from_utf8_lossy(&mode_patch).contains("new mode 100755"));
+    fs::write(root.join("patch"), &mode_patch).unwrap();
+    report["patch_sha256"] = json!(digest(&mode_patch));
+    fs::write(root.join("report"), report.to_string()).unwrap();
+    let mode_change = run(&["--inspect", "--replay-port", "1"]);
+    assert_eq!(mode_change.status.code(), Some(5));
+    assert!(mode_change.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&mode_change.stderr).contains("mode changes"));
+    fs::write(root.join("patch"), &patch).unwrap();
+    report["patch_sha256"] = json!(digest(&patch));
+
     // Inconsistent embedded content must fail before any remote request.
     report["files"]["package.json"]["content"] = json!("different");
     report["files"]["package.json"]["after"] = json!(digest(b"different"));
