@@ -86,6 +86,22 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
         (false, true) => return Err(fail("scanner verification requires an advisory plan")),
         _ => {}
     }
+    if let Some(image) = &args.scanner_image
+        && !crate::resolver::valid_image_id(image)
+    {
+        return Err(fail(
+            "scanner image must be a locally installed immutable sha256 image ID",
+        ));
+    }
+    if let Some(scan) = &plan.advisory_assessment
+        && (!scan.complete
+            || scan.report_sha256.len() != 64
+            || !scan.report_sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(fail(
+            "scanner verification requires a complete advisory plan",
+        ));
+    }
     let target_path = checkout.join(".upkeep/azure.json");
     if !fs::symlink_metadata(checkout.join(".upkeep")).is_ok_and(|m| m.is_dir()) {
         return Err(fail("Azure target directory must be a regular directory"));
@@ -101,9 +117,6 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
         .ok_or_else(|| fail("Azure Repos requires a SHA-1 base commit"))?;
     check_committed_target(&checkout, base, &target_snapshot)?;
     let selections = selections(&plan)?;
-    if plan.advisory_assessment.is_some() && selections.is_empty() {
-        return Err(fail("advisory run has no proposed remediation"));
-    }
     let mut candidates = Vec::new();
     let mut sources = BTreeSet::new();
     let mut total = target.len();

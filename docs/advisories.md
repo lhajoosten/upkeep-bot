@@ -40,6 +40,8 @@ upkeep prepare --path . --plan /tmp/plan.json \
   --output /tmp/update.patch > /tmp/prepared.json
 ```
 
+Use `upkeep advisory-scan --path . --scanner-image "$SCANNER_IMAGE_ID" --output /tmp/trivy.json` to run the same offline scanner on a bounded copy of the inventory inputs; the output must be a new file outside the checkout. The scanner includes development dependencies. Pass this report to `monitor --trivy-report` or `plan --trivy-report` for coverage validation.
+
 Upkeep mounts the selected projects' original and resolved manifests and lockfiles read-only in two network-disabled scanner containers. Each run must report complete package coverage. The baseline scan must identify every selected advisory and name the chosen version as a fix. The resolved scan must clear those advisories for the package in the selected lockfile. A failed scan, stale claim or persistent finding fails preparation before it publishes the patch.
 
 The preparation receipt records the scanner image ID, the planning and verification report digests, the cleared IDs and any remaining IDs for each selected package and lockfile, plus every unresolved post-scan finding with its package, version, lockfile, location, advisory and severity. PR descriptions show the total and up to 20 findings; the full inventory remains in the receipt. Azure descriptions include as many complete finding rows as fit within the provider limit and report the omitted count. Older receipts do not contain this inventory and are labeled accordingly. Both the default and customized PR descriptions include this evidence. The ordinary Azure preview and publish commands consume the verified receipt and patch. Verification covers the selected projects and the pinned scanner database.

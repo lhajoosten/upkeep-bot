@@ -42,6 +42,8 @@ struct Cli {
 enum Command {
     /// Match a Trivy filesystem vulnerability report to installed dependencies.
     Advisories(advisories::Args),
+    /// Run an offline vulnerability scan using a locally installed immutable image.
+    AdvisoryScan(resolver::ScanArgs),
     /// Preview Azure Repos delivery for a verified patch using an explicit target.
     AzurePreview(azure::PreviewArgs),
     /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
@@ -137,6 +139,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::Advisories(args) => advisories::run(args, cli.config),
+        Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
         Command::AzurePreview(args) => azure::run(
             args.delivery,
             if let Some(id) = args.verify_active {
