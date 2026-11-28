@@ -1,5 +1,7 @@
 # Implementation progress
 
+For #25, the fixed-run producer accepts a complete Trivy-backed plan with an explicit pinned scanner image and one evidenced proposal per declaration. A local offline Trivy and npm rehearsal cleared two findings through a direct lodash update and retained two remaining findings in the verified preparation receipt. A fixture with a persistent claimed fix produced no deliverable artifact. Scheduled advisory scanning and transitive remediation remain open.
+
 For #27, the scheduled Azure producer monitors a protected checkout, prepares ordinary candidates using a trusted cache, and publishes the fixed-run artifact after success. The local rehearsal used real public npm metadata, a pinned offline resolver and a production Dockerfile build. The fixed-run consumer previewed one candidate from the original artifact without Azure calls. The repeatable CI rehearsal covers an empty handoff, a stale checkout and incomplete inventory with registry pulls substituted. Hosted Azure permissions, registry authentication, scheduling, resource triggers and publication remain unverified.
 
 For #27, `azure-prepare-run` converts a complete trusted plan into the fixed-run artifact. It prepares up to ten ordinary candidate identities, verifies each with the offline Azure preflight, and publishes the manifest after all candidates pass. A local replay used an immutable Node image and a preseeded npm cache, then previewed the resulting candidate. A second-candidate resolver failure left no deliverable manifest.

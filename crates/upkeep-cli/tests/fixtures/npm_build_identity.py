@@ -67,6 +67,8 @@ def replay(binary):
                     before = widget == "1.0.0+07"
                     ids = [{"VulnerabilityID": "TEST-FIX", "PkgName": "widget", "InstalledVersion": widget, "FixedVersion": "1.0.1+07", "Severity": "HIGH"}] if before else [
                         {"VulnerabilityID": "TEST-TRANSITIVE", "PkgName": "inner", "InstalledVersion": inner, "Severity": "CRITICAL", "FixedVersion": ""}]
+                    if not before and os.environ.get("UPKEEP_ADVISORY_REVIEW_PERSIST") == "1":
+                        ids.append({"VulnerabilityID": "TEST-FIX", "PkgName": "widget", "InstalledVersion": widget, "FixedVersion": "1.0.1+07", "Severity": "HIGH"})
                     if not before:
                         ids.extend({"VulnerabilityID": f"GHSA-2026-ABCD-{i:04d}", "PkgName": "other", "InstalledVersion": "2.0.0", "Severity": "HIGH"} for i in range(20))
                     report = {"SchemaVersion": 2, "ArtifactType": "filesystem", "Results": [{"Target": "package-lock.json", "Class": "lang-pkgs", "Type": "npm", "Packages": [{"Name": "widget", "Version": widget}, {"Name": "inner", "Version": inner}, {"Name": "other", "Version": "2.0.0"}], "Vulnerabilities": ids}]}
@@ -76,6 +78,8 @@ def replay(binary):
                 print(0)
             """))
         stub.chmod(0o755)
+        (repo / ".upkeep").mkdir()
+        (repo / ".upkeep/azure.json").write_text(json.dumps({"organization": "example", "project_id": "00000000-0000-4000-8000-000000000001", "repository_id": "00000000-0000-4000-8000-000000000002", "branch": "main"}))
         manifest = {"name": "demo", "dependencies": {"widget": "1.0.0+07", "other": "2.0.0"}}
         (repo / "package.json").write_text(json.dumps(manifest) + "\n")
         lock = {
@@ -186,6 +190,25 @@ def replay(binary):
                   f"in receipt: {transitive_in_receipt}. In PR: {transitive_in_pr}.")
             assert transitive_in_receipt and transitive_in_pr
 
+        for persistent in [False, True]:
+            output = root / ("failed-run" if persistent else "successful-run")
+            result = invoke([binary, "azure-prepare-run", "--plan", str(root / "plan.json"),
+                "--resolver-image", "sha256:" + "1" * 64,
+                "--scanner-image", "sha256:" + "2" * 64,
+                "--resolver-cache", str(root / "cache"), "--creation-budget", "1",
+                "--output", str(output)], repo,
+                env={**env, "UPKEEP_ADVISORY_REVIEW_RESOLUTION": "1.0.1+07",
+                     "UPKEEP_ADVISORY_REVIEW_PERSIST": "1" if persistent else "0"})
+            if persistent:
+                assert result.returncode == 5 and "persists after resolution" in result.stderr, result.stderr
+                assert not output.exists()
+            else:
+                assert result.returncode == 0, result.stderr
+                run = json.loads((output / "run.json").read_text())
+                assert len(run["candidates"]) == 1
+                receipt = json.loads((output / "candidate-0.json").read_text())
+                assert receipt["security"]["scanner_image"] == "sha256:" + "2" * 64
+                assert receipt["security"]["checks"][0]["cleared"] == ["TEST-FIX"]
         status = invoke(["git", "status", "--porcelain"], repo, check=True)
         assert not status.stdout
 

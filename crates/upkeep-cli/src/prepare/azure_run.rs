@@ -29,6 +29,9 @@ pub(crate) struct RunArgs {
     /// Runner-owned offline cache outside the checkout.
     #[arg(long)]
     resolver_cache: PathBuf,
+    /// Local immutable Trivy image containing the approved vulnerability database.
+    #[arg(long)]
+    scanner_image: Option<String>,
     /// Runner-owned feed policy, if required by the plan.
     #[arg(long)]
     feed_policy: Option<PathBuf>,
@@ -75,10 +78,13 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
     .map_err(|_| fail("cannot snapshot plan"))?;
     let plan = read_plan(&snapshot)?;
     validate_run_plan(&plan, &checkout, config.as_deref())?;
-    if plan.advisory_assessment.is_some() {
-        return Err(fail(
-            "Azure run preparation does not support advisory plans",
-        ));
+    match (
+        plan.advisory_assessment.is_some(),
+        args.scanner_image.is_some(),
+    ) {
+        (true, false) => return Err(fail("advisory run requires --scanner-image")),
+        (false, true) => return Err(fail("scanner verification requires an advisory plan")),
+        _ => {}
     }
     let target_path = checkout.join(".upkeep/azure.json");
     if !fs::symlink_metadata(checkout.join(".upkeep")).is_ok_and(|m| m.is_dir()) {
@@ -95,6 +101,9 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
         .ok_or_else(|| fail("Azure Repos requires a SHA-1 base commit"))?;
     check_committed_target(&checkout, base, &target_snapshot)?;
     let selections = selections(&plan)?;
+    if plan.advisory_assessment.is_some() && selections.is_empty() {
+        return Err(fail("advisory run has no proposed remediation"));
+    }
     let mut candidates = Vec::new();
     let mut sources = BTreeSet::new();
     let mut total = target.len();
@@ -130,7 +139,7 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
                 resolver_image: args.resolver_image.clone(),
                 feed_policy: args.feed_policy.clone(),
                 resolver_cache: args.resolver_cache.clone(),
-                scanner_image: None,
+                scanner_image: args.scanner_image.clone(),
                 report: false,
                 delivery_report: true,
                 output: patch_path.clone(),
@@ -245,10 +254,19 @@ enum Selection<'a> {
 
 fn selections(plan: &Report) -> Result<Vec<Selection<'_>>, Failure> {
     let mut groups = BTreeSet::new();
+    let mut advisory_declarations = BTreeSet::new();
     let mut individuals: BTreeMap<(Ecosystem, &Path, &str, &str), (&str, bool)> = BTreeMap::new();
     for entry in &plan.entries {
         if entry.action != "update_candidate" || entry.policy.as_deref() != Some("propose") {
             continue;
+        }
+        if plan.advisory_assessment.is_some() {
+            if entry.reported_fix_for.is_empty() {
+                return Err(fail("advisory proposal lacks remediation evidence"));
+            }
+            if !advisory_declarations.insert(&entry.declaration) {
+                return Err(fail("advisory declaration has multiple proposed targets"));
+            }
         }
         match entry.matched_groups.as_slice() {
             [group] => {
@@ -264,6 +282,11 @@ fn selections(plan: &Report) -> Result<Vec<Selection<'_>>, Failure> {
                 match individuals.entry((dep.ecosystem, &dep.manifest, &dep.group, &dep.name)) {
                     Entry::Vacant(slot) => {
                         slot.insert((target, false));
+                    }
+                    Entry::Occupied(_) if plan.advisory_assessment.is_some() => {
+                        return Err(fail(
+                            "advisory proposals share an ungrouped candidate identity",
+                        ));
                     }
                     Entry::Occupied(mut slot) => {
                         let (best, tied) = slot.get_mut();
@@ -349,4 +372,49 @@ fn validate_run_plan(plan: &Report, checkout: &Path, config: Option<&Path>) -> R
     let root = Dir::open_ambient_dir(checkout, ambient_authority())
         .map_err(|_| fail("cannot open checkout"))?;
     verify_inputs(&root, &plan.input_sha256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn grouped_advisories_keep_distinct_python_markers() -> serde_json::Result<()> {
+        let proposal = |marker, target| {
+            json!({
+                "declaration": {
+                    "manifest": "pyproject.toml",
+                    "group": "project",
+                    "name": "widget",
+                    "ecosystem": "python",
+                    "requirement": format!("widget; sys_platform {marker}")
+                },
+                "action": "update_candidate",
+                "policy": "propose",
+                "target": target,
+                "matched_groups": ["security"],
+                "reported_fix_for": ["TEST-FIX"]
+            })
+        };
+        let mut plan: Report = serde_json::from_value(json!({
+            "schema_version": 1,
+            "config_fingerprint": "",
+            "complete": true,
+            "input_sha256": {},
+            "advisory_assessment": {"complete": true, "report_sha256": "a".repeat(64)},
+            "entries": [proposal("== 'linux'", "2.0"), proposal("!= 'linux'", "1.5")]
+        }))?;
+        assert!(matches!(
+            selections(&plan).as_deref(),
+            Ok([Selection::Group("security")])
+        ));
+        for entry in &mut plan.entries {
+            entry.matched_groups.clear();
+        }
+        assert!(
+            matches!(selections(&plan), Err(error) if error.message.contains("ungrouped candidate identity"))
+        );
+        Ok(())
+    }
 }
