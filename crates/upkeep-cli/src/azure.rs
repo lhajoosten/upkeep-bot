@@ -27,6 +27,9 @@ pub(super) struct Args {
     /// Replay Azure responses on loopback without credentials.
     #[arg(long)]
     replay_port: Option<u16>,
+    /// Use the experimental retained coordination ref (does not enforce a PR limit).
+    #[arg(long)]
+    coordinate: bool,
     /// Git checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -199,7 +202,11 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
         let remote = remote
             .as_ref()
             .ok_or_else(|| Failure::new(5, "missing Azure connection"))?;
-        remote.publish(&bot, &base, &source, &report, &draft, &changes)?
+        if args.coordinate {
+            remote.publish_coordinated(&bot, &base, &source, &report, &draft, &changes)?
+        } else {
+            remote.publish(&bot, &base, &source, &report, &draft, &changes)?
+        }
     } else {
         let mut preview = serde_json::json!({
             "mode": if publish { "publish" } else { "dry_run" },

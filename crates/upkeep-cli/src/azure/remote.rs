@@ -726,6 +726,174 @@ impl Remote {
         Ok(())
     }
 
+    // This primitive intentionally leaves the ref locked after any uncertain write or
+    // publication error. Only an operator may recover it after checking all writers.
+    fn coordination_tip(&self, name: &str, bot: &str) -> Result<(String, String), Failure> {
+        let reference = self
+            .reference(name)?
+            .filter(|r| {
+                r.creator
+                    .as_ref()
+                    .is_some_and(|creator| creator.id.eq_ignore_ascii_case(bot))
+            })
+            .ok_or_else(|| {
+                Failure::new(
+                    5,
+                    "coordination ref missing or foreign; operator action required",
+                )
+            })?;
+        let head = reference.object_id;
+        let pushes: Page<serde_json::Value> = self.get(
+            "pushes",
+            &[
+                ("searchCriteria.refName", name),
+                ("searchCriteria.includeRefUpdates", "true"),
+                ("$top", "1"),
+            ],
+        )?;
+        let [push] = &pushes.value[..] else {
+            return Err(Failure::new(5, "missing coordination ownership evidence"));
+        };
+        let refs = push["refUpdates"].as_array();
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        let marker = commit["comment"]
+            .as_str()
+            .unwrap_or("")
+            .strip_suffix('\n')
+            .unwrap_or_else(|| commit["comment"].as_str().unwrap_or(""))
+            .to_owned();
+        let valid_marker = marker == "Upkeep coordination v1: free"
+            || marker
+                .strip_prefix("Upkeep coordination v1: held ")
+                .is_some_and(|token| {
+                    token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+        if !push
+            .pointer("/pushedBy/id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case(bot))
+            || !refs.is_some_and(|r| {
+                r.len() == 1 && r[0]["name"] == name && r[0]["newObjectId"] == head
+            })
+            || commit["commitId"] != head
+            || commit["commentTruncated"] == true
+            || !commit["parents"].as_array().is_some_and(|p| {
+                p.len() == 1
+                    && p[0]
+                        .as_str()
+                        .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+            || !valid_marker
+        {
+            return Err(Failure::new(
+                5,
+                "invalid coordination ownership or marker; operator action required",
+            ));
+        }
+        Ok((head, marker))
+    }
+
+    fn coordination_push(
+        &self,
+        name: &str,
+        old: &str,
+        marker: &str,
+        bot: &str,
+    ) -> Result<String, Failure> {
+        let request = serde_json::json!({"refUpdates":[{"name":name,"oldObjectId":old}],
+            "commits":[{"comment":marker,"changes":[{"changeType":"edit",
+            "item":{"path":"/.upkeep-coordination"},
+            "newContent":{"content":format!("{marker}\n"),"contentType":"rawtext"}}]}]});
+        let response = self.post("pushes", &request).map_err(|_| {
+            Failure::new(
+                5,
+                "coordination push outcome unknown; operator recovery required",
+            )
+        })?;
+        let commits = response["commits"]
+            .as_array()
+            .filter(|v| v.len() == 1)
+            .ok_or_else(|| {
+                Failure::new(
+                    5,
+                    "coordination push response ambiguous; operator recovery required",
+                )
+            })?;
+        let new = commit_id(commits[0].get("commitId"))?.to_owned();
+        let updates = response["refUpdates"]
+            .as_array()
+            .filter(|v| v.len() == 1)
+            .ok_or_else(|| {
+                Failure::new(
+                    5,
+                    "coordination push response ambiguous; operator recovery required",
+                )
+            })?;
+        if updates[0]["name"] != name
+            || updates[0]["oldObjectId"] != old
+            || updates[0]["newObjectId"] != new
+        {
+            return Err(Failure::new(
+                5,
+                "coordination push response differs; operator recovery required",
+            ));
+        }
+        let (observed, observed_marker) = self.coordination_tip(name, bot)?;
+        let commit: serde_json::Value = self.get(&format!("commits/{new}"), &[])?;
+        if observed != new
+            || observed_marker != marker
+            || commit["parents"] != serde_json::json!([old])
+        {
+            return Err(Failure::new(
+                5,
+                "coordination push unconfirmed; operator recovery required",
+            ));
+        }
+        Ok(new)
+    }
+
+    pub(super) fn publish_coordinated(
+        &self,
+        bot: &str,
+        base: &str,
+        source: &str,
+        report: &super::pr_context::Prepared,
+        draft: &serde_json::Value,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<serde_json::Value, Failure> {
+        use ring::rand::SecureRandom;
+        self.assert_bot(bot)?;
+        let coordination = format!(
+            "refs/heads/upkeep/coordination/{}",
+            &super::digest_bytes(base.as_bytes())[..32]
+        );
+        let coordination = coordination.as_str();
+        let (old, marker) = self.coordination_tip(coordination, bot)?;
+        if marker != "Upkeep coordination v1: free" {
+            return Err(Failure::new(
+                5,
+                "coordination ref held; operator recovery may be required",
+            ));
+        }
+        let mut random = [0u8; 16];
+        ring::rand::SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| Failure::new(5, "cannot generate coordination token"))?;
+        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let held = format!("Upkeep coordination v1: held {token}");
+        let acquired = self.coordination_push(coordination, &old, &held, bot)?;
+        let result = self.publish(bot, base, source, report, draft, changes)?;
+        let (current, current_marker) = self.coordination_tip(coordination, bot)?;
+        if current != acquired || current_marker != held {
+            return Err(Failure::new(
+                5,
+                "coordination ownership changed; operator recovery required",
+            ));
+        }
+        self.coordination_push(coordination, &acquired, "Upkeep coordination v1: free", bot)?;
+        Ok(result)
+    }
+
     pub(super) fn publish(
         &self,
         bot: &str,
