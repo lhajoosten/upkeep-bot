@@ -75,6 +75,8 @@ jobs:
         run: cargo test --workspace --all-features --locked
       - name: Release build
         run: cargo build --workspace --release --locked
+      - name: Replay Azure iteration inspection
+        run: python3 scripts/check-azure-iteration-status.py target/release/upkeep
       - name: Install dependency policy checker
         run: |
           version=0.21.0
