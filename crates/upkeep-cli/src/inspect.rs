@@ -127,8 +127,14 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         let publication_times: Vec<Option<String>> = publication_times
             .into_iter()
             .map(|raw| {
-                raw.and_then(|s| s.parse::<Timestamp>().ok())
-                    .map(|t| t.to_string())
+                raw.and_then(|s| {
+                    let timestamp = s.parse::<Timestamp>().ok()?;
+                    Some(if feed == "public" {
+                        s
+                    } else {
+                        timestamp.to_string()
+                    })
+                })
             })
             .collect();
         Row {

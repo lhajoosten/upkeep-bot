@@ -1,4 +1,4 @@
-# ADR 0005 — Trusted feed routing
+# ADR 0008 — Trusted feed routing
 
 ## Status
 
