@@ -7,7 +7,24 @@ export UPKEEP_IMAGE="ghcr.io/lhajoosten/upkeep-bot@$LOCAL_IMAGE"
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 job="$fixture/monitor.sh"
-yq -r '.jobs[0].steps[] | select(.bash) | .bash' examples/azure-pipelines/templates/monitor.yml > "$job"
+caller=examples/azure-pipelines/monitor.yml
+# Resolve the same repository alias, path and immutable commit selected by the caller.
+[[ "$(yq -r '.resources.repositories | length' "$caller")" == 1 ]]
+[[ "$(yq -r '.resources.repositories[0].repository' "$caller")" == upkeep ]]
+[[ "$(yq -r '.resources.repositories[0].type' "$caller")" == github ]]
+[[ "$(yq -r '.resources.repositories[0].name' "$caller")" == lhajoosten/upkeep-bot ]]
+ref=$(yq -r '.resources.repositories[0].ref' "$caller")
+[[ "$ref" =~ ^[0-9a-f]{40}$ && ! "$ref" =~ ^0+$ ]]
+template=$(yq -r '.jobs[0].template' "$caller")
+[[ "$template" == *@upkeep ]]
+path=${template%@upkeep}
+[[ "$path" == examples/azure-pipelines/templates/monitor.yml ]]
+git cat-file -e "$ref^{commit}"
+git show "$ref:$path" > "$fixture/template.yml"
+# Changes to the provider job need a new reachable pin before they can be rehearsed.
+cmp "$fixture/template.yml" "$path"
+yq -er '.jobs[0].steps[] | select(.bash) | .bash' "$fixture/template.yml" > "$job"
+[[ -s "$job" ]]
 export CHECKOUT="$fixture/repo" REPORT_DIR SOURCE_SHA
 export REPOSITORY_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee EXPECTED_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee SOURCE_BRANCH=refs/heads/main
 git init --quiet -b main "$CHECKOUT"

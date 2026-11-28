@@ -1,4 +1,5 @@
-# Copy this caller into the target Azure Repos repository and set its ID below.
+# Staged example: do not use until the pin is reachable from a protected provider ref.
+# Then copy this caller into the target Azure Repos repository and set its ID below.
 trigger: none
 pr: none
 schedules:
