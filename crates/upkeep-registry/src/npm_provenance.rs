@@ -3,7 +3,7 @@
 //! Callers must fetch metadata from the runner-approved route for each package;
 //! a repository-supplied catalog is not an authority for this check.
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// A lockfile cannot be safely matched to a feed publication.
@@ -16,10 +16,12 @@ pub struct ProvenanceError;
 /// The URL and integrity are deliberately private to avoid leaking lockfile
 /// content in diagnostics. Obtain metadata using the approved route for `name`.
 pub struct LockedPublication {
+    path: String,
     name: String,
     version: String,
     resolved: String,
     integrity: String,
+    dependencies: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for LockedPublication {
@@ -47,13 +49,22 @@ impl LockedPublication {
             return Err(ProvenanceError);
         }
         let metadata: Metadata = serde_json::from_slice(metadata).map_err(|_| ProvenanceError)?;
-        let publication = metadata
-            .versions
-            .get(&self.version)
-            .ok_or(ProvenanceError)?;
+        let publication: Publication = serde_json::from_value(
+            metadata
+                .versions
+                .get(&self.version)
+                .ok_or(ProvenanceError)?
+                .clone(),
+        )
+        .map_err(|_| ProvenanceError)?;
         if metadata.name != self.name
             || publication.dist.tarball != self.resolved
             || publication.dist.integrity != self.integrity
+            || publication.dependencies != self.dependencies
+            || !publication.optional_dependencies.is_empty()
+            || !publication.peer_dependencies.is_empty()
+            || publication.bundle_dependencies.is_some()
+            || publication.bundled_dependencies.is_some()
         {
             return Err(ProvenanceError);
         }
@@ -64,11 +75,20 @@ impl LockedPublication {
 #[derive(Deserialize)]
 struct Metadata {
     name: String,
-    versions: BTreeMap<String, Publication>,
+    versions: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Publication {
     dist: Distribution,
+    #[serde(default)]
+    dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    optional_dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    peer_dependencies: BTreeMap<String, String>,
+    bundle_dependencies: Option<serde_json::Value>,
+    bundled_dependencies: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct Distribution {
@@ -82,12 +102,20 @@ struct Lock {
     packages: BTreeMap<String, LockEntry>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct LockEntry {
     name: Option<String>,
     version: Option<String>,
     resolved: Option<String>,
     integrity: Option<String>,
     link: Option<bool>,
+    #[serde(default)]
+    dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    optional_dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    peer_dependencies: BTreeMap<String, String>,
+    in_bundle: Option<bool>,
 }
 
 fn package_name(path: &str) -> Result<&str, ProvenanceError> {
@@ -132,7 +160,12 @@ pub fn locked_publications(lock: &[u8]) -> Result<Vec<LockedPublication>, Proven
             continue;
         }
         let name = package_name(&path)?;
-        if entry.link.unwrap_or(false) || entry.name.as_deref().is_some_and(|n| n != name) {
+        if entry.link.unwrap_or(false)
+            || entry.in_bundle.unwrap_or(false)
+            || !entry.optional_dependencies.is_empty()
+            || !entry.peer_dependencies.is_empty()
+            || entry.name.as_deref().is_some_and(|n| n != name)
+        {
             return Err(ProvenanceError);
         }
         let version = entry.version.ok_or(ProvenanceError)?;
@@ -162,11 +195,108 @@ pub fn locked_publications(lock: &[u8]) -> Result<Vec<LockedPublication>, Proven
             return Err(ProvenanceError);
         }
         result.push(LockedPublication {
+            path: path.clone(),
             name: name.to_owned(),
             version,
             resolved,
             integrity,
+            dependencies: entry.dependencies,
         });
     }
     Ok(result)
+}
+
+/// Verify root declarations, ordinary dependency edges and reachability.
+///
+/// Optional, peer, bundled, alias and non-registry dependencies are unsupported.
+pub fn verify_dependency_graph(
+    records: &[LockedPublication],
+    manifest: &[u8],
+    lock: &[u8],
+) -> Result<(), ProvenanceError> {
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Root {
+        #[serde(default)]
+        dependencies: BTreeMap<String, String>,
+        #[serde(default)]
+        dev_dependencies: BTreeMap<String, String>,
+        #[serde(default)]
+        optional_dependencies: BTreeMap<String, String>,
+        #[serde(default)]
+        peer_dependencies: BTreeMap<String, String>,
+    }
+    if manifest.len() > 1024 * 1024 || lock.len() > 1024 * 1024 {
+        return Err(ProvenanceError);
+    }
+    let manifest: Root = serde_json::from_slice(manifest).map_err(|_| ProvenanceError)?;
+    let lock: serde_json::Value = serde_json::from_slice(lock).map_err(|_| ProvenanceError)?;
+    let root: Root = serde_json::from_value(
+        lock.get("packages")
+            .and_then(|p| p.get(""))
+            .ok_or(ProvenanceError)?
+            .clone(),
+    )
+    .map_err(|_| ProvenanceError)?;
+    if manifest.dependencies != root.dependencies
+        || manifest.dev_dependencies != root.dev_dependencies
+        || !manifest.optional_dependencies.is_empty()
+        || !manifest.peer_dependencies.is_empty()
+        || !root.optional_dependencies.is_empty()
+        || !root.peer_dependencies.is_empty()
+    {
+        return Err(ProvenanceError);
+    }
+    let paths: BTreeMap<&str, &LockedPublication> =
+        records.iter().map(|r| (r.path.as_str(), r)).collect();
+    let mut pending = Vec::new();
+    let mut visited = BTreeSet::new();
+    for (name, requirement) in root.dependencies.iter().chain(&root.dev_dependencies) {
+        let path = format!("node_modules/{name}");
+        if package_name(&path)? != name {
+            return Err(ProvenanceError);
+        }
+        let record = *paths.get(path.as_str()).ok_or(ProvenanceError)?;
+        check_requirement(record, requirement)?;
+        pending.push(record);
+    }
+    while let Some(record) = pending.pop() {
+        if !visited.insert(record.path.as_str()) {
+            continue;
+        }
+        for (name, requirement) in &record.dependencies {
+            if package_name(&format!("node_modules/{name}"))? != name {
+                return Err(ProvenanceError);
+            }
+            let mut base = record.path.as_str();
+            let resolved = loop {
+                let candidate = format!("{base}/node_modules/{name}");
+                if let Some(found) = paths.get(candidate.as_str()) {
+                    break *found;
+                }
+                match base.rsplit_once("/node_modules/") {
+                    Some((parent, _)) => base = parent,
+                    None => {
+                        let root = format!("node_modules/{name}");
+                        break *paths.get(root.as_str()).ok_or(ProvenanceError)?;
+                    }
+                }
+            };
+            check_requirement(resolved, requirement)?;
+            pending.push(resolved);
+        }
+    }
+    if visited.len() != records.len() {
+        return Err(ProvenanceError);
+    }
+    Ok(())
+}
+
+fn check_requirement(record: &LockedPublication, requirement: &str) -> Result<(), ProvenanceError> {
+    let range = node_semver::Range::parse(requirement).map_err(|_| ProvenanceError)?;
+    let version = node_semver::Version::parse(&record.version).map_err(|_| ProvenanceError)?;
+    if !version.satisfies(&range) {
+        return Err(ProvenanceError);
+    }
+    Ok(())
 }

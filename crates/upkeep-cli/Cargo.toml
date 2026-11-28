@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 libc.workspace = true
 ureq.workspace = true
+url.workspace = true
 upkeep-edit.workspace = true
 cap-std.workspace = true
 ring.workspace = true

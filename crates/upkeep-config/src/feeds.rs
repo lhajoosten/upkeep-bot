@@ -66,6 +66,12 @@ impl Feeds {
         }
         Ok(())
     }
+    pub(crate) fn npm_resolver_routes(&self) -> (&str, &BTreeMap<String, String>) {
+        (
+            self.npm.default.as_deref().unwrap_or("public"),
+            &self.npm.packages,
+        )
+    }
     pub(crate) fn has_private_routes(&self, ecosystem: &str) -> bool {
         let routes = if ecosystem == "npm" {
             &self.npm
