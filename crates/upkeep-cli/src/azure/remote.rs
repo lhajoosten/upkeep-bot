@@ -382,6 +382,144 @@ impl Remote {
         Ok(observation)
     }
 
+    pub(super) fn verify_active(
+        &self,
+        id: u64,
+        bot: &str,
+        base: &str,
+        source: &str,
+        report: &super::pr_context::Prepared,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<serde_json::Value, Failure> {
+        let target_head = self
+            .head(base)?
+            .ok_or_else(|| Failure::new(5, "missing Azure target"))?;
+        let head = self
+            .head(source)?
+            .ok_or_else(|| Failure::new(5, "missing Azure active source"))?;
+        let check_pr = || -> Result<(), Failure> {
+            let page: Page<serde_json::Value> = self.get(
+                "pullrequests",
+                &[
+                    ("searchCriteria.sourceRefName", source),
+                    ("searchCriteria.status", "active"),
+                    ("$top", "101"),
+                ],
+            )?;
+            let [pr] = &page.value[..] else {
+                return Err(Failure::new(5, "ambiguous Azure active PR"));
+            };
+            let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+            let matches = |pr: &serde_json::Value| {
+                pr["pullRequestId"].as_u64() == Some(id)
+                    && pr["sourceRefName"] == source
+                    && pr["targetRefName"] == base
+                    && pr["status"] == "active"
+                    && pr["isDraft"] == true
+                    && pr.get("forkSource").is_none_or(|v| v.is_null())
+                    && pr
+                        .pointer("/createdBy/id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
+                    && pr
+                        .pointer("/lastMergeSourceCommit/commitId")
+                        .and_then(|v| v.as_str())
+                        == Some(head.as_str())
+            };
+            if !matches(pr) || !matches(&detail) {
+                return Err(Failure::new(5, "Azure active PR identity changed"));
+            }
+            Ok(())
+        };
+        check_pr()?;
+        let marker = format!(
+            "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
+            report.base_revision, report.patch_sha256
+        );
+        self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        if commit["commentTruncated"] == true {
+            return Err(Failure::new(5, "truncated Azure commit marker"));
+        }
+        self.verify_files(report, None)?;
+        self.verify_files(report, Some(&head))?;
+        self.verify_commit_changes(&head, changes)?;
+        check_pr()?;
+        if self.head(source)?.as_deref() != Some(&head)
+            || self.head(base)?.as_deref() != Some(&target_head)
+        {
+            return Err(Failure::new(
+                5,
+                "Azure refs changed during active verification",
+            ));
+        }
+        Ok(
+            serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
+            "base":report.base_revision, "target_ref":base, "repository_id":self.repository_id,
+            "bot_id":bot,
+            "target_head":target_head, "source_ref":source,
+            "source_head":head, "patch_sha256":report.patch_sha256}),
+        )
+    }
+
+    fn verify_commit_changes(
+        &self,
+        head: &str,
+        expected: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<(), Failure> {
+        let response: serde_json::Value = self.get(
+            &format!("commits/{head}/changes"),
+            &[("top", "1001"), ("skip", "0")],
+        )?;
+        let rows = response["changes"]
+            .as_array()
+            .filter(|r| r.len() <= 1000)
+            .ok_or_else(|| Failure::new(5, "invalid or oversized Azure commit changes"))?;
+        let counts = response["changeCounts"]
+            .as_object()
+            .ok_or_else(|| Failure::new(5, "missing Azure change counts"))?;
+        if counts.len() != 1
+            || counts.get("Edit").and_then(|v| v.as_u64()) != Some(rows.len() as u64)
+        {
+            return Err(Failure::new(
+                5,
+                "incomplete or unexpected Azure commit changes",
+            ));
+        }
+        let names: std::collections::BTreeSet<String> = expected
+            .keys()
+            .map(|p| format!("/{}", p.display()))
+            .collect();
+        let mut leaves = std::collections::BTreeSet::new();
+        let mut trees = std::collections::BTreeSet::new();
+        for row in rows {
+            let path = row
+                .pointer("/item/path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| Failure::new(5, "invalid Azure change path"))?;
+            if row["changeType"] != "edit" || row.get("originalPath").is_some_and(|v| !v.is_null())
+            {
+                return Err(Failure::new(5, "unexpected Azure change type"));
+            }
+            match row.pointer("/item/gitObjectType").and_then(|v| v.as_str()) {
+                Some("blob") if names.contains(path) && leaves.insert(path.to_owned()) => (),
+                Some("tree")
+                    if names.iter().any(|name| {
+                        name.strip_prefix(path)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                    }) && trees.insert(path.to_owned()) => {}
+                _ => return Err(Failure::new(5, "unexpected Azure commit change")),
+            }
+        }
+        if leaves != names {
+            return Err(Failure::new(
+                5,
+                "Azure commit changes differ from prepared patch",
+            ));
+        }
+        Ok(())
+    }
+
     fn iteration_statuses(
         &self,
         id: u64,

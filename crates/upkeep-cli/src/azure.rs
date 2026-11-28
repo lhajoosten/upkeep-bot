@@ -14,6 +14,9 @@ pub(super) struct PreviewArgs {
     /// Check remote base, source ref and active pull requests using read-only requests.
     #[arg(long)]
     pub(super) inspect: bool,
+    /// Verify the exact active bot draft identified by this PR ID using retained evidence.
+    #[arg(long, conflicts_with = "inspect", value_parser = clap::value_parser!(u64).range(1..))]
+    pub(super) verify_active: Option<u64>,
     #[command(flatten)]
     pub(super) delivery: Args,
 }
@@ -76,6 +79,7 @@ pub(super) fn branch_name(branch: &str) -> bool {
 pub(super) enum Operation {
     OfflinePreview,
     Inspect,
+    VerifyActive(u64),
     Publish,
 }
 
@@ -90,7 +94,8 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
 fn execute(args: Args, operation: Operation) -> Result<serde_json::Value, Failure> {
     let publish = matches!(operation, Operation::Publish);
     let inspect = matches!(operation, Operation::Inspect);
-    if args.replay_port.is_some() && !publish && !inspect {
+    let verify_active = matches!(operation, Operation::VerifyActive(_));
+    if args.replay_port.is_some() && !publish && !inspect && !verify_active {
         return Err(Failure::new(5, "replay requires remote inspection"));
     }
     let target_path = args
@@ -165,16 +170,26 @@ fn execute(args: Args, operation: Operation) -> Result<serde_json::Value, Failur
         target.organization, target.project_id, target.repository_id
     );
     let draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
-    let remote = if write_enabled || inspect {
+    let remote = if write_enabled || inspect || verify_active {
         Some(remote::Remote::new(&target, args.replay_port)?)
     } else {
         None
     };
     let observation = remote
         .as_ref()
-        .filter(|_| !publish)
+        .filter(|_| inspect)
         .map(|r| r.inspect(&base, &source, &report.base_revision))
         .transpose()?;
+    if let Operation::VerifyActive(id) = operation {
+        let bot = std::env::var("UPKEEP_AZURE_BOT_ID")
+            .ok()
+            .filter(|id| guid(id))
+            .ok_or_else(|| Failure::new(5, "provide the expected Azure DevOps bot identity ID"))?;
+        return remote
+            .as_ref()
+            .ok_or_else(|| Failure::new(5, "missing Azure connection"))?
+            .verify_active(id, &bot, &base, &source, &report, &changes);
+    }
     let preview = if write_enabled {
         let bot = std::env::var("UPKEEP_AZURE_BOT_ID")
             .ok()
