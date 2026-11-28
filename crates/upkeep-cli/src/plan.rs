@@ -10,7 +10,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-use upkeep_config::{Action, Policy};
+use upkeep_config::{Action, Policy, VersionRule};
 use upkeep_core::{
     Dependency, Ecosystem,
     planning::{UpdateKind, npm_update, python_update},
@@ -49,9 +49,43 @@ pub(super) struct Args {
 }
 
 #[derive(Serialize)]
+struct MatchedRule {
+    id: String,
+    reason: String,
+    expires: Option<String>,
+    active: bool,
+}
+
+struct SelectionPolicy<'a> {
+    actions: Policy,
+    rules: Vec<&'a VersionRule>,
+}
+
+impl SelectionPolicy<'_> {
+    fn matches(
+        &self,
+        now: Timestamp,
+        restricts: impl Fn(&VersionRule) -> bool,
+    ) -> Vec<MatchedRule> {
+        self.rules
+            .iter()
+            .filter(|r| restricts(r))
+            .map(|r| MatchedRule {
+                id: r.id.clone(),
+                reason: r.reason.clone(),
+                expires: r.expires.map(|t| t.to_string()),
+                active: r.expires.is_none_or(|end| now < end),
+            })
+            .collect()
+    }
+}
+
+#[derive(Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Decision {
     UpdateCandidate {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        exceptions: Vec<MatchedRule>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         reported_fix_for: Vec<String>,
         #[serde(skip)]
@@ -165,6 +199,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     >,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
+    exceptions: impl Fn(&V) -> Vec<MatchedRule>,
 ) -> Vec<Decision> {
     let mut seen = Vec::new();
     let mut results = Vec::new();
@@ -179,23 +214,38 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         let Some(category) = classify(pin, version) else {
             continue;
         };
-        if advisories.is_none() && seen.contains(&category) {
+        let exceptions = exceptions(version);
+        let restricted = exceptions.iter().any(|r| r.active);
+        let key = (
+            category,
+            exceptions
+                .iter()
+                .filter(|r| r.active)
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>(),
+        );
+        if advisories.is_none() && seen.contains(&key) {
             continue;
         }
         if advisories.is_none() {
-            seen.push(category);
+            seen.push(key);
         }
-        let action = match category {
-            UpdateKind::Major => policy.major,
-            UpdateKind::Minor => policy.minor,
-            UpdateKind::Patch => policy.patch,
-            _ => policy.other,
+        let action = if restricted {
+            Action::Skip
+        } else {
+            match category {
+                UpdateKind::Major => policy.major,
+                UpdateKind::Minor => policy.minor,
+                UpdateKind::Patch => policy.patch,
+                _ => policy.other,
+            }
         };
         let mut severity_counts = [0; 5];
         for severity in advisories.into_iter().flat_map(|ids| ids.values()) {
             severity_counts[*severity as usize] += 1;
         }
         results.push(Decision::UpdateCandidate {
+            exceptions,
             severity_counts,
             footprint,
             reported_fix_for: advisories
@@ -230,8 +280,9 @@ fn select(
     fixes: Option<&advisories::Fixes>,
     args: &Args,
     now: Timestamp,
-    policy: Policy,
+    selection: &SelectionPolicy,
 ) -> Result<Vec<Decision>, Failure> {
+    let policy = selection.actions;
     let constraint = dep.constraint.as_deref().unwrap_or("");
     let invalid = || Failure::new(4, "cannot interpret discovered version constraint");
     let mut unknown_age = false;
@@ -288,6 +339,7 @@ fn select(
                 }),
                 policy,
                 npm_update,
+                |version| selection.matches(now, |rule| rule.restricts_npm(version)),
             )
         }
         Releases::Python(all) => {
@@ -337,6 +389,7 @@ fn select(
                 }),
                 policy,
                 python_update,
+                |version| selection.matches(now, |rule| rule.restricts_python(version)),
             )
         }
     };
@@ -425,13 +478,17 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 Ecosystem::Npm => "npm",
                 Ecosystem::Python => "python",
             };
-            let policy = config.policy(manager, name);
+
             let manifest = declaration
                 .manifest
                 .iter()
                 .map(|s| s.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
+            let policy = SelectionPolicy {
+                actions: config.policy(manager, name),
+                rules: config.version_rules(manager, name, &manifest),
+            };
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
             let record = records.first().copied();
             let fixes = records.iter().find_map(|r| {
@@ -475,7 +532,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                         fixes,
                         &args,
                         now,
-                        policy,
+                        &policy,
                     )?,
                     Err(error) => vec![Decision::Incomplete {
                         reason: error.message.clone(),
@@ -589,8 +646,22 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                         category,
                         policy,
                         reported_fix_for,
+                        exceptions,
                         ..
                     } => {
+                        for rule in exceptions {
+                            writeln!(
+                                out,
+                                "Exception {} ({}): {}{}",
+                                rule.id,
+                                if rule.active { "active" } else { "expired" },
+                                rule.reason.escape_debug(),
+                                rule.expires
+                                    .map(|date| format!("; expires {date}"))
+                                    .unwrap_or_default()
+                            )
+                            .map_err(write_error)?;
+                        }
                         if !reported_fix_for.is_empty() {
                             writeln!(out, "Reported fix for {}", reported_fix_for.join(", "))
                                 .map_err(write_error)?;

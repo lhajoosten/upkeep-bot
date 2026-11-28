@@ -1334,6 +1334,8 @@ dependencies = [
 name = "upkeep-config"
 version = "0.1.0"
 dependencies = [
+ "jiff",
+ "node-semver",
  "pep508_rs",
  "serde",
  "serde-saphyr",
