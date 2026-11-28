@@ -1,0 +1,31 @@
+# Copy to the protected target repository. Replace the GUID and provider ref.
+trigger: none
+pr: none
+parameters:
+  - name: operation
+    type: string
+    default: report_only
+    values: [report_only, publish]
+resources:
+  repositories:
+    - repository: upkeep
+      type: github
+      name: lhajoosten/upkeep-bot
+      endpoint: upkeep-provider-github-app
+      ref: REPLACE_WITH_REVIEWED_PROVIDER_COMMIT
+  pipelines:
+    - pipeline: preparation
+      source: upkeep-prepare
+      branch: refs/heads/main
+      trigger:
+        branches:
+          include: [main]
+# The trusted preparation pipeline owns cadence and publishes upkeep-run.
+# Completions run report-only; manual dispatch can select a run and publish.
+jobs:
+  - template: /examples/azure-pipelines/templates/run.yml@upkeep
+    parameters:
+      repositoryId: '00000000-0000-0000-0000-000000000000'
+      # Set to an authorized read-only GHCR Docker registry service connection if private.
+      registryConnection: ''
+      operation: ${{ parameters.operation }}

@@ -1,5 +1,7 @@
 # Implementation progress
 
+For #27, the Azure fixed-run example consumes a protected-main preparation artifact and defaults to an offline, token-free preview. A production Dockerfile build previewed embedded candidate evidence locally. The entrypoint rejected stale producer and report revisions and unsafe paths, and preserved a simulated partial publication summary and failure exit. Protected-main triggers, GHCR service-connection login and Entra federation still need a hosted Azure rehearsal. Automatic candidate preparation remains open.
+
 For #30, inspection and monitoring replayed a public PyPI Simple API JSON recording. The private feed fixture checked authentication, normalized project paths and absent upload times. Indexed release membership reduced processing of the 40,000-file test case to about 0.3 seconds locally. Private Python preparation and a hosted Azure Artifacts rehearsal remain open.
 
 For #30, private npm preparation now checks the original and resulting lock entries against approved publications and verifies dependency edges before emitting a patch. The Docker rehearsal exercised an offline resolver with loopback feeds, including valid npm v2 development dependencies, conflicting lock representations, wrong origins and altered graph metadata. Private Python resolution and the remaining unsupported npm lock forms are tracked in #30.

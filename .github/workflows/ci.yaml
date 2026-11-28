@@ -102,6 +102,7 @@ jobs:
           bash scripts/check-container.sh upkeep-candidate:release "$version"
           python3 scripts/rehearse_azure_publish.py upkeep-candidate:release
           bash scripts/rehearse-monitor.sh upkeep-candidate:release
+          python3 scripts/rehearse-azure-run.py upkeep-candidate:release
 
   quality:
     needs: [release-proposal, rust, portable-windows, portable-macos, container]
