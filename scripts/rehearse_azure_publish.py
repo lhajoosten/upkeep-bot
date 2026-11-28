@@ -1,5 +1,6 @@
 """Exercise Azure publication against an in-memory service using the actual delivery image."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.server
 import json
@@ -18,6 +19,8 @@ def publish(image, directory, repo, target, draft, patch):
     uncertain_writes = False
     competing_marker = None
     pr_creator = bot
+    creation_barrier = None
+    creation_lock = threading.Lock()
     report = json.loads((directory / "prepared.json").read_text())
 
     class Azure(http.server.BaseHTTPRequestHandler):
@@ -86,15 +89,20 @@ def publish(image, directory, repo, target, draft, patch):
                     return self.reply({}, 503)
                 return self.reply({"commits":[{"commitId":head}]},201)
             if path.endswith("/pullrequests"):
-                assert body == draft["pull_request"] and state["pr"] is None
-                if not uncertain_writes and state["writes"] == ["reserve","push"]:
-                    state["writes"].append("interrupted")
-                    return self.reply({},503)
-                state["pr"] = {**body,"createdBy":{"id":pr_creator},"pullRequestId":17,"status":"active"}
-                state["writes"].append("pr")
-                if uncertain_writes:
-                    return self.reply({}, 503)
-                return self.reply(state["pr"],201)
+                assert body == draft["pull_request"]
+                if creation_barrier:
+                    creation_barrier.wait(timeout=10)
+                with creation_lock:
+                    if state["pr"] is not None:
+                        return self.reply({}, 409)
+                    if not uncertain_writes and state["writes"] == ["reserve","push"]:
+                        state["writes"].append("interrupted")
+                        return self.reply({}, 503)
+                    state["pr"] = {**body, "createdBy": {"id": pr_creator}, "pullRequestId": 17, "status": "active"}
+                    state["writes"].append("pr")
+                    if uncertain_writes:
+                        return self.reply({}, 503)
+                    return self.reply(state["pr"], 201)
             self.reply({},404)
 
         def log_message(self, *args):
@@ -159,6 +167,20 @@ def publish(image, directory, repo, target, draft, patch):
             pr_creator = "44444444-4444-4444-8444-444444444444"
             foreign_pr = invoke()
             assert foreign_pr.returncode == 5 and "another identity" in foreign_pr.stderr, foreign_pr.stderr
+            assert state["writes"] == ["pr"]
+
+            # Both containers observe the same verified head before either PR exists.
+            state.update(pr=None, writes=[])
+            pr_creator = bot
+            uncertain_writes = False
+            creation_barrier = threading.Barrier(2)
+            with ThreadPoolExecutor(max_workers=2) as runners:
+                attempts = [runners.submit(invoke) for _ in range(2)]
+                results = [attempt.result() for attempt in attempts]
+            assert all(result.returncode == 0 for result in results), [result.stderr for result in results]
+            receipts = [json.loads(result.stdout) for result in results]
+            assert sorted(r["result"] for r in receipts) == ["created", "unchanged"]
+            assert all(r["pull_request_id"] == 17 and r["source_head"] == head for r in receipts)
             assert state["writes"] == ["pr"]
         finally:
             server.shutdown()
