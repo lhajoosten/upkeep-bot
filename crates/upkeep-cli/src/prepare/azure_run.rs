@@ -261,12 +261,10 @@ fn selections(plan: &Report) -> Result<Vec<Selection<'_>>, Failure> {
             continue;
         }
         if plan.advisory_assessment.is_some() {
-            let dep = &entry.declaration;
             if entry.reported_fix_for.is_empty() {
                 return Err(fail("advisory proposal lacks remediation evidence"));
             }
-            if !advisory_declarations.insert((dep.ecosystem, &dep.manifest, &dep.group, &dep.name))
-            {
+            if !advisory_declarations.insert(&entry.declaration) {
                 return Err(fail("advisory declaration has multiple proposed targets"));
             }
         }
@@ -284,6 +282,11 @@ fn selections(plan: &Report) -> Result<Vec<Selection<'_>>, Failure> {
                 match individuals.entry((dep.ecosystem, &dep.manifest, &dep.group, &dep.name)) {
                     Entry::Vacant(slot) => {
                         slot.insert((target, false));
+                    }
+                    Entry::Occupied(_) if plan.advisory_assessment.is_some() => {
+                        return Err(fail(
+                            "advisory proposals share an ungrouped candidate identity",
+                        ));
                     }
                     Entry::Occupied(mut slot) => {
                         let (best, tied) = slot.get_mut();
@@ -369,4 +372,49 @@ fn validate_run_plan(plan: &Report, checkout: &Path, config: Option<&Path>) -> R
     let root = Dir::open_ambient_dir(checkout, ambient_authority())
         .map_err(|_| fail("cannot open checkout"))?;
     verify_inputs(&root, &plan.input_sha256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn grouped_advisories_keep_distinct_python_markers() -> serde_json::Result<()> {
+        let proposal = |marker, target| {
+            json!({
+                "declaration": {
+                    "manifest": "pyproject.toml",
+                    "group": "project",
+                    "name": "widget",
+                    "ecosystem": "python",
+                    "requirement": format!("widget; sys_platform {marker}")
+                },
+                "action": "update_candidate",
+                "policy": "propose",
+                "target": target,
+                "matched_groups": ["security"],
+                "reported_fix_for": ["TEST-FIX"]
+            })
+        };
+        let mut plan: Report = serde_json::from_value(json!({
+            "schema_version": 1,
+            "config_fingerprint": "",
+            "complete": true,
+            "input_sha256": {},
+            "advisory_assessment": {"complete": true, "report_sha256": "a".repeat(64)},
+            "entries": [proposal("== 'linux'", "2.0"), proposal("!= 'linux'", "1.5")]
+        }))?;
+        assert!(matches!(
+            selections(&plan).as_deref(),
+            Ok([Selection::Group("security")])
+        ));
+        for entry in &mut plan.entries {
+            entry.matched_groups.clear();
+        }
+        assert!(
+            matches!(selections(&plan), Err(error) if error.message.contains("ungrouped candidate identity"))
+        );
+        Ok(())
+    }
 }
