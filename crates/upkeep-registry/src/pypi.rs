@@ -3,7 +3,7 @@
 use crate::MAX_METADATA_BYTES;
 use pep508_rs::{PackageName, pep440_rs::Version};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// A Python version with at least one available distribution.
@@ -146,6 +146,7 @@ struct SimpleFile {
     filename: String,
     url: String,
     hashes: BTreeMap<String, String>,
+    size: Option<u64>,
     #[serde(default)]
     yanked: Option<serde_json::Value>,
     #[serde(rename = "upload-time")]
@@ -181,18 +182,40 @@ pub fn parse_simple_releases(
     if major != "1" || minor.is_empty() || !minor.bytes().all(|c| c.is_ascii_digit()) {
         return Err(MetadataError::InvalidMetadata);
     }
-    let declared: Option<Vec<(String, Version)>> = project.versions.map(|versions| {
-        versions
-            .into_iter()
-            .filter_map(|v| v.parse().ok().map(|parsed| (v, parsed)))
-            .collect()
-    });
+    let requires_700 = minor.bytes().any(|c| c != b'0');
+    if requires_700 && project.versions.is_none() {
+        return Err(MetadataError::InvalidMetadata);
+    }
+    let declared = project
+        .versions
+        .map(|versions| {
+            let mut literals = BTreeSet::new();
+            let mut parsed = BTreeMap::new();
+            for spelling in versions {
+                if !literals.insert(spelling.clone()) {
+                    return Err(MetadataError::InvalidMetadata);
+                }
+                if let Ok(version) = spelling.parse::<Version>() {
+                    parsed
+                        .entry(version)
+                        .and_modify(|existing: &mut String| {
+                            if spelling < *existing {
+                                existing.clone_from(&spelling);
+                            }
+                        })
+                        .or_insert(spelling);
+                }
+            }
+            Ok(parsed)
+        })
+        .transpose()?;
     let mut files = project.files;
     files.sort_by(|a, b| a.filename.cmp(&b.filename));
     type FilesByVersion = BTreeMap<Version, (String, Vec<(bool, Option<String>)>)>;
     let mut releases = FilesByVersion::new();
     for file in files {
-        if file.url.is_empty()
+        if (requires_700 && file.size.is_none())
+            || file.url.is_empty()
             || file
                 .hashes
                 .iter()
@@ -212,7 +235,7 @@ pub fn parse_simple_releases(
             .map_err(|_| MetadataError::InvalidVersion)?;
         if declared
             .as_ref()
-            .is_some_and(|versions| !versions.iter().any(|(_, v)| *v == version))
+            .is_some_and(|versions| !versions.contains_key(&version))
         {
             return Err(MetadataError::InvalidMetadata);
         }
@@ -229,7 +252,7 @@ pub fn parse_simple_releases(
             .push((yanked, file.upload_time));
     }
     if include_unavailable {
-        for (spelling, version) in declared.into_iter().flatten() {
+        for (version, spelling) in declared.into_iter().flatten() {
             releases
                 .entry(version)
                 .or_insert_with(|| (spelling, Vec::new()));
@@ -277,7 +300,7 @@ fn simple_filename(filename: &str) -> Result<(&str, &str), MetadataError> {
                 && (!parts[2].starts_with(|c: char| c.is_ascii_digit())
                     || !parts[2]
                         .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'_')))
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.')))
         {
             return Err(invalid());
         }

@@ -494,7 +494,7 @@ fn simple_python_feed_fetch_inspect_and_catalog_replay() {
         "version: 1\nfeeds:\n  python:\n    default: internal\n",
     )
     .unwrap();
-    let body = r#"{"meta":{"api-version":"1.1"},"name":"my-pkg","files":[{"filename":"my_pkg-1.1-py3-none-any.whl","url":"https://example.invalid/file","hashes":{},"upload-time":"2020-01-01T00:00:00Z"}]}"#;
+    let body = r#"{"meta":{"api-version":"1.0"},"name":"my-pkg","files":[{"filename":"my_pkg-1.1-py3-none-any.whl","url":"https://example.invalid/file","hashes":{},"upload-time":"2020-01-01T00:00:00Z"}]}"#;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let policy = operator.path().join("feeds.json");
