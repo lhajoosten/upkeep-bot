@@ -277,8 +277,13 @@ pub(super) fn assess(
     let bytes = read(path, 16 * 1024 * 1024)?;
     let report: Report =
         serde_json::from_slice(&bytes).map_err(|_| Failure::new(4, "invalid Trivy JSON report"))?;
-    if report.schema_version != 2 || report.artifact_type != "filesystem" {
-        return Err(Failure::new(4, "expected Trivy schema 2 filesystem report"));
+    if report.schema_version != 2
+        || !matches!(report.artifact_type.as_str(), "filesystem" | "repository")
+    {
+        return Err(Failure::new(
+            4,
+            "expected Trivy schema 2 filesystem or repository report",
+        ));
     }
     let scanner_version = report.trivy.and_then(|scanner| scanner.version);
     if let Some(value) = &scanner_version

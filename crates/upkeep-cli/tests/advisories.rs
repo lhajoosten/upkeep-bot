@@ -219,7 +219,7 @@ fn advisory_plan_preserves_python_constraints_and_published_version_spelling() {
         include_bytes!("../../../tests/fixtures/inventory/uv-partitions/uv.lock"),
     )
     .unwrap();
-    let input = json!({"ArtifactType":"filesystem","SchemaVersion":2,"Results":[{"Target":"uv.lock","Class":"lang-pkgs","Type":"uv","Packages":[{"Name":"widget","Version":"1.2.3"},{"Name":"widget","Version":"2.1.0"}],"Vulnerabilities":[{"VulnerabilityID":"TEST-1","PkgName":"Widget","InstalledVersion":"1.2.3","Severity":"HIGH","FixedVersion":"1.2.4, 3.0"}]}]});
+    let input = json!({"ArtifactType":"repository","SchemaVersion":2,"Results":[{"Target":"uv.lock","Class":"lang-pkgs","Type":"uv","Packages":[{"Name":"widget","Version":"1.2.3"},{"Name":"widget","Version":"2.1.0"}],"Vulnerabilities":[{"VulnerabilityID":"TEST-1","PkgName":"Widget","InstalledVersion":"1.2.3","Severity":"HIGH","FixedVersion":"1.2.4, 3.0"}]}]});
     fs::write(dir.path().join("trivy.json"), input.to_string()).unwrap();
     let upload = json!([{"yanked":false,"upload_time_iso_8601":"2020-01-01T00:00:00Z"}]);
     let catalog = json!({"pypi":{"widget":{"info":{"name":"widget"},"releases":{"01.2.4":upload,"1.2.5":upload,"3.0":upload}}}});

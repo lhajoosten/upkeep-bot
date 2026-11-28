@@ -10,7 +10,7 @@ upkeep advisories --path . --report /tmp/upkeep-trivy.json
 
 Using a cached database keeps this example offline. Its update time determines the advisories available for detection. Keep the scanner configuration, database timestamp and scan exit status with the original report.
 
-The command reads a schema 2 filesystem report of at most 16 MiB. It joins each npm or uv result to its repository-relative lockfile, package name and installed version. Results identify uniquely matched direct and transitive installations. Multiple installed copies matching a finding produce an ambiguous result. Python names and versions use Python packaging rules.
+The command reads a schema 2 filesystem or repository report of at most 16 MiB. Trivy can label a local filesystem scan of a Git checkout as a repository report. Upkeep matches its contents to the local inventory. It joins each npm or uv result to its repository-relative lockfile, package name and installed version. Results identify uniquely matched direct and transitive installations. Multiple installed copies matching a finding produce an ambiguous result. Python names and versions use Python packaging rules.
 
 JSON includes the scanner version when supplied, a SHA-256 digest of the input report, and digests of the local manifests and lockfiles. Findings are ordered by severity. Each includes the advisory ID, installation location when known, and the scanner's reported fix versions. The `fix_evidence` field distinguishes reported versions, no reported fix and incomplete evidence. An unrecognized fix leaves the finding visible, retains any parseable versions and marks the import incomplete.
 
