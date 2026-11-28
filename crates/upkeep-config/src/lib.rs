@@ -1,7 +1,10 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
+mod exceptions;
 mod feeds;
+mod npm_patterns;
 mod policy;
 mod rollout;
+pub use exceptions::PackageException;
 pub use rollout::Rollout;
 
 fn valid_group_name(name: &str) -> bool {
@@ -26,6 +29,7 @@ pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Config {
     managers: Vec<String>,
+    exceptions: Vec<PackageException>,
     updates: Updates,
     feeds: feeds::Feeds,
 }
@@ -34,6 +38,8 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     version: u32,
+    #[serde(default)]
+    exceptions: std::collections::BTreeMap<String, exceptions::RawRule>,
     #[serde(default = "default_managers")]
     managers: Vec<String>,
     #[serde(default)]
@@ -76,6 +82,9 @@ pub enum ConfigError {
     /// More than one package rule matched.
     #[error("ambiguous feed routing rules")]
     AmbiguousFeed,
+    /// Invalid package exception, constraint, scope, rationale or expiry.
+    #[error("invalid package exception")]
+    Exception,
 }
 
 impl Config {
@@ -127,6 +136,7 @@ impl Config {
         config.feeds.validate()?;
         Ok(Self {
             managers: config.managers,
+            exceptions: exceptions::validate(config.exceptions)?,
             updates: config.updates,
             feeds: config.feeds,
         })
@@ -140,6 +150,19 @@ impl Config {
     /// Select a feed alias without exposing endpoint details.
     pub fn feed(&self, ecosystem: &str, package: &str) -> Result<&str, ConfigError> {
         self.feeds.route(ecosystem, package)
+    }
+
+    /// Version exceptions scoped to this package and manifest, in rule-name order.
+    pub fn package_exceptions(
+        &self,
+        ecosystem: &str,
+        package: &str,
+        manifest: &str,
+    ) -> Vec<&PackageException> {
+        self.exceptions
+            .iter()
+            .filter(|r| r.applies(ecosystem, package, manifest))
+            .collect()
     }
 
     /// Matching update group names, in deterministic order. Multiple matches are ambiguous.
@@ -166,6 +189,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             managers: default_managers(),
+            exceptions: Vec::new(),
             updates: Updates::default(),
             feeds: feeds::Feeds::default(),
         }

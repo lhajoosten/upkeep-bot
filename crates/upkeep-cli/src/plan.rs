@@ -10,7 +10,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-use upkeep_config::{Action, Policy};
+use upkeep_config::{Action, PackageException, Policy};
 use upkeep_core::{
     Dependency, Ecosystem,
     planning::{UpdateKind, npm_update, python_update},
@@ -57,10 +57,57 @@ pub(super) struct Options {
     as_of: Option<Timestamp>,
 }
 
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MatchedRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advisory: Option<String>,
+    id: String,
+    reason: String,
+    expires: Option<String>,
+    active: bool,
+}
+
+impl MatchedRule {
+    pub(super) fn new(r: &PackageException, now: Timestamp) -> Self {
+        Self {
+            id: r.id.clone(),
+            reason: r.reason.clone(),
+            expires: r.expires.map(|t| t.to_string()),
+            active: r.expires.is_none_or(|end| now < end),
+            advisory: r.advisory().map(str::to_owned),
+        }
+    }
+}
+struct SelectionPolicy<'a> {
+    actions: Policy,
+    rules: Vec<&'a PackageException>,
+}
+
+impl SelectionPolicy<'_> {
+    fn matches(
+        &self,
+        now: Timestamp,
+        ids: Option<&advisories::AdvisoryIds>,
+        restricts: impl Fn(&PackageException) -> bool,
+    ) -> Vec<MatchedRule> {
+        self.rules
+            .iter()
+            .filter(|r| {
+                restricts(r)
+                    || r.advisory()
+                        .is_some_and(|id| ids.is_some_and(|ids| ids.contains_key(id)))
+            })
+            .map(|r| MatchedRule::new(r, now))
+            .collect()
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Decision {
     UpdateCandidate {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        exceptions: Vec<MatchedRule>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         reported_fix_for: Vec<String>,
         #[serde(skip)]
@@ -202,6 +249,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     >,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
+    exceptions: impl Fn(&V, &str, Option<&advisories::AdvisoryIds>) -> Vec<MatchedRule>,
 ) -> Vec<Decision> {
     let mut seen = Vec::new();
     let mut results = Vec::new();
@@ -216,30 +264,49 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         let Some(category) = classify(pin, version) else {
             continue;
         };
-        if advisories.is_none() && seen.contains(&category) {
+        let exceptions = exceptions(version, name, advisories);
+        let mut severity_counts = [0; 5];
+        let mut reported_fix_for = Vec::new();
+        for (id, severity) in advisories.into_iter().flatten() {
+            if !exceptions
+                .iter()
+                .any(|r| r.active && r.advisory.as_ref() == Some(id))
+            {
+                reported_fix_for.push(id.clone());
+                severity_counts[*severity as usize] += 1;
+            }
+        }
+        let restricted = exceptions.iter().any(|r| r.active && r.advisory.is_none())
+            || (advisories.is_some() && reported_fix_for.is_empty());
+        let key = (
+            category,
+            exceptions
+                .iter()
+                .filter(|r| r.active)
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>(),
+        );
+        if advisories.is_none() && seen.contains(&key) {
             continue;
         }
         if advisories.is_none() {
-            seen.push(category);
+            seen.push(key);
         }
-        let action = match category {
-            UpdateKind::Major => policy.major,
-            UpdateKind::Minor => policy.minor,
-            UpdateKind::Patch => policy.patch,
-            _ => policy.other,
+        let action = if restricted {
+            Action::Skip
+        } else {
+            match category {
+                UpdateKind::Major => policy.major,
+                UpdateKind::Minor => policy.minor,
+                UpdateKind::Patch => policy.patch,
+                _ => policy.other,
+            }
         };
-        let mut severity_counts = [0; 5];
-        for severity in advisories.into_iter().flat_map(|ids| ids.values()) {
-            severity_counts[*severity as usize] += 1;
-        }
         results.push(Decision::UpdateCandidate {
+            exceptions,
             severity_counts,
             footprint,
-            reported_fix_for: advisories
-                .into_iter()
-                .flat_map(|ids| ids.keys())
-                .cloned()
-                .collect(),
+            reported_fix_for,
             target: name.to_owned(),
             release_notes: notes.map(str::to_owned),
             baseline: baseline_spelling.map_or_else(|| pin.to_string(), str::to_owned),
@@ -267,8 +334,9 @@ fn select(
     fixes: Option<&advisories::Fixes>,
     args: &Options,
     now: Timestamp,
-    policy: Policy,
+    selection: &SelectionPolicy,
 ) -> Result<Vec<Decision>, Failure> {
+    let policy = selection.actions;
     let constraint = dep.constraint.as_deref().unwrap_or("");
     let invalid = || Failure::new(4, "cannot interpret discovered version constraint");
     let mut unknown_age = false;
@@ -326,6 +394,9 @@ fn select(
                 }),
                 policy,
                 npm_update,
+                |version, published, ids| {
+                    selection.matches(now, ids, |rule| rule.restricts_npm(version, published))
+                },
             )
         }
         Releases::Python(all) => {
@@ -376,6 +447,9 @@ fn select(
                 }),
                 policy,
                 python_update,
+                |version, _, ids| {
+                    selection.matches(now, ids, |rule| rule.restricts_python(version))
+                },
             )
         }
     };
@@ -446,11 +520,15 @@ pub(super) fn execute(
         },
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
-    let assessment = args
+    let now = args.as_of.unwrap_or_else(Timestamp::now);
+    let mut assessment = args
         .trivy_report
         .as_deref()
         .map(|path| advisories::assess(path, &inventory))
         .transpose()?;
+    if let Some(scan) = &mut assessment {
+        scan.apply_deferrals(&config, now);
+    }
     let targets = assessment
         .as_ref()
         .map(advisories::Assessment::direct_fixes)
@@ -464,7 +542,6 @@ pub(super) fn execute(
     }
     let catalog = args.stdin.then(catalog).transpose()?;
     let feed_policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
-    let now = args.as_of.unwrap_or_else(Timestamp::now);
     let mut grouped = BTreeMap::new();
     for dep in &scan.dependencies {
         if args.group.is_empty() || args.group.contains(&dep.group) {
@@ -483,7 +560,6 @@ pub(super) fn execute(
                 Ecosystem::Npm => "npm",
                 Ecosystem::Python => "python",
             };
-            let policy = config.policy(manager, name);
             let feed = config.feed(manager, name).ok();
             let manifest = declaration
                 .manifest
@@ -491,6 +567,10 @@ pub(super) fn execute(
                 .map(|s| s.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
+            let policy = SelectionPolicy {
+                actions: config.policy(manager, name),
+                rules: config.package_exceptions(manager, name, &manifest),
+            };
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
             let record = records.first().copied();
             let fixes = records.iter().find_map(|r| {
@@ -547,7 +627,7 @@ pub(super) fn execute(
                         fixes,
                         &args,
                         now,
-                        policy,
+                        &policy,
                     )?,
                     Err(error) => vec![Decision::Incomplete {
                         reason: error.message.clone(),
@@ -700,8 +780,22 @@ pub(super) fn execute(
                         category,
                         policy,
                         reported_fix_for,
+                        exceptions,
                         ..
                     } => {
+                        for rule in exceptions {
+                            writeln!(
+                                out,
+                                "Exception {} ({}): {}{}",
+                                rule.id,
+                                if rule.active { "active" } else { "expired" },
+                                rule.reason.escape_debug(),
+                                rule.expires
+                                    .map(|date| format!("; expires {date}"))
+                                    .unwrap_or_default()
+                            )
+                            .map_err(write_error)?;
+                        }
                         if !reported_fix_for.is_empty() {
                             writeln!(out, "Reported fix for {}", reported_fix_for.join(", "))
                                 .map_err(write_error)?;

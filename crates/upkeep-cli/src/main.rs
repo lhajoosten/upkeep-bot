@@ -136,7 +136,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::Monitor(args) => monitor::run(args, cli.config),
         Command::Plan(args) => plan::run(args, cli.config),
         Command::Inventory { path } => {
-            let inventory = local_inventory(&path, cli.config.as_deref())?;
+            let (_, inventory) = local_inventory(&path, cli.config.as_deref())?;
             let mut out = io::stdout().lock();
             let report = serde_json::json!({
                 "complete": inventory.complete(),
@@ -208,19 +208,20 @@ fn run(cli: Cli) -> Result<(), Failure> {
 fn local_inventory(
     path: &Path,
     explicit: Option<&Path>,
-) -> Result<upkeep_core::Inventory, Failure> {
+) -> Result<(Config, upkeep_core::Inventory), Failure> {
     let config_path = explicit
         .map(Path::to_owned)
         .unwrap_or_else(|| path.join("upkeep.yaml"));
     let config = read_config(&config_path, explicit.is_none())?;
-    upkeep_managers::inventory(
+    let inventory = upkeep_managers::inventory(
         path,
         upkeep_managers::ScanOptions {
             python: config.python_enabled(),
             npm: config.npm_enabled(),
         },
     )
-    .map_err(|e| Failure::new(4, e.to_string()))
+    .map_err(|e| Failure::new(4, e.to_string()))?;
+    Ok((config, inventory))
 }
 
 fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {
