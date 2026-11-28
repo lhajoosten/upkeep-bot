@@ -10,6 +10,7 @@ use upkeep_core::{Dependency, Diagnostic, DiagnosticCode, Inventory, ResolvedPac
 struct Lock {
     #[serde(rename = "lockfileVersion")]
     version: u32,
+    #[serde(default)]
     packages: BTreeMap<String, Package>,
 }
 
@@ -45,10 +46,26 @@ fn sha256(input: &str) -> String {
 pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanError> {
     let (root_path, root) = super::open_root(path)?;
     let mut input_sha256 = BTreeMap::new();
-    let discovery = scan_directory(&root, root_path, options, |path, body| {
-        input_sha256.insert(path.to_owned(), sha256(body));
-    })?;
+    let mut excluded_manifests = std::collections::BTreeSet::new();
+    let mut excluded_manifests_omitted = 0;
+    let discovery = scan_directory(
+        &root,
+        root_path,
+        options,
+        |path| {
+            excluded_manifests.insert(path);
+            if excluded_manifests.len() > super::MAX_MANIFESTS {
+                excluded_manifests.pop_last();
+                excluded_manifests_omitted += 1;
+            }
+        },
+        |path, body| {
+            input_sha256.insert(path.to_owned(), sha256(body));
+        },
+    )?;
     let mut result = Inventory {
+        excluded_manifests: excluded_manifests.into_iter().collect(),
+        excluded_manifests_omitted,
         discovery,
         input_sha256,
         ..Inventory::default()

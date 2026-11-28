@@ -71,7 +71,7 @@ pub fn scan(path: &Path) -> Result<ScanReport, ScanError> {
 /// Discover only the explicitly enabled ecosystems. Even an empty selection validates the root.
 pub fn scan_with_options(path: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
     let (root, directory) = open_root(path)?;
-    scan_directory(&directory, root, options, |_, _| {})
+    scan_directory(&directory, root, options, |_| {}, |_, _| {})
 }
 
 fn open_root(path: &Path) -> Result<(PathBuf, Dir), ScanError> {
@@ -94,6 +94,7 @@ fn scan_directory(
     directory: &Dir,
     root: PathBuf,
     options: ScanOptions,
+    mut excluded: impl FnMut(PathBuf),
     mut observe: impl FnMut(&Path, &str),
 ) -> Result<ScanReport, ScanError> {
     if !options.python && !options.npm {
@@ -193,6 +194,9 @@ fn scan_directory(
         let is_python = name == "pyproject.toml" && options.python;
         let is_npm = name == "package.json" && options.npm;
         if !is_python && !is_npm {
+            if name == "pyproject.toml" || name == "package.json" {
+                excluded(relative);
+            }
             continue;
         }
         if !kind.is_file() {

@@ -27,6 +27,11 @@ fn lockfile_locations_preserve_duplicate_versions_and_direct_declarations() {
     fs::write(root.path().join("package-lock.json"), lock.to_string()).unwrap();
     let first = inventory(root.path(), 0);
     assert_eq!(inventory(root.path(), 0), first);
+    assert_eq!(
+        first["project_coverage"],
+        json!({"package.json":"completed"})
+    );
+    assert_eq!(first["declaration_only"], json!([]));
     assert_eq!(first["resolved"][0]["version"], "3.0.0");
     assert_eq!(
         first["resolved"][1]["declarations"][0]["group"],
@@ -50,9 +55,18 @@ fn missing_and_stale_lockfiles_keep_declarations_visible() {
     .unwrap();
     let missing = inventory(root.path(), 4);
     assert_eq!(missing["discovery"]["dependencies"][0]["name"], "tool");
+    assert_eq!(
+        missing["project_coverage"]["package.json"],
+        "missing_lockfile"
+    );
+    assert_eq!(
+        missing["declaration_only"],
+        missing["discovery"]["dependencies"]
+    );
     assert_eq!(missing["lockfiles"], json!([]));
     fs::write(root.path().join("package-lock.json"),r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"tool":"^1"}},"node_modules/tool":{"version":"1.1.0"}}}"#).unwrap();
     let stale = inventory(root.path(), 4);
+    assert_eq!(stale["project_coverage"]["package.json"], "failed");
     assert_eq!(stale["resolved"], json!([]));
     assert_eq!(stale["diagnostics"][0]["manifest"], "package-lock.json");
 }
@@ -61,6 +75,7 @@ fn missing_and_stale_lockfiles_keep_declarations_visible() {
 fn disabled_manager_and_empty_repository_have_explicit_coverage() {
     let root = tempfile::tempdir().unwrap();
     let empty = inventory(root.path(), 0);
+    assert_eq!(empty["project_coverage"], json!({}));
     assert_eq!(empty["complete"], true);
     assert_eq!(empty["summary"]["manifests"], 0);
     fs::write(
@@ -70,6 +85,10 @@ fn disabled_manager_and_empty_repository_have_explicit_coverage() {
     .unwrap();
     fs::write(root.path().join("package.json"), "{}").unwrap();
     let report = inventory(root.path(), 0);
+    assert_eq!(
+        report["project_coverage"],
+        json!({"package.json":"excluded"})
+    );
     assert_eq!(report["excluded_ecosystems"], json!(["npm"]));
     assert_eq!(report["summary"]["lockfiles"], 0);
 }
@@ -116,6 +135,10 @@ fn mixed_nested_coverage_retains_valid_resolution_and_reports_competing_lockfile
     )
     .unwrap();
     let report = inventory(root.path(), 4);
+    assert_eq!(
+        report["project_coverage"],
+        json!({"frontend/package.json":"unsupported","pyproject.toml":"completed"})
+    );
     assert_eq!(report["summary"]["manifests"], 2);
     assert_eq!(report["resolved"][0]["name"], "widget");
     assert_eq!(
@@ -134,6 +157,7 @@ fn symlinked_lockfile_is_reported_without_reading_its_target() {
     fs::write(&lock, r#"{"lockfileVersion":3,"packages":{"":{}}}"#).unwrap();
     std::os::unix::fs::symlink(&lock, root.path().join("package-lock.json")).unwrap();
     let report = inventory(root.path(), 4);
+    assert_eq!(report["project_coverage"]["package.json"], "failed");
     assert_eq!(report["diagnostics"][0]["code"], "filesystem");
     assert_eq!(report["resolved"], json!([]));
 }
@@ -252,5 +276,53 @@ fn optional_peer_can_be_absent_but_git_sources_are_unsupported() {
     assert_eq!(
         inventory(root.path(), 4)["diagnostics"][0]["code"],
         "unsupported"
+    );
+}
+
+#[test]
+fn old_npm_lock_format_is_reported_as_unsupported() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        r#"{"lockfileVersion":1,"dependencies":{}}"#,
+    )
+    .unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(report["project_coverage"]["package.json"], "unsupported");
+    assert_eq!(report["diagnostics"][0]["manifest"], "package-lock.json");
+}
+
+#[test]
+fn many_excluded_manifests_preserve_enabled_coverage_and_stable_path_limit() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("upkeep.yaml"),
+        "version: 1\nmanagers: [npm]",
+    )
+    .unwrap();
+    for n in (0..1001).rev() {
+        let project = root.path().join(format!("project-{n:04}"));
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("pyproject.toml"), "[").unwrap();
+    }
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+    )
+    .unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["excluded_manifests_omitted"], 1);
+    assert_eq!(report["project_coverage"].as_object().unwrap().len(), 1001);
+    assert_eq!(report["project_coverage"]["package.json"], "completed");
+    assert_eq!(
+        report["project_coverage"]["project-0999/pyproject.toml"],
+        "excluded"
+    );
+    assert!(
+        report["project_coverage"]
+            .get("project-1000/pyproject.toml")
+            .is_none()
     );
 }

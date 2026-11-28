@@ -145,6 +145,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 "discovery": inventory.discovery, "lockfiles": inventory.lockfiles,
                 "resolved": inventory.resolved, "diagnostics":inventory.diagnostics,
                 "excluded_ecosystems":inventory.excluded_ecosystems,
+                "project_coverage":inventory.project_coverage(),
+                "excluded_manifests_omitted":inventory.excluded_manifests_omitted,
+                "declaration_only":inventory.declaration_only(),
             });
             serde_json::to_writer_pretty(&mut out, &report)
                 .map_err(|_| Failure::new(1, "cannot write inventory"))?;

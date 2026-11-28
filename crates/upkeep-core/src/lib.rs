@@ -113,6 +113,10 @@ pub struct Inventory {
     pub discovery: ScanReport,
     /// Ecosystems excluded explicitly by the selected configuration.
     pub excluded_ecosystems: Vec<Ecosystem>,
+    /// Manifest paths encountered for disabled ecosystems during traversal.
+    pub excluded_manifests: Vec<PathBuf>,
+    /// Number of excluded paths beyond the per-report path limit.
+    pub excluded_manifests_omitted: usize,
     /// Lockfiles opened by the inventory reader.
     pub lockfiles: Vec<PathBuf>,
     /// Verified package records, ordered by lockfile and location.
@@ -125,5 +129,75 @@ impl Inventory {
     /// Whether both declaration discovery and resolution coverage succeeded.
     pub fn complete(&self) -> bool {
         self.discovery.diagnostics.is_empty() && self.diagnostics.is_empty()
+    }
+}
+
+/// Per-project inventory result, ordered by severity when several gaps apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageStatus {
+    /// Manager disabled by configuration.
+    Excluded,
+    /// Both declaration and resolution inputs were inventoried.
+    Completed,
+    /// A supported adjacent lockfile was absent.
+    MissingLockfile,
+    /// A declaration or input format could not be interpreted.
+    Unsupported,
+    /// A read, parse, consistency or resource check failed.
+    Failed,
+}
+
+impl Inventory {
+    /// Classify each observed project. Unattributable traversal gaps stay in discovery diagnostics.
+    pub fn project_coverage(&self) -> std::collections::BTreeMap<&std::path::Path, CoverageStatus> {
+        use CoverageStatus::*;
+        let mut projects: std::collections::BTreeMap<_, _> = self
+            .discovery
+            .manifests
+            .iter()
+            .map(|m| (m.as_path(), Completed))
+            .chain(
+                self.excluded_manifests
+                    .iter()
+                    .map(|m| (m.as_path(), Excluded)),
+            )
+            .collect();
+        let discovery = self
+            .discovery
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.manifest.file_name().and_then(|n| n.to_str()),
+                    Some("pyproject.toml" | "package.json")
+                )
+            })
+            .map(|d| (d.manifest.as_path(), d.code));
+        for (owner, code) in discovery.chain(
+            self.diagnostics
+                .iter()
+                .map(|d| (d.owner.as_path(), d.diagnostic.code)),
+        ) {
+            let status = match code {
+                DiagnosticCode::MissingLockfile => MissingLockfile,
+                DiagnosticCode::Unsupported => Unsupported,
+                _ => Failed,
+            };
+            let entry = projects.entry(owner).or_insert(status);
+            *entry = (*entry).max(status);
+        }
+        projects
+    }
+
+    /// Declarations for which inventory has no verified installation.
+    pub fn declaration_only(&self) -> Vec<&Dependency> {
+        let matched: std::collections::BTreeSet<_> =
+            self.resolved.iter().flat_map(|p| &p.declarations).collect();
+        self.discovery
+            .dependencies
+            .iter()
+            .filter(|d| !matched.contains(d))
+            .collect()
     }
 }
