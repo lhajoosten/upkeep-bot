@@ -537,6 +537,35 @@ impl Remote {
         Ok(())
     }
 
+    fn verify_advisory_pr(
+        &self,
+        id: u64,
+        source: &str,
+        base: &str,
+        bot: &str,
+        status: &str,
+        draft: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+        if full["pullRequestId"].as_u64() != Some(id)
+            || full["sourceRefName"] != source
+            || full["targetRefName"] != base
+            || full["status"] != status
+            || !full
+                .pointer("/createdBy/id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
+            || full["description"].as_str() != draft["description"].as_str()
+            || draft["description"].as_str().is_none()
+        {
+            return Err(Failure::new(
+                5,
+                "Azure advisory PR description or ownership differs from verified review context; review the existing PR",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         &self,
         bot: &str,
@@ -557,10 +586,16 @@ impl Remote {
             let PriorPull::Completed { id, head, merge } = pr else {
                 return None;
             };
-            Some(self.verify_files(report, Some(merge)).map(|()| serde_json::json!({
-                "mode":"publish", "result":"completed", "pull_request_id":id,
-                "base":report.base_revision, "source_ref":source, "source_head":head, "merge_commit":merge
-            })))
+            Some((|| {
+                if report.security.is_some() {
+                    self.verify_advisory_pr(*id, source, base, bot, "completed", draft)?;
+                }
+                self.verify_files(report, Some(merge))?;
+                Ok(serde_json::json!({
+                    "mode":"publish", "result":"completed", "pull_request_id":id,
+                    "base":report.base_revision, "source_ref":source, "source_head":head, "merge_commit":merge
+                }))
+            })())
         };
         let pr = history()?;
         if let Some(done) = pr.as_ref().and_then(receipt) {
@@ -646,23 +681,7 @@ impl Remote {
             ));
         }
         if report.security.is_some() {
-            let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-            if full["pullRequestId"].as_u64() != Some(id)
-                || full["sourceRefName"] != source
-                || full["targetRefName"] != base
-                || full["status"] != "active"
-                || !full
-                    .pointer("/createdBy/id")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
-                || full["description"].as_str() != draft["description"].as_str()
-                || draft["description"].as_str().is_none()
-            {
-                return Err(Failure::new(
-                    5,
-                    "Azure advisory PR description or ownership differs from verified review context; review the existing PR",
-                ));
-            }
+            self.verify_advisory_pr(id, source, base, bot, "active", draft)?;
         }
         Ok(
             serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":report.base_revision,"source_ref":source,"source_head":head}),

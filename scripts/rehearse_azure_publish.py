@@ -10,7 +10,7 @@ import threading
 import urllib.parse
 
 
-def publish(image, directory, repo, target, draft, patch):
+def publish(image, directory, repo, target, draft, patch, focused_ordinary=False):
     bot = "2b311f22-6cf8-409a-8668-680d1e81d3cd"
     base = draft["expected_base"]
     source = draft["pull_request"]["sourceRefName"]
@@ -30,6 +30,9 @@ def publish(image, directory, repo, target, draft, patch):
     pr_creator = bot
     creation_barrier = None
     creation_lock = threading.Lock()
+    detail_override = None
+    detail_requests = []
+    launches = 0
     report = json.loads((directory / "prepared.json").read_text())
 
     class Azure(http.server.BaseHTTPRequestHandler):
@@ -64,7 +67,8 @@ def publish(image, directory, repo, target, draft, patch):
                 oid = target_head if name == "refs/heads/main" else state["branch"]
                 rows = [{"name": name, "objectId": oid,"creator":{"id": bot}}] if oid else []
             elif url.path.endswith("/pullrequests/17"):
-                return self.reply(state["pr"] if state["pr"] else {}, 200 if state["pr"] else 404)
+                detail_requests.append(url.path)
+                return self.reply(detail_override if detail_override is not None else (state["pr"] if state["pr"] else {}), 200 if state["pr"] else 404)
             elif url.path.endswith("/pullrequests"):
                 rows = [state["pr"]] if state["pr"] else []
                 if q["searchCriteria.status"] == ["active"]:
@@ -160,9 +164,27 @@ def publish(image, directory, repo, target, draft, patch):
                      UPKEEP_AZURE_REPOSITORY_ID=json.loads(target.read_text())["repository_id"],
                      UPKEEP_AZURE_TARGET_REF="refs/heads/main")
             def invoke(*extra):
+                nonlocal launches
+                launches += 1
                 return subprocess.run([*args, *extra], env=env, capture_output=True,text=True)
             settings = json.loads(target.read_text())
             settings.pop("rollout", None)
+            if focused_ordinary:
+                target.write_text(json.dumps({**settings, "rollout": {"mode": "publish"}}))
+                state.update(branch=head, marker=f"Upkeep dependency update\n\nBase: {base}\nPatch-SHA256: {report['patch_sha256']}")
+                state["pr"] = {**draft["pull_request"], "createdBy": {"id": bot}, "pullRequestId": 17,
+                               "status": "active", "description": "Edited ordinary description"}
+                active = invoke()
+                assert active.returncode == 0 and json.loads(active.stdout)["result"] == "unchanged", active.stderr
+                target_head = merged
+                state.update(branch=None)
+                state["pr"].update(status="completed", mergeStatus="succeeded",
+                                   lastMergeSourceCommit={"commitId": head}, lastMergeCommit={"commitId": merged})
+                completed = invoke()
+                assert completed.returncode == 0 and json.loads(completed.stdout)["result"] == "completed", completed.stderr
+                assert detail_requests == [] and state["writes"] == []
+                print(f"Focused ordinary publication: {launches} container launches")
+                return
             for scope, reason in [(None,"report_only"), ({"mode":"report_only"},"report_only"),
                                   ({"mode":"publish","ecosystems":[]},"ecosystem_excluded"),
                                   ({"mode":"publish","groups":["unmatched"]},"group_excluded")]:
@@ -218,6 +240,19 @@ def publish(image, directory, repo, target, draft, patch):
                 assert json.loads(stale.stdout)["result"] == "unchanged"
             assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
             state["pr"]["description"] = original_description
+            if report.get("security") is not None:
+                for field, value in [("pullRequestId", 18), ("sourceRefName", "refs/heads/wrong"),
+                                     ("targetRefName", "refs/heads/wrong"), ("status", "completed"),
+                                     ("createdBy", {"id": "other"}), ("description", None)]:
+                    detail_override = {**state["pr"], field: value}
+                    refused = invoke()
+                    assert refused.returncode == 5 and "description or ownership differs" in refused.stderr, (field, refused.stderr)
+                    assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
+                detail_override = {}
+                malformed = invoke()
+                assert malformed.returncode == 5 and "description or ownership differs" in malformed.stderr, malformed.stderr
+                assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
+                detail_override = None
             state["actor"]="44444444-4444-4444-8444-444444444444"
             foreign=invoke()
             assert foreign.returncode==5 and "outside the verified update" in foreign.stderr,foreign.stderr
@@ -274,6 +309,27 @@ def publish(image, directory, repo, target, draft, patch):
             assert result.returncode == 0, result.stderr
             receipt = json.loads(result.stdout)
             assert (receipt["result"], receipt["merge_commit"], receipt["pull_request_id"]) == ("completed", merged, 17)
+            if report.get("security") is not None:
+                for field, value in [("pullRequestId", 18), ("sourceRefName", "refs/heads/wrong"),
+                                     ("targetRefName", "refs/heads/wrong"), ("status", "active"),
+                                     ("createdBy", {"id": "other"}), ("description", None),
+                                     ("description", "Missing advisory evidence")]:
+                    detail_override = {**state["pr"], field: value}
+                    refused = invoke()
+                    assert refused.returncode == 5 and "description or ownership differs" in refused.stderr, (field, refused.stderr)
+                    assert state["writes"] == []
+                detail_override = {}
+                malformed = invoke()
+                assert malformed.returncode == 5 and "description or ownership differs" in malformed.stderr, malformed.stderr
+                assert state["writes"] == []
+                detail_override = None
+            else:
+                detail_count = len(detail_requests)
+                state["pr"]["description"] = "Edited ordinary historical description"
+                edited = invoke()
+                assert edited.returncode == 0 and json.loads(edited.stdout) == receipt, edited.stderr
+                assert len(detail_requests) == detail_count
+                state["pr"]["description"] = original_description
             target_head = "a" * 40
             later = invoke()
             assert later.returncode == 0 and json.loads(later.stdout) == receipt, later.stderr
@@ -404,12 +460,13 @@ def publish(image, directory, repo, target, draft, patch):
             limited = invoke()
             assert limited.returncode == 5 and "reconciliation limit" in limited.stderr, limited.stderr
             assert state["writes"] == []
+            print(f"Full advisory publication: {launches} container launches")
         finally:
             server.shutdown()
             thread.join()
 
 
-def smoke(image, root):
+def smoke(image, root, security=True):
     """Run the distribution's Azure entry points with a fixed, two-file receipt."""
     from pathlib import Path
     import difflib
@@ -437,13 +494,14 @@ def smoke(image, root):
               "update_group":None,"files":files,"updates":[{
                   "declaration":{"manifest":"package.json","ecosystem":"npm","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},
                   "baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":None,"lockfile":"package-lock.json","lockfile_only":False}]}
-    report["security"] = {"scanner_image":"fixture", "planning_report_sha256":"1"*64,
-                          "before_sha256":"2"*64, "after_sha256":"3"*64,
-                          "checks":[{"package":"widget", "lockfile":"package-lock.json", "baseline":"1.0.0",
-                                     "target":"1.0.1", "cleared":["TEST-1"], "remaining":[]}],
-                          "unresolved_findings":[{"package":"inner😀", "version":"2.0.0", "lockfile":"package-lock.json",
-                                                  "location":"node_modules/inner", "advisory":f"TEST-{i:02}", "severity":"HIGH"}
-                                                 for i in range(21)]}
+    if security:
+        report["security"] = {"scanner_image":"fixture", "planning_report_sha256":"1"*64,
+                              "before_sha256":"2"*64, "after_sha256":"3"*64,
+                              "checks":[{"package":"widget", "lockfile":"package-lock.json", "baseline":"1.0.0",
+                                         "target":"1.0.1", "cleared":["TEST-1"], "remaining":[]}],
+                              "unresolved_findings":[{"package":"inner😀", "version":"2.0.0", "lockfile":"package-lock.json",
+                                                      "location":"node_modules/inner", "advisory":f"TEST-{i:02}", "severity":"HIGH"}
+                                                     for i in range(21)]}
     (bundle / "prepared.json").write_text(json.dumps(report))
     draft=json.loads(subprocess.check_output(["docker","run","--rm","--network=none","--read-only","--cap-drop","ALL",
         "--mount",f"type=bind,src={bundle},dst=/evidence,readonly",
@@ -451,10 +509,11 @@ def smoke(image, root):
         image,"azure-preview","--report","/evidence/prepared.json","--patch","/evidence/update.patch"],text=True))
     description = draft["pull_request"]["description"]
     assert len(description.encode("utf-16-le")) // 2 <= 4000
-    assert "Post-scan unresolved findings: 21." in description and "omitted." in description
-    assert "TEST&#45;1" in description and "3" * 64 in description
+    if security:
+        assert "Post-scan unresolved findings: 21." in description and "omitted." in description
+        assert "TEST&#45;1" in description and "3" * 64 in description
     assert draft["files"]==sorted(files)
-    publish(image,bundle,repo,target,draft,patch)
+    publish(image,bundle,repo,target,draft,patch, focused_ordinary=not security)
 
 
 if __name__ == "__main__":
@@ -465,5 +524,10 @@ if __name__ == "__main__":
     parser.add_argument("image")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        smoke(args.image, Path(temporary))
+        advisory = Path(temporary) / "advisory"
+        ordinary = Path(temporary) / "ordinary"
+        advisory.mkdir()
+        ordinary.mkdir()
+        smoke(args.image, advisory)
+        smoke(args.image, ordinary, security=False)
     print("Azure container publication and recovery passed.")
