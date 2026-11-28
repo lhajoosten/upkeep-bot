@@ -142,7 +142,11 @@ def publish(image, directory, repo, target, draft, patch):
             original_description = state["pr"]["description"]
             state["pr"]["description"] = "Older ordinary update description"
             stale = invoke()
-            assert stale.returncode == 5 and "description or ownership differs" in stale.stderr, stale.stderr
+            if report.get("security") is not None:
+                assert stale.returncode == 5 and "description or ownership differs" in stale.stderr, stale.stderr
+            else:
+                assert stale.returncode == 0, stale.stderr
+                assert json.loads(stale.stdout)["result"] == "unchanged"
             assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
             state["pr"]["description"] = original_description
             state["actor"]="44444444-4444-4444-8444-444444444444"
@@ -228,12 +232,18 @@ def smoke(image, root):
                           "before_sha256":"2"*64, "after_sha256":"3"*64,
                           "checks":[{"package":"widget", "lockfile":"package-lock.json", "baseline":"1.0.0",
                                      "target":"1.0.1", "cleared":["TEST-1"], "remaining":[]}],
-                          "unresolved_findings":[]}
+                          "unresolved_findings":[{"package":"inner😀", "version":"2.0.0", "lockfile":"package-lock.json",
+                                                  "location":"node_modules/inner", "advisory":f"TEST-{i:02}", "severity":"HIGH"}
+                                                 for i in range(21)]}
     (bundle / "prepared.json").write_text(json.dumps(report))
     draft=json.loads(subprocess.check_output(["docker","run","--rm","--network=none","--read-only","--cap-drop","ALL",
         "--mount",f"type=bind,src={bundle},dst=/evidence,readonly",
         "--mount",f"type=bind,src={target},dst=/workspace/.upkeep/azure.json,readonly",
         image,"azure-preview","--report","/evidence/prepared.json","--patch","/evidence/update.patch"],text=True))
+    description = draft["pull_request"]["description"]
+    assert len(description.encode("utf-16-le")) // 2 <= 4000
+    assert "Post-scan unresolved findings: 21." in description and "omitted." in description
+    assert "TEST&#45;1" in description and "3" * 64 in description
     assert draft["files"]==sorted(files)
     publish(image,bundle,repo,target,draft,patch)
 

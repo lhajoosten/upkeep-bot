@@ -181,7 +181,10 @@ fn expand(template: &str, fields: &[(&str, &str)]) -> Result<String, Failure> {
     Ok(out)
 }
 
-pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure> {
+pub(super) fn render(
+    args: &Args,
+    utf16_limit: Option<usize>,
+) -> Result<(Prepared, String, String), Failure> {
     let report: Prepared = serde_json::from_slice(&read(&args.report, 32 * 1024 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid preparation report"))?;
     let patch = read(&args.patch, 32 * 1024 * 1024)?;
@@ -275,39 +278,6 @@ pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure>
                 append_advisories(&mut body, &check.remaining)?;
             }
         }
-        if let Some(findings) = &evidence.unresolved_findings {
-            append_text(
-                &mut body,
-                &format!("\n\nPost-scan unresolved findings: {}.", findings.len()),
-            )?;
-            for finding in findings.iter().take(20) {
-                let severity = serde_json::to_value(finding.severity)
-                    .map_err(|_| Failure::new(5, "invalid severity"))?;
-                append_text(
-                    &mut body,
-                    &format!(
-                        "\n- {} {} in {} at {}: {} ({}).",
-                        code(&finding.package),
-                        code(&finding.version),
-                        code(&finding.lockfile.to_string_lossy()),
-                        code(finding.location.as_deref().unwrap_or("unknown")),
-                        code(&finding.advisory),
-                        code(severity.as_str().unwrap_or("UNKNOWN"))
-                    ),
-                )?;
-            }
-            if findings.len() > 20 {
-                append_text(
-                    &mut body,
-                    "\nAdditional findings are available in preparation evidence.",
-                )?;
-            }
-        } else {
-            append_text(
-                &mut body,
-                "\n\nComplete post-scan finding inventory unavailable in this older evidence.",
-            )?;
-        }
         append_text(
             &mut body,
             &format!(
@@ -317,12 +287,55 @@ pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure>
                 code(&evidence.after_sha256)
             ),
         )?;
+        if let Some(findings) = &evidence.unresolved_findings {
+            let rows: Vec<String> = findings
+                .iter()
+                .take(20)
+                .map(|finding| {
+                    let severity = serde_json::to_value(finding.severity)
+                        .map_err(|_| Failure::new(5, "invalid severity"))?;
+                    Ok(format!(
+                        "\n- {} {} in {} at {}: {} ({}).",
+                        code(&finding.package),
+                        code(&finding.version),
+                        code(&finding.lockfile.to_string_lossy()),
+                        code(finding.location.as_deref().unwrap_or("unknown")),
+                        code(&finding.advisory),
+                        code(severity.as_str().unwrap_or("UNKNOWN"))
+                    ))
+                })
+                .collect::<Result<_, Failure>>()?;
+            let mut count = rows.len();
+            let detail = loop {
+                let omitted = findings.len() - count;
+                let mut detail = format!("\n\nPost-scan unresolved findings: {}.", findings.len());
+                for row in &rows[..count] {
+                    detail.push_str(row);
+                }
+                if omitted > 0 {
+                    detail.push_str(&format!("\n{omitted} omitted. Additional findings are available in preparation evidence."));
+                }
+                if utf16_limit.is_none_or(|limit| {
+                    body.encode_utf16().count() + detail.encode_utf16().count() <= limit
+                }) || count == 0
+                {
+                    break detail;
+                }
+                count -= 1;
+            };
+            append_text(&mut body, &detail)?;
+        } else {
+            append_text(
+                &mut body,
+                "\n\nComplete post-scan finding inventory unavailable in this older evidence.",
+            )?;
+        }
     }
     Ok((report, title, body))
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
-    let (_, title, body) = render(&args)?;
+    let (_, title, body) = render(&args, None)?;
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &serde_json::json!({"title":title,"body":body}))
         .map_err(|_| Failure::new(1, "cannot write PR preview"))?;

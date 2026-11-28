@@ -137,3 +137,72 @@ fn full_render_limit_includes_literal_suffix_and_appended_advisory_context() {
     assert!(evidence.stdout.is_empty());
     assert!(String::from_utf8_lossy(&evidence.stderr).contains("exceeds 1 MiB"));
 }
+
+#[test]
+fn azure_budgets_whole_finding_rows_in_utf16_and_keeps_mandatory_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let hash = |bytes: &[u8]| -> String {
+        ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let patch = b"patch";
+    fs::write(root.join("patch"), patch).unwrap();
+    let content = "changed";
+    let file = json!({"before":"1".repeat(64),"after":hash(content.as_bytes()),"content":content});
+    let findings: Vec<_> = (0..21).map(|i| json!({"package":"inner😀","version":"2.0.0", "lockfile":"package-lock.json", "location":"node_modules/inner", "advisory":format!("TEST-{i:02}"), "severity":"HIGH"})).collect();
+    let report = json!({"schema_version":1,"base_revision":"a".repeat(40),"patch_sha256":hash(patch),"resolver_image":"fixture","update_group":null,
+      "files":{"package.json":file,"package-lock.json":file},
+      "updates":[{"declaration":{"ecosystem":"npm","manifest":"package.json","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},"baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":null,"lockfile":"package-lock.json","lockfile_only":false}],
+      "security":{"scanner_image":"scanner","planning_report_sha256":"1".repeat(64),"before_sha256":"2".repeat(64),"after_sha256":"3".repeat(64),"checks":[{"package":"widget","lockfile":"package-lock.json","baseline":"1.0.0","target":"1.0.1","cleared":["TEST-FIX"],"remaining":[]}],"unresolved_findings":findings}});
+    fs::write(root.join("report"), report.to_string()).unwrap();
+    fs::write(root.join("target"), json!({"organization":"fixture","project_id":"00000000-0000-4000-8000-000000000001","repository_id":"00000000-0000-4000-8000-000000000002","branch":"main"}).to_string()).unwrap();
+    let run = || {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args([
+                "azure-preview",
+                "--report",
+                "report",
+                "--patch",
+                "patch",
+                "--target",
+                "target",
+                "--template",
+                "template",
+            ])
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        root.join("template"),
+        json!({"title":"Test","body":"😀".repeat(500)}).to_string(),
+    )
+    .unwrap();
+    let result = run();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let body = value["pull_request"]["description"].as_str().unwrap();
+    assert!(body.encode_utf16().count() <= 4000);
+    assert!(body.contains("Post-scan unresolved findings: 21."));
+    assert!(body.contains("omitted. Additional findings"));
+    assert!(body.contains("TEST&#45;FIX") && body.contains(&"3".repeat(64)));
+    let lines: Vec<_> = body.lines().filter(|line| line.starts_with("- ")).collect();
+    assert!(!lines.is_empty() && lines.len() < 20);
+    assert!(lines.iter().all(|line| line.ends_with("</code>).")));
+    fs::write(
+        root.join("template"),
+        json!({"title":"Test","body":"😀".repeat(2001)}).to_string(),
+    )
+    .unwrap();
+    let too_long = run();
+    assert_eq!(too_long.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&too_long.stderr).contains("exceeds 4000"));
+}
