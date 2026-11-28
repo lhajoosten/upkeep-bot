@@ -1,87 +1,39 @@
 {
   "schema": 1,
-  "producer": "3d8396d8b20db120b44a97d4e917dfe6e8d80760",
+  "producer": "374cd9c43636af7a4529e57a9915da025d96cf49",
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "8c3f9e6230ac210598cae344cec53607f2febe5b",
-  "source": "d988dbbe3eb1a47903f4768ef981f715cc7b7748",
-  "previousVersion": "0.2.0",
+  "baseline": "b0328335f325d2ffc7c7258a2e5d1cda0e9c5a57",
+  "source": "483e980fee2124646a9852ac131d10d00805cc69",
+  "previousVersion": "0.3.0",
   "changes": [
     {
-      "number": 76,
-      "title": "ci(lint): pin the released Lint Gate v0.2.0 workflow",
+      "number": 89,
+      "title": "ci(release): pin Rolling Release v0.10.1",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 79,
-      "title": "feat(azure): report existing proposal evidence for changed candidates",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 81,
-      "title": "feat(gitlab): preview and create verified draft merge requests",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 82,
-      "title": "feat(azure): enforce a fixed per-run candidate publication budget",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 83,
-      "title": "feat(azure): consume prepared runs on pipeline completion",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 84,
-      "title": "feat(azure): prepare bounded fixed runs from plans",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 85,
-      "title": "feat(azure): schedule fixed-run preparation",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 86,
-      "title": "feat(azure): prepare verified advisory run artifacts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 87,
-      "title": "feat(azure): verify active draft receipts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 88,
-      "title": "fix(azure): verify active receipt tree delta",
+      "number": 90,
+      "title": "feat(azure): support scheduled advisory preparation",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.3.0",
+  "version": "0.4.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "987335c8c48cf0cde67b11d5243cc5ead39a36069f36c9344aa5a61f9f53d035"
+      "sha256": "9ebcbabbf5c0fee8bc1d91607d2093bb66f4a5b572eab3d8c6450b435dae518d"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "68d92ca4c412511db8a2f176b86fefd740e1e4e159e454d94f60ebfd71c93dcd"
+      "sha256": "2835a59e3ddcb410d6ea568da946940a9acdc0589a6d185d985e27de9421a1d7"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "24bd8b1d01c471ce9688c6db978693e2f313922f80ed9b95f97524f9d8715fca"
+      "sha256": "77209c10c976d756f2d291add34f51722b45025f02a45f01ad4180390824a528"
     }
   ]
 }

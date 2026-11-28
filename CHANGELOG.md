@@ -2,6 +2,18 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.4.0
+
+### ✨ Features
+
+- support scheduled advisory preparation ([#90](https://github.com/lhajoosten/upkeep-bot/pull/90)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- pin Rolling Release v0.10.1 ([#89](https://github.com/lhajoosten/upkeep-bot/pull/89)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.3.0...v0.4.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.3.0...v0.4.0)
+
 ## v0.3.0
 
 ### ✨ Features
