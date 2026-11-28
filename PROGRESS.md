@@ -34,6 +34,8 @@ For #27, the report-only monitor ran inside the distribution image against the m
 
 The #27 local container run against the public npm and PyPI registries was repeated with networking disabled, the original evaluation instant, and a catalog captured from both registries. The two complete JSON reports were byte-identical, including all plan entries and coverage fields.
 
+For #31 the release CLI inventoried the mixed npm and Python advisory fixture. Both projects reported completed coverage, with three verified installations and no declaration-only entries. CLI fixtures cover per-project outcomes, optional declarations, legacy npm lockfiles, and 1,001 excluded projects alongside an enabled project. Excluded paths are bounded independently of enabled coverage.
+
 The #27 Azure consumer example pins the protected provider landing commit and is covered by the local consumer and provider rehearsal. Hosted Azure authorization and scheduling remain unverified.
 
 For #25, preparation scanned the original and resolved npm project offline using the same immutable Trivy/database image. It confirmed both advisory claims for lodash 4.17.21, recorded two remaining findings and rendered this evidence in the draft text. Security plans require a scanner image. Ordinary plans retain their existing preparation path. Transitive remediation and live Azure tenant verification remain outstanding.
