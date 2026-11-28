@@ -65,3 +65,62 @@ For exact pins the planner reports the highest eligible candidate in each update
 ### Named update groups
 
 Under `updates.groups`, give each rule a name, an `ecosystem` of `npm` or `python`, and a nonempty list of `packages`. Optional `exclude` patterns remove package names. Optional `manifests` patterns restrict the repository-relative path. A pattern is literal text with at most one `*`, matching zero or more characters including slashes. Rules apply to proposed updates after category and package policy. Overlapping rules produce an incomplete preview with all matching names.
+
+## Package exceptions
+
+Each named entry under `exceptions` requires an ecosystem, an exact package name, a reason and one of `block`, `pin` or `defer`. Use an optional repository-relative manifest path to limit a rule to one project. Python names are normalized. An optional timestamp expires the rule at that instant. Both planning and advisory assessment accept `--as-of` for replay.
+
+```yaml
+version: 1
+exceptions:
+  parser-regression:
+    ecosystem: npm
+    package: parser
+    manifest: frontend/package.json
+    block: ">=2.1.0 <2.1.3"
+    reason: These releases misparse our configuration
+  supported-client:
+    ecosystem: python
+    package: service-client
+    pin: "2.4.1"
+    reason: Required by the deployed service
+  client-advisory:
+    ecosystem: python
+    package: service-client
+    defer: GHSA-example
+    expires: "2027-01-01T00:00:00Z"
+    reason: Upgrade scheduled with the service migration
+```
+
+A block uses an npm range or PEP 440 specifier set. npm block ranges are limited to 256 bytes. A hyphen range whose left endpoint has a numeric component after a wildcard (such as `1.x.3 - 2`) is rejected because the npm range parser interprets it differently from npm; use `1 - 2` instead. If an npm publication cannot be parsed for range matching, the active block excludes it. A pin permits only that exact version among otherwise eligible upgrades; npm pins compare the published version spelling, including build metadata. All applicable restrictions take precedence over proposal and group policies. A blocked latest release can appear alongside an eligible earlier release. Inspect the plan's `exceptions` field for the rule name, reason and expiry.
+
+An advisory deferral applies only to the specified finding. The assessment retains direct and transitive findings, including those with no reported fix, and records matching rules under `deferrals`. A candidate that also fixes an active advisory remains eligible for that advisory. Ordinary planning still evaluates the package under its version policies.
+
+## Registry feed routing
+
+Repository configuration selects aliases, never endpoints or credentials. The default is `public` for both ecosystems. Set an ecosystem default and optional package rules, for example:
+
+```yaml
+version: 1
+feeds:
+  npm:
+    default: public
+    packages:
+      '@team/*': internal-npm
+  python:
+    default: internal-python
+    packages:
+      example-package: public
+```
+
+Rules are exact normalized package names, with npm scope patterns of the form `@scope/*`. A package matching both an exact and scope rule is ambiguous and its plan is incomplete. Python names use normalized packaging names. Feed aliases use lowercase letters, digits and hyphens. Private names must be covered by a private default or rule; otherwise the public default is used.
+
+The operator supplies `--feed-policy /outside/checkout/feeds.json` to `plan` or `inspect`. This trusted runner file maps aliases to an ecosystem, HTTPS endpoint and optional environment variable containing the complete Authorization header value:
+
+```json
+{"feeds":{"internal-npm":{"ecosystem":"npm","endpoint":"https://packages.example.test/npm","authorization_env":"NPM_AUTHORIZATION"}}}
+```
+
+The reserved `public` alias cannot be replaced. Missing aliases, credentials, authentication failures and missing packages fail closed; no alternate registry is queried. Redirects are disabled, requests are bounded and errors exclude endpoint and response text. Loopback HTTP is allowed for local fixtures only. Protect the runner policy and credential environment from repository authors. Reports identify the feed alias, never its endpoint or credential. Inspection retains valid public publication timestamp spelling, including offsets and fractional precision. Private timestamps are normalized. Missing or malformed publication timestamps are shown as null and assessed as unknown; their raw text is not reported. Private-feed source and changelog links are omitted because untrusted metadata can reflect credentials in URL paths; public-feed links are retained when safe. Authenticated responses are rejected before decoding if any JSON key or string value contains the full Authorization value or its credential component. A credential environment reference may be assigned to only one feed. The policy must be a regular file outside the checkout, and its path must not contain symlinks or parent traversal (`..`).
+
+npm endpoints must serve full npm packuments at `<endpoint>/<package>` including publication times. Python endpoints must serve Warehouse-compatible project JSON at `<endpoint>/pypi/<normalized-name>/json`, with distribution upload timestamps; missing timestamps cannot establish release age. PEP 503/691 simple indexes are not supported by this adapter. Azure Artifacts Python compatibility is not established and must not be assumed. For offline `plan --stdin`, public entries retain `npm` and `pypi` catalog keys; private entries use `<alias>:npm` or `<alias>:pypi`. Feed identity separates recordings and in-run lookups. Preparation currently rejects selected projects in any ecosystem with a private route because its offline resolver cache does not establish feed isolation for direct or transitive dependencies. Public preparation remains unchanged.

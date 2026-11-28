@@ -30,6 +30,7 @@ COPY --from=build /build/target/x86_64-unknown-linux-musl/release/upkeep /usr/lo
 COPY --from=build /runtime/ /
 COPY LICENSE /usr/share/doc/upkeep/LICENSE
 COPY licenses/musl-COPYRIGHT /usr/share/doc/upkeep/third-party/musl-COPYRIGHT
+COPY licenses/node-semver-ISC /usr/share/doc/upkeep/third-party/node-semver-ISC
 COPY --from=build /notices/ /usr/share/doc/upkeep/third-party/
 
 ARG UPKEEP_VERSION

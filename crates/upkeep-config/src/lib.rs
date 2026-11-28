@@ -1,6 +1,10 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
+mod exceptions;
+mod feeds;
+mod npm_patterns;
 mod policy;
 mod rollout;
+pub use exceptions::PackageException;
 pub use rollout::Rollout;
 
 fn valid_group_name(name: &str) -> bool {
@@ -25,17 +29,23 @@ pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Config {
     managers: Vec<String>,
+    exceptions: Vec<PackageException>,
     updates: Updates,
+    feeds: feeds::Feeds,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     version: u32,
+    #[serde(default)]
+    exceptions: std::collections::BTreeMap<String, exceptions::RawRule>,
     #[serde(default = "default_managers")]
     managers: Vec<String>,
     #[serde(default)]
     updates: Updates,
+    #[serde(default)]
+    feeds: feeds::Feeds,
 }
 
 fn default_managers() -> Vec<String> {
@@ -66,6 +76,15 @@ pub enum ConfigError {
     /// Invalid group name, ecosystem or match pattern.
     #[error("invalid update group name, ecosystem or match pattern")]
     UpdateGroup,
+    /// Feed alias or package routing rule is invalid.
+    #[error("invalid feed routing configuration")]
+    FeedRoute,
+    /// More than one package rule matched.
+    #[error("ambiguous feed routing rules")]
+    AmbiguousFeed,
+    /// Invalid package exception, constraint, scope, rationale or expiry.
+    #[error("invalid package exception")]
+    Exception,
 }
 
 impl Config {
@@ -114,10 +133,36 @@ impl Config {
             return Err(ConfigError::DuplicateManager);
         }
         config.updates.normalize()?;
+        config.feeds.validate()?;
         Ok(Self {
             managers: config.managers,
+            exceptions: exceptions::validate(config.exceptions)?,
             updates: config.updates,
+            feeds: config.feeds,
         })
+    }
+
+    /// Whether this ecosystem has any non-public route, including routes for transitive dependencies.
+    pub fn has_private_feeds(&self, ecosystem: &str) -> bool {
+        self.feeds.has_private_routes(ecosystem)
+    }
+
+    /// Select a feed alias without exposing endpoint details.
+    pub fn feed(&self, ecosystem: &str, package: &str) -> Result<&str, ConfigError> {
+        self.feeds.route(ecosystem, package)
+    }
+
+    /// Version exceptions scoped to this package and manifest, in rule-name order.
+    pub fn package_exceptions(
+        &self,
+        ecosystem: &str,
+        package: &str,
+        manifest: &str,
+    ) -> Vec<&PackageException> {
+        self.exceptions
+            .iter()
+            .filter(|r| r.applies(ecosystem, package, manifest))
+            .collect()
     }
 
     /// Matching update group names, in deterministic order. Multiple matches are ambiguous.
@@ -144,7 +189,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             managers: default_managers(),
+            exceptions: Vec::new(),
             updates: Updates::default(),
+            feeds: feeds::Feeds::default(),
         }
     }
 }

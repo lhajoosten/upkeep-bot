@@ -26,6 +26,8 @@ The planner checks scan coverage against the same inventory used for resolution.
 
 Each candidate identifies its exact registry release spelling and the advisory IDs that named it as a fix. Multiple possible targets in the same update category remain visible. Candidates permitted for proposal appear first, ranked by counts of critical, high, medium, low and unknown findings, in that order. The plan retains the complete imported assessment, including transitive findings and advisories without fixes, for manual triage. A scanner fix list can contain several release lines. The planner requires an explicitly listed release and verifies the selected update during preparation.
 
+Use a repository package exception to defer a specific advisory until an optional expiry instant. The finding remains in the assessment with its reason and status. Reproduce the decision with the same `--as-of` timestamp on both commands. [Package exception configuration](configuration.md#package-exceptions)
+
 ## Verify a proposed remediation
 
 An advisory plan requires a trusted local scanner image in addition to the resolver image. Supply its immutable Docker image ID. The scanner image contains the Trivy executable at `/usr/local/bin/trivy` and its readable vulnerability database and metadata at `/cache/db`. Build or refresh that image in your trusted tooling environment. The image ID identifies both the scanner and the database used for this preparation.

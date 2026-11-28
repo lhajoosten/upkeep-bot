@@ -44,6 +44,7 @@ fn policy_uses_exact_pins_and_keeps_range_baselines_unknown() {
     assert_eq!(report["complete"], false);
     let rows = report["entries"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["feed"] == "public"));
     assert_eq!(rows[0]["baseline"], "0.1.1");
     assert_eq!(rows[0]["category"], "major");
     assert_eq!(rows[0]["policy"], "skip");

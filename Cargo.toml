@@ -30,6 +30,7 @@ unwrap_used = "warn"
 expect_used = "warn"
 
 [workspace.dependencies]
+libc = "0.2.191"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 clap = { version = "4.6.7", features = ["derive"] }
@@ -46,6 +47,8 @@ cap-std = "4.0.3"
 upkeep-core = { version = "0.1.0", path = "crates/upkeep-core" }
 upkeep-managers = { version = "0.1.0", path = "crates/upkeep-managers" }
 node-semver = "2.2.0"
+regex = "1.13.1"
+js-semver = { version = "=1.0.2", default-features = false }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 upkeep-registry = { version = "0.1.0", path = "crates/upkeep-registry" }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
