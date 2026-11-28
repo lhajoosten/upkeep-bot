@@ -565,3 +565,24 @@ fn npm_requirements_share_the_report_and_size_budgets() {
         upkeep_core::DiagnosticCode::Limit
     );
 }
+
+#[test]
+fn inventory_serializes_excluded_paths_with_portable_separators() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("package.json"), "{}").unwrap();
+    let report = upkeep_managers::inventory(
+        root.path(),
+        upkeep_managers::ScanOptions {
+            python: true,
+            npm: false,
+        },
+    )
+    .unwrap();
+    let serialized = serde_json::to_value(report).unwrap();
+    assert_eq!(
+        serialized["excluded_manifests"],
+        serde_json::json!(["nested/package.json"])
+    );
+}
