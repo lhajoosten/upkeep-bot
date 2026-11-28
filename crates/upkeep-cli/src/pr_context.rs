@@ -11,6 +11,8 @@ use upkeep_core::Dependency;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Prepared {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<SecurityEvidence>,
     #[serde(default)]
     pub files: std::collections::BTreeMap<PathBuf, FileEvidence>,
     pub schema_version: u32,
@@ -19,6 +21,37 @@ pub(super) struct Prepared {
     pub resolver_image: String,
     pub update_group: Option<String>,
     pub updates: Vec<Member>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct SecurityEvidence {
+    pub scanner_image: String,
+    pub planning_report_sha256: String,
+    pub before_sha256: String,
+    pub after_sha256: String,
+    pub checks: Vec<Remediation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved_findings: Option<Vec<UnresolvedFinding>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct UnresolvedFinding {
+    pub package: String,
+    pub version: String,
+    pub lockfile: PathBuf,
+    pub location: Option<String>,
+    pub advisory: String,
+    pub severity: super::advisories::Severity,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Remediation {
+    pub package: String,
+    pub lockfile: PathBuf,
+    pub baseline: String,
+    pub target: String,
+    pub cleared: std::collections::BTreeSet<String>,
+    pub remaining: std::collections::BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -102,6 +135,28 @@ fn code(s: &str) -> String {
     html
 }
 
+fn append_text(out: &mut String, text: &str) -> Result<(), Failure> {
+    const LIMIT: usize = 1024 * 1024;
+    if text.len() > LIMIT.saturating_sub(out.len()) {
+        return Err(Failure::new(5, "rendered PR content exceeds 1 MiB"));
+    }
+    out.push_str(text);
+    Ok(())
+}
+
+fn append_advisories(
+    body: &mut String,
+    ids: &std::collections::BTreeSet<String>,
+) -> Result<(), Failure> {
+    for (index, id) in ids.iter().enumerate() {
+        if index != 0 {
+            append_text(body, ", ")?;
+        }
+        append_text(body, &code(id))?;
+    }
+    append_text(body, ".")
+}
+
 fn expand(template: &str, fields: &[(&str, &str)]) -> Result<String, Failure> {
     let invalid = || Failure::new(5, "unknown or malformed PR template placeholder");
     let mut rest = template;
@@ -115,21 +170,21 @@ fn expand(template: &str, fields: &[(&str, &str)]) -> Result<String, Failure> {
             .iter()
             .find(|(field, _)| *field == name.trim())
             .ok_or_else(invalid)?;
-        if out.len() + prefix.len() + value.len() > 1024 * 1024 {
-            return Err(Failure::new(5, "rendered PR content exceeds 1 MiB"));
-        }
-        out.push_str(prefix);
-        out.push_str(value);
+        append_text(&mut out, prefix)?;
+        append_text(&mut out, value)?;
         rest = tail;
     }
     if rest.contains("}}") {
         return Err(invalid());
     }
-    out.push_str(rest);
+    append_text(&mut out, rest)?;
     Ok(out)
 }
 
-pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure> {
+pub(super) fn render(
+    args: &Args,
+    utf16_limit: Option<usize>,
+) -> Result<(Prepared, String, String), Failure> {
     let report: Prepared = serde_json::from_slice(&read(&args.report, 32 * 1024 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid preparation report"))?;
     let patch = read(&args.patch, 32 * 1024 * 1024)?;
@@ -199,18 +254,88 @@ pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure>
         code(&report.patch_sha256)
     );
     let title = expand(&template.title, &[("summary", &summary)])?;
-    let body = expand(
+    let mut body = expand(
         &template.body,
         &[("updates", &updates), ("validation", &validation)],
     )?;
     if title.trim().is_empty() || title.chars().any(char::is_control) || body.trim().is_empty() {
         return Err(Failure::new(5, "invalid rendered title or body"));
     }
+    if let Some(evidence) = &report.security {
+        for check in &evidence.checks {
+            append_text(
+                &mut body,
+                &format!(
+                    "\n\nRescan of {} in {} at {} cleared ",
+                    code(&check.package),
+                    code(&check.lockfile.to_string_lossy()),
+                    code(&check.target)
+                ),
+            )?;
+            append_advisories(&mut body, &check.cleared)?;
+            if !check.remaining.is_empty() {
+                append_text(&mut body, " Remaining for this package: ")?;
+                append_advisories(&mut body, &check.remaining)?;
+            }
+        }
+        append_text(
+            &mut body,
+            &format!(
+                "\n\nScanner image {}. Scan report SHA-256 before {} and after {}.",
+                code(&evidence.scanner_image),
+                code(&evidence.before_sha256),
+                code(&evidence.after_sha256)
+            ),
+        )?;
+        if let Some(findings) = &evidence.unresolved_findings {
+            let rows: Vec<String> = findings
+                .iter()
+                .take(20)
+                .map(|finding| {
+                    let severity = serde_json::to_value(finding.severity)
+                        .map_err(|_| Failure::new(5, "invalid severity"))?;
+                    Ok(format!(
+                        "\n- {} {} in {} at {}: {} ({}).",
+                        code(&finding.package),
+                        code(&finding.version),
+                        code(&finding.lockfile.to_string_lossy()),
+                        code(finding.location.as_deref().unwrap_or("unknown")),
+                        code(&finding.advisory),
+                        code(severity.as_str().unwrap_or("UNKNOWN"))
+                    ))
+                })
+                .collect::<Result<_, Failure>>()?;
+            let mut count = rows.len();
+            let detail = loop {
+                let omitted = findings.len() - count;
+                let mut detail = format!("\n\nPost-scan unresolved findings: {}.", findings.len());
+                for row in &rows[..count] {
+                    detail.push_str(row);
+                }
+                if omitted > 0 {
+                    detail.push_str(&format!("\n{omitted} omitted. Additional findings are available in preparation evidence."));
+                }
+                if utf16_limit.is_none_or(|limit| {
+                    body.encode_utf16().count() + detail.encode_utf16().count() <= limit
+                }) || count == 0
+                {
+                    break detail;
+                }
+                count -= 1;
+            };
+            append_text(&mut body, &detail)?;
+        } else {
+            append_text(
+                &mut body,
+                "\n\nComplete post-scan finding inventory unavailable in this older evidence.",
+            )?;
+        }
+    }
     Ok((report, title, body))
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
-    let (_, title, body) = render(&args)?;
+    let (_, title, body) = render(&args, None)?;
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &serde_json::json!({"title":title,"body":body}))
         .map_err(|_| Failure::new(1, "cannot write PR preview"))?;

@@ -160,6 +160,7 @@ fn releases(
 
 fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     pin: Option<&V>,
+    baseline_spelling: Option<&str>,
     footprint: Footprint,
     candidates: impl Iterator<
         Item = (
@@ -211,7 +212,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
                 .collect(),
             target: name.to_owned(),
             release_notes: notes.map(str::to_owned),
-            baseline: pin.to_string(),
+            baseline: baseline_spelling.map_or_else(|| pin.to_string(), str::to_owned),
             category,
             policy: action,
         });
@@ -261,9 +262,9 @@ fn select(
                 .rev()
                 .filter_map(|r| {
                     let ids = match fixes {
-                        Some(fixes) => {
-                            Some(fixes.get(&advisories::Version::Npm(r.version.to_string()))?)
-                        }
+                        Some(fixes) => Some(fixes.get(
+                            &advisories::version(Ecosystem::Npm, &r.published_version).ok()?,
+                        )?),
                         None => None,
                     };
                     Some((r, ids))
@@ -279,6 +280,7 @@ fn select(
                 .map_err(|_| invalid())?;
             decisions(
                 installed.as_ref().or(pin.as_ref()),
+                resolved.or_else(|| pin.as_ref().map(|_| constraint.trim_start_matches('='))),
                 if pin.is_none() {
                     Footprint::LockfileOnly
                 } else {
@@ -328,6 +330,7 @@ fn select(
                 .map_err(|_| invalid())?;
             decisions(
                 installed.as_ref().or(pin.as_ref()),
+                None,
                 if pin.is_none() {
                     Footprint::LockfileOnly
                 } else {
