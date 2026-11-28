@@ -1,0 +1,304 @@
+//! Match a bounded, operator-supplied Trivy filesystem report to local lockfile evidence.
+use super::{Failure, digest_bytes, local_inventory, pr_context::read};
+use clap::Args as ClapArgs;
+use pep508_rs::{PackageName, pep440_rs::Version as PythonVersion};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+use upkeep_core::{Ecosystem, ResolvedPackage};
+
+#[derive(ClapArgs)]
+pub(super) struct Args {
+    /// Repository root whose lockfiles were scanned.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// JSON from a successful Trivy filesystem scan with package inventory enabled.
+    #[arg(long)]
+    report: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Report {
+    schema_version: u32,
+    trivy: Option<Scanner>,
+    artifact_type: String,
+    #[serde(default)]
+    results: Vec<ScanResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Scanner {
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ScanResult {
+    target: PathBuf,
+    class: String,
+    #[serde(rename = "Type", default)]
+    kind: String,
+    packages: Option<Vec<Package>>,
+    #[serde(default)]
+    vulnerabilities: Vec<Vulnerability>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Package {
+    name: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Vulnerability {
+    #[serde(rename = "VulnerabilityID")]
+    id: String,
+    pkg_name: String,
+    installed_version: String,
+    #[serde(default)]
+    fixed_version: String,
+    severity: Severity,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "UPPERCASE")]
+enum Severity {
+    Critical,
+    High,
+    Medium,
+    Low,
+    Unknown,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Version {
+    Python(PythonVersion),
+    Npm(node_semver::Version),
+}
+fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Failure> {
+    if value.len() > 256
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!_+-".contains(&b))
+    {
+        return Err(Failure::new(
+            4,
+            "invalid package version in advisory evidence",
+        ));
+    }
+    let parsed = match ecosystem {
+        Ecosystem::Python => value.parse().ok().map(Version::Python),
+        Ecosystem::Npm => node_semver::Version::parse(value).ok().map(Version::Npm),
+    };
+    parsed.ok_or_else(|| Failure::new(4, "invalid package version in advisory evidence"))
+}
+
+fn identity(
+    ecosystem: Ecosystem,
+    name: &str,
+    installed: &str,
+) -> Result<(String, Version), Failure> {
+    let name = match ecosystem {
+        Ecosystem::Python => name
+            .parse::<PackageName>()
+            .map_err(|_| Failure::new(4, "invalid Python package identity"))?
+            .to_string(),
+        Ecosystem::Npm
+            if !name.is_empty()
+                && name.len() <= 214
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"@/_-~.".contains(&b)) =>
+        {
+            name.to_owned()
+        }
+        _ => return Err(Failure::new(4, "invalid npm package identity")),
+    };
+    Ok((name, version(ecosystem, installed)?))
+}
+
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Finding {
+    severity: Severity,
+    lockfile: PathBuf,
+    name: String,
+    installed_version: String,
+    advisory: String,
+    reported_fixes: BTreeSet<String>,
+    fix_evidence: &'static str,
+    match_status: &'static str,
+    location: Option<String>,
+}
+
+fn inspect_result(
+    result: ScanResult,
+    ecosystem: Ecosystem,
+    installed: &[&ResolvedPackage],
+    findings: &mut BTreeSet<Finding>,
+    diagnostics: &mut BTreeSet<(PathBuf, &'static str)>,
+) -> Result<(), Failure> {
+    let mut index = BTreeMap::new();
+    for package in installed {
+        index
+            .entry(identity(ecosystem, &package.name, &package.version)?)
+            .or_insert_with(Vec::new)
+            .push(*package);
+    }
+    let mut scanned = BTreeSet::new();
+    if let Some(packages) = result.packages {
+        for package in packages {
+            scanned.insert(identity(ecosystem, &package.name, &package.version)?);
+        }
+    } else {
+        diagnostics.insert((result.target.clone(), "missing_scanner_package_list"));
+    }
+    if index.keys().any(|key| !scanned.contains(key)) {
+        diagnostics.insert((
+            result.target.clone(),
+            "installed_package_missing_from_report",
+        ));
+    }
+    for vuln in result.vulnerabilities {
+        if vuln.id.is_empty()
+            || vuln.id.len() > 128
+            || !vuln
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return Err(Failure::new(4, "invalid advisory ID"));
+        }
+        let key = identity(ecosystem, &vuln.pkg_name, &vuln.installed_version)?;
+        let (status, location) = match index.get(&key).map(Vec::as_slice) {
+            Some([p]) => (
+                if p.declarations.is_empty() {
+                    "transitive"
+                } else {
+                    "direct"
+                },
+                Some(p.location.clone()),
+            ),
+            Some(_) => ("ambiguous", None),
+            None => ("unmatched", None),
+        };
+        if location.is_none() {
+            diagnostics.insert((result.target.clone(), "finding_without_unique_resolution"));
+        }
+        let mut fixes = BTreeSet::new();
+        let mut fix_evidence = "none_reported";
+        if !vuln.fixed_version.trim().is_empty() {
+            fix_evidence = "reported";
+            for fix in vuln.fixed_version.split(',').map(str::trim) {
+                if version(ecosystem, fix).is_ok() {
+                    fixes.insert(fix.to_owned());
+                } else {
+                    fix_evidence = "incomplete";
+                    diagnostics.insert((result.target.clone(), "unrecognized_fix_version"));
+                }
+            }
+        }
+        findings.insert(Finding {
+            severity: vuln.severity,
+            lockfile: result.target.clone(),
+            name: key.0,
+            installed_version: vuln.installed_version,
+            advisory: vuln.id,
+            reported_fixes: fixes,
+            fix_evidence,
+            match_status: status,
+            location,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
+    let bytes = read(&args.report, 16 * 1024 * 1024)?;
+    let report: Report =
+        serde_json::from_slice(&bytes).map_err(|_| Failure::new(4, "invalid Trivy JSON report"))?;
+    if report.schema_version != 2 || report.artifact_type != "filesystem" {
+        return Err(Failure::new(4, "expected Trivy schema 2 filesystem report"));
+    }
+    let scanner_version = report.trivy.and_then(|scanner| scanner.version);
+    if let Some(value) = &scanner_version
+        && (value.len() > 64 || node_semver::Version::parse(value).is_err())
+    {
+        return Err(Failure::new(4, "invalid Trivy scanner version"));
+    }
+    let inventory = local_inventory(&args.path, config.as_deref())?;
+    let mut installed = BTreeMap::new();
+    for lock in &inventory.lockfiles {
+        installed.insert(lock.as_path(), Vec::new());
+    }
+    for package in &inventory.resolved {
+        installed
+            .entry(package.lockfile.as_path())
+            .or_default()
+            .push(package);
+    }
+    let mut findings = BTreeSet::new();
+    let mut diagnostics = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for result in report.results {
+        let ecosystem = match (result.class.as_str(), result.kind.as_str()) {
+            ("lang-pkgs", "npm") => Ecosystem::Npm,
+            ("lang-pkgs", "uv") => Ecosystem::Python,
+            _ => continue,
+        };
+        let expected = match ecosystem {
+            Ecosystem::Npm => "package-lock.json",
+            Ecosystem::Python => "uv.lock",
+        };
+        let Some(packages) = installed.get(result.target.as_path()) else {
+            diagnostics.insert((PathBuf::new(), "unknown_scanner_target"));
+            continue;
+        };
+        if result.target.file_name() != Some(expected.as_ref())
+            || !seen.insert(result.target.clone())
+        {
+            diagnostics.insert((result.target, "conflicting_scanner_target"));
+            continue;
+        }
+        inspect_result(result, ecosystem, packages, &mut findings, &mut diagnostics)?;
+    }
+    for path in installed.keys().filter(|path| !seen.contains::<Path>(path)) {
+        diagnostics.insert((path.to_path_buf(), "unscanned_lockfile"));
+    }
+    if installed.is_empty() {
+        diagnostics.insert((PathBuf::new(), "no_supported_lockfiles"));
+    }
+    let complete = inventory.complete() && diagnostics.is_empty();
+    let diagnostics: Vec<_> = diagnostics
+        .into_iter()
+        .map(|(target, code)| {
+            let lockfile = (!target.as_os_str().is_empty()).then_some(target);
+            serde_json::json!({ "lockfile": lockfile, "code": code })
+        })
+        .collect();
+    let result = serde_json::json!({
+        "complete": complete, "inventory_complete": inventory.complete(),
+        "scanner_version": scanner_version, "report_sha256": digest_bytes(&bytes),
+        "inputs": inventory.input_sha256, "findings": findings, "diagnostics": diagnostics,
+        "discovery_diagnostics": inventory.discovery.diagnostics,
+        "inventory_diagnostics": inventory.diagnostics,
+    });
+    let mut out = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, &result)
+        .map_err(|_| Failure::new(1, "cannot write advisory report"))?;
+    writeln!(out).map_err(|_| Failure::new(1, "cannot write advisory report"))?;
+    if complete {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            4,
+            "advisory inventory is incomplete; see scanner, discovery and inventory diagnostics in JSON",
+        ))
+    }
+}

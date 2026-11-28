@@ -1,4 +1,5 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
+mod advisories;
 mod azure;
 mod inspect;
 mod plan;
@@ -34,6 +35,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Match a Trivy filesystem vulnerability report to installed dependencies.
+    Advisories(advisories::Args),
     /// Preview Azure Repos delivery for a verified patch using an explicit target.
     AzurePreview(azure::PreviewArgs),
     /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
@@ -114,6 +117,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AzurePreview(args) => azure::run(
             args.delivery,
             if args.inspect {
@@ -127,19 +131,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Plan(args) => plan::run(args, cli.config),
         Command::Inventory { path } => {
-            let config_path = cli
-                .config
-                .clone()
-                .unwrap_or_else(|| path.join("upkeep.yaml"));
-            let config = read_config(&config_path, cli.config.is_none())?;
-            let inventory = upkeep_managers::inventory(
-                &path,
-                upkeep_managers::ScanOptions {
-                    python: config.python_enabled(),
-                    npm: config.npm_enabled(),
-                },
-            )
-            .map_err(|e| Failure::new(4, e.to_string()))?;
+            let inventory = local_inventory(&path, cli.config.as_deref())?;
             let mut out = io::stdout().lock();
             let report = serde_json::json!({
                 "complete": inventory.complete(),
@@ -208,6 +200,24 @@ fn run(cli: Cli) -> Result<(), Failure> {
             }
         }
     }
+}
+
+fn local_inventory(
+    path: &Path,
+    explicit: Option<&Path>,
+) -> Result<upkeep_core::Inventory, Failure> {
+    let config_path = explicit
+        .map(Path::to_owned)
+        .unwrap_or_else(|| path.join("upkeep.yaml"));
+    let config = read_config(&config_path, explicit.is_none())?;
+    upkeep_managers::inventory(
+        path,
+        upkeep_managers::ScanOptions {
+            python: config.python_enabled(),
+            npm: config.npm_enabled(),
+        },
+    )
+    .map_err(|e| Failure::new(4, e.to_string()))
 }
 
 fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {
