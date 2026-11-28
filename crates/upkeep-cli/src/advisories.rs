@@ -229,7 +229,14 @@ pub(super) struct Assessment {
     scanner_version: Option<String>,
     pub(super) report_sha256: String,
     findings: BTreeSet<Finding>,
-    diagnostics: Vec<serde_json::Value>,
+    diagnostics: Vec<AssessmentDiagnostic>,
+}
+
+#[derive(Serialize)]
+struct AssessmentDiagnostic {
+    code: &'static str,
+    #[serde(serialize_with = "upkeep_core::portable_path::optional_path")]
+    lockfile: Option<PathBuf>,
 }
 
 pub(super) type AdvisoryIds = BTreeMap<String, Severity>;
@@ -338,7 +345,7 @@ pub(super) fn assess(
         .into_iter()
         .map(|(target, code)| {
             let lockfile = (!target.as_os_str().is_empty()).then_some(target);
-            serde_json::json!({ "lockfile": lockfile, "code": code })
+            AssessmentDiagnostic { lockfile, code }
         })
         .collect();
     Ok(Assessment {

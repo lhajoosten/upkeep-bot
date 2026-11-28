@@ -110,3 +110,72 @@ fn unix_literal_backslash_remains_part_of_the_filename() {
             .is_some()
     );
 }
+
+#[test]
+fn nested_unscanned_lockfile_in_plan_uses_portable_path() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("apps/web");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("package.json"), "{}").unwrap();
+    fs::write(
+        nested.join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+    )
+    .unwrap();
+    let report_path = root.path().join("report.json");
+    fs::write(
+        &report_path,
+        r#"{"SchemaVersion":2,"ArtifactType":"filesystem","Results":[]}"#,
+    )
+    .unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args([
+            "plan",
+            "--format",
+            "json",
+            "--stdin",
+            "--as-of",
+            "2025-01-01T00:00:00Z",
+            "--trivy-report",
+        ])
+        .arg(report_path)
+        .write_stdin("{}")
+        .assert()
+        .code(4);
+    let report: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(
+        report["advisory_assessment"]["diagnostics"][0],
+        json!({"code":"unscanned_lockfile", "lockfile":"apps/web/package-lock.json"})
+    );
+}
+
+#[test]
+fn plan_input_keys_keep_path_component_order() {
+    let root = tempfile::tempdir().unwrap();
+    for directory in ["a", "a-b"] {
+        let path = root.path().join(directory);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("package.json"), "{}").unwrap();
+        fs::write(
+            path.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+        )
+        .unwrap();
+    }
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args([
+            "plan",
+            "--format",
+            "json",
+            "--stdin",
+            "--as-of",
+            "2025-01-01T00:00:00Z",
+        ])
+        .write_stdin("{}")
+        .assert()
+        .success();
+    let text = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    assert!(text.find("a/package.json").unwrap() < text.find("a-b/package.json").unwrap());
+}
