@@ -1,7 +1,7 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
 mod exceptions;
 mod policy;
-pub use exceptions::VersionRule;
+pub use exceptions::PackageException;
 use policy::Updates;
 pub use policy::{Action, Policy};
 use serde::Deserialize;
@@ -16,7 +16,7 @@ pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Config {
     managers: Vec<String>,
-    exceptions: Vec<VersionRule>,
+    exceptions: Vec<PackageException>,
     updates: Updates,
 }
 
@@ -119,12 +119,12 @@ impl Config {
     }
 
     /// Version exceptions scoped to this package and manifest, in rule-name order.
-    pub fn version_rules(
+    pub fn package_exceptions(
         &self,
         ecosystem: &str,
         package: &str,
         manifest: &str,
-    ) -> Vec<&VersionRule> {
+    ) -> Vec<&PackageException> {
         self.exceptions
             .iter()
             .filter(|r| r.applies(ecosystem, package, manifest))

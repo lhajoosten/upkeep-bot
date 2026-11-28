@@ -15,10 +15,12 @@ pub(crate) struct RawRule {
     expires: Option<String>,
     block: Option<String>,
     pin: Option<String>,
+    defer: Option<String>,
 }
 
 #[derive(Debug)]
 enum Constraint {
+    Defer(String),
     PythonRange(VersionSpecifiers),
     PythonPin(Version),
     NpmRange(node_semver::Range),
@@ -27,7 +29,7 @@ enum Constraint {
 
 /// A named exception for an exact package and optionally an exact project manifest.
 #[derive(Debug)]
-pub struct VersionRule {
+pub struct PackageException {
     /// Stable rule identifier in repository configuration.
     pub id: String,
     /// Maintainer-provided rationale to show alongside the decision.
@@ -40,7 +42,15 @@ pub struct VersionRule {
     constraint: Constraint,
 }
 
-impl VersionRule {
+impl PackageException {
+    /// Advisory ID when this rule defers a specific finding.
+    pub fn advisory(&self) -> Option<&str> {
+        match &self.constraint {
+            Constraint::Defer(id) => Some(id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn applies(&self, ecosystem: &str, package: &str, manifest: &str) -> bool {
         self.ecosystem == ecosystem
             && self.package == package
@@ -82,7 +92,9 @@ fn npm_name(s: &str) -> bool {
         }
 }
 
-pub(crate) fn validate(raw: BTreeMap<String, RawRule>) -> Result<Vec<VersionRule>, ConfigError> {
+pub(crate) fn validate(
+    raw: BTreeMap<String, RawRule>,
+) -> Result<Vec<PackageException>, ConfigError> {
     let invalid = || ConfigError::Exception;
     raw.into_iter()
         .map(|(id, r)| {
@@ -120,21 +132,30 @@ pub(crate) fn validate(raw: BTreeMap<String, RawRule>) -> Result<Vec<VersionRule
                 "npm" if npm_name(&r.package) => r.package,
                 _ => return Err(invalid()),
             };
-            let constraint = match (r.ecosystem.as_str(), r.block, r.pin) {
-                ("python", Some(s), None) if !s.trim().is_empty() => {
+            let constraint = match (r.ecosystem.as_str(), r.block, r.pin, r.defer) {
+                ("python", Some(s), None, None) if !s.trim().is_empty() => {
                     Constraint::PythonRange(s.parse().map_err(|_| invalid())?)
                 }
-                ("python", None, Some(s)) => {
+                ("python", None, Some(s), None) => {
                     Constraint::PythonPin(s.parse().map_err(|_| invalid())?)
                 }
-                ("npm", Some(s), None) if !s.trim().is_empty() => {
+                ("npm", Some(s), None, None) if !s.trim().is_empty() => {
                     Constraint::NpmRange(node_semver::Range::parse(s).map_err(|_| invalid())?)
                 }
-                ("npm", None, Some(s)) => Constraint::NpmPin(
+                ("npm", None, Some(s), None) => Constraint::NpmPin(
                     node_semver::Version::parse(s)
                         .map_err(|_| invalid())?
                         .to_string(),
                 ),
+                (_, None, None, Some(id))
+                    if !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) =>
+                {
+                    Constraint::Defer(id)
+                }
                 _ => return Err(invalid()),
             };
             let expires = r
@@ -142,7 +163,7 @@ pub(crate) fn validate(raw: BTreeMap<String, RawRule>) -> Result<Vec<VersionRule
                 .map(|s| s.parse::<Timestamp>())
                 .transpose()
                 .map_err(|_| invalid())?;
-            Ok(VersionRule {
+            Ok(PackageException {
                 id,
                 reason: r.reason,
                 expires,
@@ -163,16 +184,18 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let base = "version: 1\nexceptions:\n  compat:\n    ecosystem: python\n    package: Some.Pkg\n    reason: Migration pending\n";
         let conf = Config::parse(&format!("{base}    pin: '1!2.0.post1'"))?;
-        let rules = conf.version_rules("python", "some-pkg", "pyproject.toml");
+        let rules = conf.package_exceptions("python", "some-pkg", "pyproject.toml");
         assert_eq!(rules.len(), 1);
         assert!(!rules[0].restricts_python(&"1!2.0.0.post1".parse()?));
         assert!(rules[0].restricts_python(&"1!2.1".parse()?));
         let conf = Config::parse(&format!("{base}    block: '>=1!2.0,<1!3'"))?;
         assert!(
-            conf.version_rules("python", "some-pkg", "pyproject.toml")[0]
+            conf.package_exceptions("python", "some-pkg", "pyproject.toml")[0]
                 .restricts_python(&"1!2.9".parse()?)
         );
         for bad in [
+            "defer: 'BAD ID'",
+            "defer: TEST-1\n    block: '<2'",
             "pin: '*'",
             "block: '^2'",
             "block: ''",

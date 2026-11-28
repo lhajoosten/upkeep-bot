@@ -70,4 +70,108 @@ updates:
         .unwrap();
     assert_eq!(newly_eligible["exceptions"][0]["active"], false);
     assert_eq!(newly_eligible["matched_groups"], json!(["tools"]));
+    let conflict = config.replace("  regression:", "  supported:\n    ecosystem: npm\n    package: widget\n    manifest: app/package.json\n    pin: '1.0.2'\n    reason: Only supported version\n  regression:");
+    fs::write(dir.path().join("upkeep.yaml"), conflict).unwrap();
+    let conflicted = run("2025-01-01T23:59:59Z");
+    let scoped: Vec<_> = conflicted["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["declaration"]["manifest"] == "app/package.json")
+        .collect();
+    assert_eq!(scoped.len(), 3);
+    assert!(
+        scoped
+            .iter()
+            .all(|r| r["policy"] == "skip" && r["matched_groups"] == json!([]))
+    );
+}
+
+#[test]
+fn advisory_deferral_retains_findings_and_only_skips_exclusively_deferred_fixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("upkeep.yaml"),
+        r#"
+version: 1
+exceptions:
+  wait:
+    ecosystem: npm
+    package: widget
+    reason: Awaiting compatibility tests
+    defer: TEST-A
+    expires: "2025-01-02T00:00:00Z"
+  child:
+    ecosystem: npm
+    package: child
+    manifest: package.json
+    reason: Upstream fix pending
+    defer: TEST-C
+"#,
+    )
+    .unwrap();
+    let owner = json!({"dependencies":{"widget":"1.0.0"}});
+    fs::write(root.join("package.json"), owner.to_string()).unwrap();
+    let lock = json!({"lockfileVersion":3,"packages":{"":owner,"node_modules/widget":{"version":"1.0.0"},"node_modules/child":{"version":"1.0.0"}}});
+    fs::write(root.join("package-lock.json"), lock.to_string()).unwrap();
+    let report = json!({"SchemaVersion":2,"ArtifactType":"filesystem","Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Type":"npm","Packages":[{"Name":"widget","Version":"1.0.0"},{"Name":"child","Version":"1.0.0"}],"Vulnerabilities":[
+        {"VulnerabilityID":"TEST-A","PkgName":"widget","InstalledVersion":"1.0.0","Severity":"HIGH","FixedVersion":"1.0.1, 1.0.2"},
+        {"VulnerabilityID":"TEST-B","PkgName":"widget","InstalledVersion":"1.0.0","Severity":"LOW","FixedVersion":"1.0.2"},
+        {"VulnerabilityID":"TEST-C","PkgName":"child","InstalledVersion":"1.0.0","Severity":"CRITICAL"}]}]});
+    fs::write(root.join("trivy.json"), report.to_string()).unwrap();
+    let catalog = json!({"npm":{"widget":{"name":"widget","versions":{"1.0.1":{},"1.0.2":{}},"time":{"1.0.1":"2024-01-01T00:00:00Z","1.0.2":"2024-01-01T00:00:00Z"}}}});
+    for (now, active) in [
+        ("2025-01-01T00:00:00Z", true),
+        ("2025-01-02T00:00:00Z", false),
+    ] {
+        let out = cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args(["advisories", "--report", "trivy.json", "--as-of", now])
+            .assert()
+            .success();
+        let assessment: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        let findings = assessment["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0]["match_status"], "transitive");
+        assert_eq!(findings[0]["deferrals"][0]["active"], true);
+        assert_eq!(findings[1]["deferrals"][0]["active"], active);
+        let out = cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args([
+                "plan",
+                "--stdin",
+                "--format",
+                "json",
+                "--trivy-report",
+                "trivy.json",
+                "--as-of",
+                now,
+            ])
+            .write_stdin(catalog.to_string())
+            .assert()
+            .success();
+        let plan: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        let row = |target: &str| {
+            plan["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["target"] == target)
+                .unwrap()
+        };
+        assert_eq!(
+            row("1.0.1")["policy"],
+            if active { "skip" } else { "propose" }
+        );
+        assert_eq!(row("1.0.2")["policy"], "propose");
+        assert_eq!(
+            row("1.0.2")["reported_fix_for"],
+            if active {
+                json!(["TEST-B"])
+            } else {
+                json!(["TEST-A", "TEST-B"])
+            }
+        );
+    }
 }

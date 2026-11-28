@@ -10,7 +10,7 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-use upkeep_config::{Action, Policy, VersionRule};
+use upkeep_config::{Action, PackageException, Policy};
 use upkeep_core::{
     Dependency, Ecosystem,
     planning::{UpdateKind, npm_update, python_update},
@@ -48,34 +48,47 @@ pub(super) struct Args {
     as_of: Option<Timestamp>,
 }
 
-#[derive(Serialize)]
-struct MatchedRule {
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MatchedRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advisory: Option<String>,
     id: String,
     reason: String,
     expires: Option<String>,
     active: bool,
 }
 
+impl MatchedRule {
+    pub(super) fn new(r: &PackageException, now: Timestamp) -> Self {
+        Self {
+            id: r.id.clone(),
+            reason: r.reason.clone(),
+            expires: r.expires.map(|t| t.to_string()),
+            active: r.expires.is_none_or(|end| now < end),
+            advisory: r.advisory().map(str::to_owned),
+        }
+    }
+}
 struct SelectionPolicy<'a> {
     actions: Policy,
-    rules: Vec<&'a VersionRule>,
+    rules: Vec<&'a PackageException>,
 }
 
 impl SelectionPolicy<'_> {
     fn matches(
         &self,
         now: Timestamp,
-        restricts: impl Fn(&VersionRule) -> bool,
+        ids: Option<&advisories::AdvisoryIds>,
+        restricts: impl Fn(&PackageException) -> bool,
     ) -> Vec<MatchedRule> {
         self.rules
             .iter()
-            .filter(|r| restricts(r))
-            .map(|r| MatchedRule {
-                id: r.id.clone(),
-                reason: r.reason.clone(),
-                expires: r.expires.map(|t| t.to_string()),
-                active: r.expires.is_none_or(|end| now < end),
+            .filter(|r| {
+                restricts(r)
+                    || r.advisory()
+                        .is_some_and(|id| ids.is_some_and(|ids| ids.contains_key(id)))
             })
+            .map(|r| MatchedRule::new(r, now))
             .collect()
     }
 }
@@ -199,7 +212,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     >,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
-    exceptions: impl Fn(&V) -> Vec<MatchedRule>,
+    exceptions: impl Fn(&V, Option<&advisories::AdvisoryIds>) -> Vec<MatchedRule>,
 ) -> Vec<Decision> {
     let mut seen = Vec::new();
     let mut results = Vec::new();
@@ -214,8 +227,20 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         let Some(category) = classify(pin, version) else {
             continue;
         };
-        let exceptions = exceptions(version);
-        let restricted = exceptions.iter().any(|r| r.active);
+        let exceptions = exceptions(version, advisories);
+        let mut severity_counts = [0; 5];
+        let mut reported_fix_for = Vec::new();
+        for (id, severity) in advisories.into_iter().flatten() {
+            if !exceptions
+                .iter()
+                .any(|r| r.active && r.advisory.as_ref() == Some(id))
+            {
+                reported_fix_for.push(id.clone());
+                severity_counts[*severity as usize] += 1;
+            }
+        }
+        let restricted = exceptions.iter().any(|r| r.active && r.advisory.is_none())
+            || (advisories.is_some() && reported_fix_for.is_empty());
         let key = (
             category,
             exceptions
@@ -240,19 +265,11 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
                 _ => policy.other,
             }
         };
-        let mut severity_counts = [0; 5];
-        for severity in advisories.into_iter().flat_map(|ids| ids.values()) {
-            severity_counts[*severity as usize] += 1;
-        }
         results.push(Decision::UpdateCandidate {
             exceptions,
             severity_counts,
             footprint,
-            reported_fix_for: advisories
-                .into_iter()
-                .flat_map(|ids| ids.keys())
-                .cloned()
-                .collect(),
+            reported_fix_for,
             target: name.to_owned(),
             release_notes: notes.map(str::to_owned),
             baseline: pin.to_string(),
@@ -339,7 +356,7 @@ fn select(
                 }),
                 policy,
                 npm_update,
-                |version| selection.matches(now, |rule| rule.restricts_npm(version)),
+                |version, ids| selection.matches(now, ids, |rule| rule.restricts_npm(version)),
             )
         }
         Releases::Python(all) => {
@@ -389,7 +406,7 @@ fn select(
                 }),
                 policy,
                 python_update,
-                |version| selection.matches(now, |rule| rule.restricts_python(version)),
+                |version, ids| selection.matches(now, ids, |rule| rule.restricts_python(version)),
             )
         }
     };
@@ -443,11 +460,15 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         },
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
-    let assessment = args
+    let now = args.as_of.unwrap_or_else(Timestamp::now);
+    let mut assessment = args
         .trivy_report
         .as_deref()
         .map(|path| advisories::assess(path, &inventory))
         .transpose()?;
+    if let Some(scan) = &mut assessment {
+        scan.apply_deferrals(&config, now);
+    }
     let targets = assessment
         .as_ref()
         .map(advisories::Assessment::direct_fixes)
@@ -460,7 +481,6 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         }
     }
     let catalog = args.stdin.then(catalog).transpose()?;
-    let now = args.as_of.unwrap_or_else(Timestamp::now);
     let mut grouped = BTreeMap::new();
     for dep in &scan.dependencies {
         if args.group.is_empty() || args.group.contains(&dep.group) {
@@ -487,7 +507,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 .join("/");
             let policy = SelectionPolicy {
                 actions: config.policy(manager, name),
-                rules: config.version_rules(manager, name, &manifest),
+                rules: config.package_exceptions(manager, name, &manifest),
             };
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
             let record = records.first().copied();

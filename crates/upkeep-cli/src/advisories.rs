@@ -18,6 +18,9 @@ pub(super) struct Args {
     /// JSON from a successful Trivy filesystem scan with package inventory enabled.
     #[arg(long)]
     report: PathBuf,
+    /// Evaluate repository advisory deferrals at this instant.
+    #[arg(long)]
+    as_of: Option<jiff::Timestamp>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +141,8 @@ struct Finding {
     fix_evidence: &'static str,
     match_status: &'static str,
     location: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    deferrals: Vec<super::plan::MatchedRule>,
 }
 
 fn inspect_result(
@@ -208,6 +213,7 @@ fn inspect_result(
             }
         }
         findings.insert(Finding {
+            deferrals: Vec::new(),
             severity: vuln.severity,
             lockfile: result.target.clone(),
             name: key.0,
@@ -236,6 +242,31 @@ pub(super) type Fixes = BTreeMap<Version, AdvisoryIds>;
 type Locations = BTreeMap<PathBuf, BTreeMap<String, Fixes>>;
 
 impl Assessment {
+    pub(super) fn apply_deferrals(&mut self, config: &upkeep_config::Config, now: jiff::Timestamp) {
+        self.findings = std::mem::take(&mut self.findings)
+            .into_iter()
+            .map(|mut finding| {
+                let (ecosystem, manifest) = if finding.lockfile.ends_with("uv.lock") {
+                    ("python", "pyproject.toml")
+                } else {
+                    ("npm", "package.json")
+                };
+                let manifest = finding.lockfile.with_file_name(manifest);
+                let path = manifest
+                    .iter()
+                    .map(|s| s.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                finding.deferrals = config
+                    .package_exceptions(ecosystem, &finding.name, &path)
+                    .into_iter()
+                    .filter(|rule| rule.advisory() == Some(finding.advisory.as_str()))
+                    .map(|rule| super::plan::MatchedRule::new(rule, now))
+                    .collect();
+                finding
+            })
+            .collect();
+    }
     /// Index reported fixes by their unique installation within a particular lockfile.
     pub(super) fn direct_fixes(&self) -> Result<Locations, Failure> {
         let mut index = Locations::new();
@@ -350,8 +381,9 @@ pub(super) fn assess(
 }
 
 pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
-    let inventory = local_inventory(&args.path, config.as_deref())?;
-    let assessment = assess(&args.report, &inventory)?;
+    let (config, inventory) = local_inventory(&args.path, config.as_deref())?;
+    let mut assessment = assess(&args.report, &inventory)?;
+    assessment.apply_deferrals(&config, args.as_of.unwrap_or_else(jiff::Timestamp::now));
     #[derive(Serialize)]
     struct Output<'a> {
         #[serde(flatten)]
