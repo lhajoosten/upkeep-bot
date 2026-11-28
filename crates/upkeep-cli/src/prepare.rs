@@ -189,6 +189,20 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
         .map_err(|_| fail("cannot open checkout"))?;
     verify_inputs(&root, &plan.input_sha256)?;
     let projects = select(&args, &plan.entries)?;
+    let (routing_config, _) = config_snapshot(&config_path, optional_config)?;
+    for entries in projects.values() {
+        for entry in entries {
+            let ecosystem = match entry.dep.ecosystem {
+                Ecosystem::Npm => "npm",
+                Ecosystem::Python => "python",
+            };
+            if routing_config.has_private_feeds(ecosystem) {
+                return Err(fail(
+                    "preparation does not support private feed resolver isolation",
+                ));
+            }
+        }
+    }
     let scratch = tempfile::tempdir().map_err(|_| fail("cannot create isolated copy"))?;
     for (manifest, entries) in &projects {
         prepare_project(

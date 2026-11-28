@@ -1,4 +1,5 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
+mod feeds;
 mod policy;
 use policy::Updates;
 pub use policy::{Action, Policy};
@@ -15,6 +16,7 @@ pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
 pub struct Config {
     managers: Vec<String>,
     updates: Updates,
+    feeds: feeds::Feeds,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +27,8 @@ struct RawConfig {
     managers: Vec<String>,
     #[serde(default)]
     updates: Updates,
+    #[serde(default)]
+    feeds: feeds::Feeds,
 }
 
 fn default_managers() -> Vec<String> {
@@ -55,6 +59,12 @@ pub enum ConfigError {
     /// Invalid group name, ecosystem or match pattern.
     #[error("invalid update group name, ecosystem or match pattern")]
     UpdateGroup,
+    /// Feed alias or package routing rule is invalid.
+    #[error("invalid feed routing configuration")]
+    FeedRoute,
+    /// More than one package rule matched.
+    #[error("ambiguous feed routing rules")]
+    AmbiguousFeed,
 }
 
 impl Config {
@@ -103,10 +113,22 @@ impl Config {
             return Err(ConfigError::DuplicateManager);
         }
         config.updates.normalize()?;
+        config.feeds.validate()?;
         Ok(Self {
             managers: config.managers,
             updates: config.updates,
+            feeds: config.feeds,
         })
+    }
+
+    /// Whether this ecosystem has any non-public route, including routes for transitive dependencies.
+    pub fn has_private_feeds(&self, ecosystem: &str) -> bool {
+        self.feeds.has_private_routes(ecosystem)
+    }
+
+    /// Select a feed alias without exposing endpoint details.
+    pub fn feed(&self, ecosystem: &str, package: &str) -> Result<&str, ConfigError> {
+        self.feeds.route(ecosystem, package)
     }
 
     /// Matching update group names, in deterministic order. Multiple matches are ambiguous.
@@ -134,6 +156,7 @@ impl Default for Config {
         Self {
             managers: default_managers(),
             updates: Updates::default(),
+            feeds: feeds::Feeds::default(),
         }
     }
 }

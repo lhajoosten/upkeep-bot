@@ -3,7 +3,10 @@ use super::Failure;
 use clap::ValueEnum;
 use jiff::Timestamp;
 use serde::Serialize;
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read, Write},
+    path::PathBuf,
+};
 use upkeep_registry::{
     MAX_METADATA_BYTES,
     age::{ReleaseAge, assess},
@@ -22,6 +25,12 @@ enum Registry {
 pub(super) struct Args {
     #[arg(value_enum)]
     registry: Registry,
+    /// Repository root used for routing configuration.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Runner-owned JSON feed policy outside the repository.
+    #[arg(long)]
+    feed_policy: Option<PathBuf>,
     /// Requested registry package name.
     package: String,
     /// Read the registry response body from standard input.
@@ -40,6 +49,7 @@ pub(super) struct Args {
 
 #[derive(Serialize)]
 struct Row {
+    feed: String,
     version: String,
     publication_times: Vec<Option<String>>,
     age: ReleaseAge,
@@ -47,7 +57,33 @@ struct Row {
     source: Option<std::sync::Arc<str>>,
 }
 
-pub(super) fn run(args: Args) -> Result<(), Failure> {
+pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
+    let optional = config_path.is_none();
+    let (config, _) = super::config_snapshot(
+        &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
+        optional,
+    )?;
+    let ecosystem = match args.registry {
+        Registry::Npm => "npm",
+        Registry::Pypi => "python",
+        Registry::Cargo => "cargo",
+    };
+    let name = if ecosystem == "python" {
+        args.package
+            .parse::<pep508_rs::PackageName>()
+            .map_err(|_| Failure::new(4, "invalid registry package name"))?
+            .to_string()
+    } else {
+        args.package.clone()
+    };
+    let feed = if ecosystem == "cargo" {
+        "public"
+    } else {
+        config
+            .feed(ecosystem, &name)
+            .map_err(|e| Failure::new(4, e.to_string()))?
+    };
+    let policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
     let body = if args.stdin {
         let mut body = Vec::new();
         io::stdin()
@@ -58,13 +94,23 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         body
     } else {
         use upkeep_registry::fetch::Registry as Endpoint;
-        match args.registry {
-            Registry::Npm => Endpoint::Npm,
-            Registry::Pypi => Endpoint::Pypi,
-            Registry::Cargo => Endpoint::Cargo,
+        if args.replay_port.is_none() && ecosystem != "cargo" {
+            policy.fetch(feed, ecosystem, &name)?
+        } else {
+            if args.replay_port.is_some() && feed != "public" {
+                return Err(Failure::new(
+                    4,
+                    "private feed replay requires an explicit feed policy",
+                ));
+            }
+            match args.registry {
+                Registry::Npm => Endpoint::Npm,
+                Registry::Pypi => Endpoint::Pypi,
+                Registry::Cargo => Endpoint::Cargo,
+            }
+            .fetch(&args.package, args.replay_port)
+            .map_err(|error| Failure::new(4, error.to_string()))?
         }
-        .fetch(&args.package, args.replay_port)
-        .map_err(|error| Failure::new(4, error.to_string()))?
     };
     let now = args.as_of.unwrap_or_else(Timestamp::now);
     let row = |version, publication_times: Vec<Option<String>>, availability, source| Row {
@@ -73,6 +119,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
             now,
             args.minimum_days,
         ),
+        feed: feed.to_owned(),
         version,
         publication_times,
         availability,

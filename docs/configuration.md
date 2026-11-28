@@ -65,3 +65,32 @@ For exact pins the planner reports the highest eligible candidate in each update
 ### Named update groups
 
 Under `updates.groups`, give each rule a name, an `ecosystem` of `npm` or `python`, and a nonempty list of `packages`. Optional `exclude` patterns remove package names. Optional `manifests` patterns restrict the repository-relative path. A pattern is literal text with at most one `*`, matching zero or more characters including slashes. Rules apply to proposed updates after category and package policy. Overlapping rules produce an incomplete preview with all matching names.
+
+## Registry feed routing
+
+Repository configuration selects aliases, never endpoints or credentials. The default is `public` for both ecosystems. Set an ecosystem default and optional package rules, for example:
+
+```yaml
+version: 1
+feeds:
+  npm:
+    default: public
+    packages:
+      '@team/*': internal-npm
+  python:
+    default: internal-python
+    packages:
+      example-package: public
+```
+
+Rules are exact normalized package names, with npm scope patterns of the form `@scope/*`. A package matching both an exact and scope rule is ambiguous and its plan is incomplete. Python names use normalized packaging names. Feed aliases use lowercase letters, digits and hyphens. Private names must be covered by a private default or rule; otherwise the public default is used.
+
+The operator supplies `--feed-policy /outside/checkout/feeds.json` to `plan` or `inspect`. This trusted runner file maps aliases to an ecosystem, HTTPS endpoint and optional environment variable containing the complete Authorization header value:
+
+```json
+{"feeds":{"internal-npm":{"ecosystem":"npm","endpoint":"https://packages.example.test/npm","authorization_env":"NPM_AUTHORIZATION"}}}
+```
+
+The reserved `public` alias cannot be replaced. Missing aliases, credentials, authentication failures and missing packages fail closed; no alternate registry is queried. Redirects are disabled, requests are bounded and errors exclude endpoint and response text. Loopback HTTP is allowed for local fixtures only. Protect the runner policy and credential environment from repository authors. Reports identify the feed alias, never its endpoint or credential.
+
+npm endpoints must serve full npm packuments at `<endpoint>/<package>` including publication times. Python endpoints must serve Warehouse-compatible project JSON at `<endpoint>/pypi/<normalized-name>/json`, with distribution upload timestamps; missing timestamps cannot establish release age. PEP 503/691 simple indexes are not supported by this adapter. Azure Artifacts Python compatibility is not established and must not be assumed. For offline `plan --stdin`, public entries retain `npm` and `pypi` catalog keys; private entries use `<alias>:npm` or `<alias>:pypi`. Feed identity separates recordings and in-run lookups. Preparation currently rejects selected projects in any ecosystem with a private route because its offline resolver cache does not establish feed isolation for direct or transitive dependencies. Public preparation remains unchanged.

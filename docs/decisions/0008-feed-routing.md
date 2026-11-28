@@ -1,0 +1,21 @@
+# ADR 0005 — Trusted feed routing
+
+## Status
+
+Accepted for registry inspection and planning; private-feed preparation remains deferred.
+
+## Context
+
+A public lookup of a private package name can disclose it or select an unrelated package. Repository contents are untrusted, while endpoint and credential authorization belongs to the runner. ADR 0003 restricted registry origins to public services; configured feeds extend that decision.
+
+## Decision
+
+Repository configuration selects validated aliases using per-ecosystem defaults and package rules. Exact and npm scope rules that overlap are ambiguous. The runner supplies an external alias-to-endpoint mapping and credential environment references. Requests use one selected endpoint, reject redirects and do not fall back. Metadata recordings are separated by alias and ecosystem; reports identify only the alias. Unconfigured ecosystems retain public defaults.
+
+npm feeds must implement the full packument contract. Python feeds must implement the Warehouse project JSON contract, including file upload timestamps for release-age decisions. PEP 503/691 and Azure Artifacts Python compatibility require separate evidence and implementation.
+
+Preparation cannot verify feed provenance of the offline resolver cache, including transitive dependencies. It therefore rejects selected projects in an ecosystem with any private route. This conservative boundary permits preparation in an unrelated ecosystem and must be revisited only with end-to-end source and cache isolation evidence.
+
+## Consequences
+
+Operators must configure private names before planning, protect the runner policy and supply feed-scoped credentials. This increment does not deliver private lockfile preparation or imply that all mirrors expose the supported metadata APIs. See [configuration](../configuration.md#registry-feed-routing) and [issue #30](https://github.com/lhajoosten/upkeep-bot/issues/30).

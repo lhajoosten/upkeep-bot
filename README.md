@@ -70,3 +70,5 @@ Use `upkeep prepare` to produce a verified local Git patch from an individually 
 Preview dependency PR titles and descriptions from a verified patch with `upkeep render-pr`. See [PR context and templates](docs/pr-context.md).
 
 Preview or publish a verified update from the Upkeep container with an Azure Pipelines federated service connection. See [Azure Repos delivery](docs/azure-delivery.md).
+
+Registry inspection and planning can route npm and Warehouse-compatible Python metadata through runner-approved feeds. See [feed routing](docs/configuration.md#registry-feed-routing) for the trust boundary and current preparation limitations.
