@@ -4,210 +4,36 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "34a6d49ef01840de33da11c40cc91bc7656d971c",
-  "source": "ed5f92c4e9359e473a1caec8eea67d79020f5cd5",
-  "previousVersion": "0.1.0",
+  "baseline": "8c3f9e6230ac210598cae344cec53607f2febe5b",
+  "source": "8373c29622944489f1f01246b28b63cadf96d313",
+  "previousVersion": "0.2.0",
   "changes": [
     {
-      "number": 46,
-      "title": "feat(registry): inspect npm and PyPI releases with bounded reads",
+      "number": 76,
+      "title": "ci(lint): pin the released Lint Gate v0.2.0 workflow",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 47,
-      "title": "feat(registry): report crates.io releases and registry source evidence",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 48,
-      "title": "feat(plan): preview ecosystem-aware update policies",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 49,
-      "title": "feat(inventory): report lockfile resolutions and discovery coverage",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 50,
-      "title": "chore: update pr template",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 51,
-      "title": "feat(plan): preview lockfile updates and named groups",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 52,
-      "title": "feat(prepare): resolve and verify dependency patches offline",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 53,
-      "title": "ci(release): rehearse the replacement rolling release controller",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 54,
-      "title": "feat(review): preview dependency PR content from verified patches",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 55,
-      "title": "feat(azure): deliver verified updates with Entra workload identity",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 56,
-      "title": "fix(azure): recover accepted writes and concurrent branch reservations",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 57,
-      "title": "feat(security): match Trivy advisories to installed dependencies",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 58,
-      "title": "feat(security): plan registry-backed advisory updates",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 59,
-      "title": "feat(security): verify remediation before publishing dependency patches",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 60,
-      "title": "feat(policy): enforce scoped package exceptions and advisory deferrals",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 61,
-      "title": "feat(inventory): report coverage for each observed project",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 62,
-      "title": "fix(azure): recover completed pull requests on delivery retry",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 63,
-      "title": "feat(azure): monitor dependencies from a reusable report-only pipeline",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 64,
-      "title": "feat(azure)!: require repository opt-in for scoped publication",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 65,
-      "title": "test(ci): verify portable read-only CLI journeys",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 66,
-      "title": "ci: cancel superseded checks and cache Rust dependencies",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 67,
-      "title": "feat(registry): route metadata through approved feeds",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 68,
-      "title": "ci(azure): pin scheduled monitoring to the protected provider commit",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 69,
-      "title": "feat(azure): inspect CI statuses on the current PR iteration",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 70,
-      "title": "feat(prepare): verify private npm updates against approved publications",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 71,
-      "title": "feat(github): preview dependency PRs and inspect current refs",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 72,
-      "title": "fix(delivery): reject unapproved Git patch metadata changes",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 73,
-      "title": "feat(registry): inspect and plan against Python Simple JSON feeds",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 74,
-      "title": "feat(azure): enforce a per-target active dependency PR ceiling",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 75,
-      "title": "ci(release): stage the Rolling Release v0.10.0 pilot",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 77,
-      "title": "feat(github): create verified dependency draft pull requests",
+      "number": 79,
+      "title": "feat(azure): report existing proposal evidence for changed candidates",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "0be73dc2f8a7a67ae0da1ca7f96a4e662f0a21685d3f82303b1ebbbb0fcf2e50"
+      "sha256": "d356e46199eb91efc8ebdfcafd799693c6e65ed51877c5baa0a7b315942f68dc"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "a2521b65357ec11c84e6bcde2ec84da98d60b053c5a2b0317d58057a94836ae2"
+      "sha256": "68d92ca4c412511db8a2f176b86fefd740e1e4e159e454d94f60ebfd71c93dcd"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "f6d682e3cb95ca7cef3930b6dab8e97b20692efb3d92cb605f8b1dd3f643d78d"
+      "sha256": "24bd8b1d01c471ce9688c6db978693e2f313922f80ed9b95f97524f9d8715fca"
     }
   ]
 }
