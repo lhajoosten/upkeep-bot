@@ -76,3 +76,60 @@ fn single_update_renders_scope_and_escapes_untrusted_path() {
     assert!(body.contains("Remaining for this package: <code>TEST&#45;2</code>"));
     assert!(body.contains(&"6".repeat(64)));
 }
+
+#[test]
+fn full_render_limit_includes_literal_suffix_and_appended_advisory_context() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let patch = b"review fixture";
+    let digest = ring::digest::digest(&ring::digest::SHA256, patch);
+    let hash: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    fs::write(path.join("patch"), patch).unwrap();
+    let mut report = json!({
+        "schema_version":1, "base_revision":"1".repeat(40),"patch_sha256":hash,"resolver_image":"fixture",
+        "update_group":"x".repeat(1024*1024 - "Update dependency group ".len()),"updates":[{
+            "declaration":{"ecosystem":"npm","manifest":"package.json","name":"tool","group":"dependencies","requirement":"1","constraint":"1"},
+            "baseline":"1","target":"2","category":"major","release_notes":null,"lockfile":"package-lock.json","lockfile_only":false
+        }]
+    });
+    let run = || {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(path)
+            .args([
+                "render-pr",
+                "--report",
+                "report",
+                "--patch",
+                "patch",
+                "--template",
+                "template",
+            ])
+            .output()
+            .unwrap()
+    };
+    fs::write(path.join("report"), report.to_string()).unwrap();
+    fs::write(
+        path.join("template"),
+        r#"{"title":"{{summary}}","body":"Review"}"#,
+    )
+    .unwrap();
+    assert!(run().status.success());
+    fs::write(
+        path.join("template"),
+        r#"{"title":"{{summary}}!","body":"Review"}"#,
+    )
+    .unwrap();
+    let suffix = run();
+    assert_eq!(suffix.status.code(), Some(5));
+    assert!(suffix.stdout.is_empty());
+    report["update_group"] = json!("tools");
+    report["security"] = json!({"scanner_image":"scanner","planning_report_sha256":"1".repeat(64),
+        "before_sha256":"2".repeat(64),"after_sha256":"3".repeat(64),
+        "checks":[{"package":"tool","lockfile":"package-lock.json","baseline":"1","target":"2",
+                   "cleared":["TEST-1"],"remaining":(0..10000).map(|i| format!("TEST-{i:05}-{}","X".repeat(85))).collect::<Vec<_>>() }]});
+    fs::write(path.join("report"), report.to_string()).unwrap();
+    let evidence = run();
+    assert_eq!(evidence.status.code(), Some(5));
+    assert!(evidence.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&evidence.stderr).contains("exceeds 1 MiB"));
+}

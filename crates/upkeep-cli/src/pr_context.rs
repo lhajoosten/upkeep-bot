@@ -123,6 +123,28 @@ fn code(s: &str) -> String {
     html
 }
 
+fn append_text(out: &mut String, text: &str) -> Result<(), Failure> {
+    const LIMIT: usize = 1024 * 1024;
+    if text.len() > LIMIT.saturating_sub(out.len()) {
+        return Err(Failure::new(5, "rendered PR content exceeds 1 MiB"));
+    }
+    out.push_str(text);
+    Ok(())
+}
+
+fn append_advisories(
+    body: &mut String,
+    ids: &std::collections::BTreeSet<String>,
+) -> Result<(), Failure> {
+    for (index, id) in ids.iter().enumerate() {
+        if index != 0 {
+            append_text(body, ", ")?;
+        }
+        append_text(body, &code(id))?;
+    }
+    append_text(body, ".")
+}
+
 fn expand(template: &str, fields: &[(&str, &str)]) -> Result<String, Failure> {
     let invalid = || Failure::new(5, "unknown or malformed PR template placeholder");
     let mut rest = template;
@@ -136,17 +158,14 @@ fn expand(template: &str, fields: &[(&str, &str)]) -> Result<String, Failure> {
             .iter()
             .find(|(field, _)| *field == name.trim())
             .ok_or_else(invalid)?;
-        if out.len() + prefix.len() + value.len() > 1024 * 1024 {
-            return Err(Failure::new(5, "rendered PR content exceeds 1 MiB"));
-        }
-        out.push_str(prefix);
-        out.push_str(value);
+        append_text(&mut out, prefix)?;
+        append_text(&mut out, value)?;
         rest = tail;
     }
     if rest.contains("}}") {
         return Err(invalid());
     }
-    out.push_str(rest);
+    append_text(&mut out, rest)?;
     Ok(out)
 }
 
@@ -228,39 +247,31 @@ pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure>
         return Err(Failure::new(5, "invalid rendered title or body"));
     }
     if let Some(evidence) = &report.security {
-        use std::fmt::Write as _;
         for check in &evidence.checks {
-            let ids = check
-                .cleared
-                .iter()
-                .map(|id| code(id))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = write!(
-                body,
-                "\n\nRescan of {} in {} at {} cleared {}.",
-                code(&check.package),
-                code(&check.lockfile.to_string_lossy()),
-                code(&check.target),
-                ids
-            );
+            append_text(
+                &mut body,
+                &format!(
+                    "\n\nRescan of {} in {} at {} cleared ",
+                    code(&check.package),
+                    code(&check.lockfile.to_string_lossy()),
+                    code(&check.target)
+                ),
+            )?;
+            append_advisories(&mut body, &check.cleared)?;
             if !check.remaining.is_empty() {
-                let ids = check
-                    .remaining
-                    .iter()
-                    .map(|id| code(id))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = write!(body, " Remaining for this package: {ids}.");
+                append_text(&mut body, " Remaining for this package: ")?;
+                append_advisories(&mut body, &check.remaining)?;
             }
         }
-        let _ = write!(
-            body,
-            "\n\nScanner image {}. Scan report SHA-256 before {} and after {}.",
-            code(&evidence.scanner_image),
-            code(&evidence.before_sha256),
-            code(&evidence.after_sha256)
-        );
+        append_text(
+            &mut body,
+            &format!(
+                "\n\nScanner image {}. Scan report SHA-256 before {} and after {}.",
+                code(&evidence.scanner_image),
+                code(&evidence.before_sha256),
+                code(&evidence.after_sha256)
+            ),
+        )?;
     }
     Ok((report, title, body))
 }
