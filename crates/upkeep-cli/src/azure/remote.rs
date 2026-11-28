@@ -121,6 +121,39 @@ struct StatusObservation {
     state: String,
 }
 
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct TreeEntry {
+    relative_path: String,
+    mode: String,
+    git_object_type: String,
+    object_id: String,
+}
+
+fn git_hash(kind: &str, bytes: &[u8]) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    ctx.update(format!("{kind} {}\0", bytes.len()).as_bytes());
+    ctx.update(bytes);
+    ctx.finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn oid_bytes(id: &str) -> Result<Vec<u8>, Failure> {
+    if id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Failure::new(5, "invalid Azure tree object ID"));
+    }
+    (0..40)
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&id[i..i + 2], 16)
+                .map_err(|_| Failure::new(5, "invalid Azure tree object ID"))
+        })
+        .collect()
+}
+
 impl Remote {
     pub(super) fn new(target: &Target, port: Option<u16>) -> Result<Self, Failure> {
         let (origin, bearer) = match port {
@@ -230,6 +263,15 @@ impl Remote {
         report: &super::pr_context::Prepared,
         merged: Option<&str>,
     ) -> Result<(), Failure> {
+        self.verify_files_with(report, merged, |_, _| {})
+    }
+
+    fn verify_files_with(
+        &self,
+        report: &super::pr_context::Prepared,
+        merged: Option<&str>,
+        mut verified: impl FnMut(&std::path::Path, &[u8]),
+    ) -> Result<(), Failure> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Item {
@@ -269,6 +311,7 @@ impl Remote {
                     "Azure file differs from verified preparation evidence",
                 ));
             }
+            verified(path, item.content.as_bytes());
         }
         Ok(())
     }
@@ -441,9 +484,14 @@ impl Remote {
         if commit["commentTruncated"] == true {
             return Err(Failure::new(5, "truncated Azure commit marker"));
         }
-        self.verify_files(report, None)?;
+        let mut base_ids = std::collections::BTreeMap::new();
+        self.verify_files_with(report, None, |path, content| {
+            base_ids.insert(path.to_path_buf(), git_hash("blob", content));
+        })?;
         self.verify_files(report, Some(&head))?;
         self.verify_commit_changes(&head, changes)?;
+        let (base_tree, source_tree) =
+            self.verify_tree_delta(&report.base_revision, &head, &commit, changes, &base_ids)?;
         check_pr()?;
         if self.head(source)?.as_deref() != Some(&head)
             || self.head(base)?.as_deref() != Some(&target_head)
@@ -458,8 +506,165 @@ impl Remote {
             "base":report.base_revision, "target_ref":base, "repository_id":self.repository_id,
             "bot_id":bot,
             "target_head":target_head, "source_ref":source,
-            "source_head":head, "patch_sha256":report.patch_sha256}),
+            "source_head":head, "base_tree":base_tree, "source_tree":source_tree, "patch_sha256":report.patch_sha256}),
         )
+    }
+
+    fn tree(
+        &self,
+        id: &str,
+        budget: &mut usize,
+    ) -> Result<std::collections::BTreeMap<String, TreeEntry>, Failure> {
+        oid_bytes(id)?;
+        let response: serde_json::Value = self.get(&format!("trees/{id}"), &[])?;
+        if response["objectId"]
+            .as_str()
+            .is_none_or(|v| !v.eq_ignore_ascii_case(id))
+        {
+            return Err(Failure::new(5, "Azure tree identity mismatch"));
+        }
+        let entries: Vec<TreeEntry> = serde_json::from_value(response["treeEntries"].clone())
+            .map_err(|_| Failure::new(5, "invalid Azure tree entries"))?;
+        *budget = budget
+            .checked_sub(entries.len())
+            .ok_or_else(|| Failure::new(5, "Azure tree entry limit exceeded"))?;
+        let mut names = std::collections::BTreeMap::new();
+        for entry in entries {
+            let name = &entry.relative_path;
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains('/')
+                || name.contains('\0')
+                || !matches!(
+                    (entry.mode.as_str(), entry.git_object_type.as_str()),
+                    ("40000", "tree")
+                        | ("100644" | "100755" | "120000", "blob")
+                        | ("160000", "commit")
+                )
+            {
+                return Err(Failure::new(5, "invalid Azure tree entry"));
+            }
+            oid_bytes(&entry.object_id)?;
+            if names.insert(name.clone(), entry.clone()).is_some() {
+                return Err(Failure::new(5, "duplicate Azure tree entry"));
+            }
+        }
+        let mut sorted: Vec<_> = names.values().collect();
+        sorted.sort_by_cached_key(|entry| {
+            let mut key = entry.relative_path.as_bytes().to_vec();
+            if entry.git_object_type == "tree" {
+                key.push(b'/');
+            }
+            key
+        });
+        let mut tree_bytes = Vec::new();
+        for entry in sorted {
+            tree_bytes.extend_from_slice(entry.mode.as_bytes());
+            tree_bytes.push(b' ');
+            tree_bytes.extend_from_slice(entry.relative_path.as_bytes());
+            tree_bytes.push(0);
+            tree_bytes.extend(oid_bytes(&entry.object_id)?);
+        }
+        if !git_hash("tree", &tree_bytes).eq_ignore_ascii_case(id) {
+            return Err(Failure::new(5, "Azure tree content hash mismatch"));
+        }
+        Ok(names)
+    }
+
+    fn verify_tree_delta(
+        &self,
+        base: &str,
+        head: &str,
+        commit: &serde_json::Value,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        base_ids: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<(String, String), Failure> {
+        let base_commit: serde_json::Value = self.get(&format!("commits/{base}"), &[])?;
+        let root = |value: &serde_json::Value, expected: &str| -> Result<String, Failure> {
+            if value["commitId"] != expected {
+                return Err(Failure::new(5, "Azure commit identity mismatch"));
+            }
+            let id = value["treeId"]
+                .as_str()
+                .ok_or_else(|| Failure::new(5, "missing Azure root tree"))?;
+            oid_bytes(id)?;
+            Ok(id.to_owned())
+        };
+        let base_tree = root(&base_commit, base)?;
+        let source_tree = root(commit, head)?;
+        let mut pending = vec![(
+            base_tree.clone(),
+            source_tree.clone(),
+            changes
+                .iter()
+                .map(|(path, content)| {
+                    let name = path
+                        .to_str()
+                        .ok_or_else(|| Failure::new(5, "invalid prepared path"))?;
+                    let id = base_ids
+                        .get(path)
+                        .ok_or_else(|| Failure::new(5, "missing prepared base file evidence"))?;
+                    Ok((name.to_owned(), content.as_str(), id.clone()))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )];
+        let mut entries_left = 100_000usize;
+        let mut directories = 0usize;
+        while let Some((before_id, after_id, paths)) = pending.pop() {
+            directories += 1;
+            if directories > 256 {
+                return Err(Failure::new(5, "Azure tree directory limit exceeded"));
+            }
+            let before = self.tree(&before_id, &mut entries_left)?;
+            let after = self.tree(&after_id, &mut entries_left)?;
+            if before.keys().ne(after.keys()) {
+                return Err(Failure::new(5, "unexpected Azure tree entries"));
+            }
+            let mut groups: std::collections::BTreeMap<&str, Vec<(String, &str, String)>> =
+                std::collections::BTreeMap::new();
+            for (path, content, base_id) in &paths {
+                let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+                groups
+                    .entry(name)
+                    .or_default()
+                    .push((rest.to_owned(), *content, base_id.clone()));
+            }
+            for (name, old) in &before {
+                let new = &after[name];
+                if let Some(paths) = groups.remove(name.as_str()) {
+                    if paths.len() == 1 && paths[0].0.is_empty() {
+                        if !matches!(old.mode.as_str(), "100644" | "100755")
+                            || new.mode != old.mode
+                            || old.git_object_type != "blob"
+                            || new.git_object_type != "blob"
+                            || !old.object_id.eq_ignore_ascii_case(&paths[0].2)
+                            || !new
+                                .object_id
+                                .eq_ignore_ascii_case(&git_hash("blob", paths[0].1.as_bytes()))
+                        {
+                            return Err(Failure::new(5, "Azure prepared file tree entry mismatch"));
+                        }
+                    } else {
+                        if paths.iter().any(|(p, _, _)| p.is_empty())
+                            || old.mode != "40000"
+                            || new.mode != "40000"
+                            || old.git_object_type != "tree"
+                            || new.git_object_type != "tree"
+                        {
+                            return Err(Failure::new(5, "invalid Azure prepared tree path"));
+                        }
+                        pending.push((old.object_id.clone(), new.object_id.clone(), paths));
+                    }
+                } else if old != new {
+                    return Err(Failure::new(5, "unexpected Azure tree change"));
+                }
+            }
+            if !groups.is_empty() {
+                return Err(Failure::new(5, "missing Azure prepared tree entry"));
+            }
+        }
+        Ok((base_tree, source_tree))
     }
 
     fn verify_commit_changes(
