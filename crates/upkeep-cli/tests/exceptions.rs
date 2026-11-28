@@ -209,6 +209,22 @@ fn npm_exceptions_validate_ranges_and_keep_exact_publication_spelling() {
             .success()
     );
     assert!(!run("block: '1.x.3 - 2'").status.success());
+    for range in [">=v=1.2.3", "vv1.2.3 - 2.1.5", "1.2.3 - =2.1.5"] {
+        assert!(!run(&format!("block: '{range}'")).status.success());
+    }
+    let compact = "1.0.2||".repeat(30) + "1.0.3";
+    let compact = run(&format!("block: '{compact}'"));
+    assert!(compact.status.success());
+    let plan: Value = serde_json::from_slice(&compact.stdout).unwrap();
+    let rows = plan["entries"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["target"] == "1.0.3+7" && r["policy"] == "skip")
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r["target"] == "1.0.1" && r["policy"] == "propose")
+    );
     assert!(!run("block: '~=>1.2.3'").status.success());
     for range in [
         "~= >1.2.3",

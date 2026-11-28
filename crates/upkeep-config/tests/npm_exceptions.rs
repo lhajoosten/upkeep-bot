@@ -110,7 +110,7 @@ fn rejects_invalid_tilde_operators_and_unicode_hyphen_bypasses() {
 }
 
 #[test]
-fn npm_tilde_operator_and_metadata_permutations_match_reference() {
+fn npm_generated_range_permutations_match_reference() {
     let mut mismatches = Vec::new();
     let versions = [
         "0.0.0",
@@ -122,7 +122,10 @@ fn npm_tilde_operator_and_metadata_permutations_match_reference() {
         "1.3.0",
         "2.0.0",
     ];
-    for line in include_str!("fixtures/npm-tilde-matrix.tsv").lines() {
+    for line in include_str!("fixtures/npm-tilde-matrix.tsv")
+        .lines()
+        .chain(include_str!("fixtures/npm-comparator-matrix.tsv").lines())
+    {
         let (encoded, expected) = line.split_once('\t').unwrap();
         let range: String = serde_json::from_str(encoded).unwrap();
         let config = format!(
@@ -147,4 +150,25 @@ fn npm_tilde_operator_and_metadata_permutations_match_reference() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn strict_comparators_hyphens_and_compact_unions_follow_npm() {
+    for range in [">=v=1.2.3", "vv1.2.3 - 2.1.5", "1.2.3 - =2.1.5"] {
+        let config = format!(
+            "version: 1\nexceptions:\n  r:\n    ecosystem: npm\n    package: JSONStream\n    reason: Test\n    block: '{range}'\n"
+        );
+        assert!(Config::parse(&config).is_err(), "{range}");
+    }
+    for range in [
+        "~ v=1.2.3",
+        "1.2.3 - vv2.1.5-alpha",
+        &("1.2.3||".repeat(30) + "2.1.5"),
+        &("1||".repeat(85) + "1"),
+    ] {
+        let config = format!(
+            "version: 1\nexceptions:\n  r:\n    ecosystem: npm\n    package: JSONStream\n    reason: Test\n    block: '{range}'\n"
+        );
+        assert!(Config::parse(&config).is_ok(), "{range}");
+    }
 }

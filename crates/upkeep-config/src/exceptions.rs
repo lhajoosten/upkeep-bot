@@ -31,7 +31,7 @@ enum Constraint {
 // wildcard component is followed by a numeric component (e.g. 1.x.3 - 2).
 // Reject that narrow syntax until the upstream parser supports it.
 #[derive(Debug)]
-struct NpmRange(js_semver::Range);
+struct NpmRange(Vec<js_semver::Range>);
 
 // Build stripping follows node-semver 7.8.6's BUILDSTRIPRE, which runs
 // separately on each alternative after the initial whitespace normalization.
@@ -76,6 +76,7 @@ fn npm_strip_build(normalized: &str) -> String {
 #[derive(Debug)]
 struct NpmPatterns {
     comparator_trim: regex::Regex,
+    comparator: regex::Regex,
     tilde_trim: regex::Regex,
     caret_trim: regex::Regex,
     tilde: regex::Regex,
@@ -91,6 +92,7 @@ fn npm_patterns() -> Option<&'static NpmPatterns> {
             use crate::npm_patterns as p;
             Some(NpmPatterns {
                 comparator_trim: regex::Regex::new(p::COMPARATORTRIM).ok()?,
+                comparator: regex::Regex::new(p::COMPARATOR).ok()?,
                 tilde_trim: regex::Regex::new(p::TILDETRIM).ok()?,
                 caret_trim: regex::Regex::new(p::CARETTRIM).ok()?,
                 tilde: regex::Regex::new(p::TILDE).ok()?,
@@ -117,6 +119,33 @@ impl NpmRange {
         for branch in normalized.split("||") {
             let branch = npm_strip_build(branch.trim_matches(' '));
             if let Some(captures) = patterns.hyphen.captures(&branch) {
+                // Full hyphen endpoints survive npm expansion verbatim except
+                // for a prerelease on the right. The final comparator parser is
+                // stricter than the original partial-version pattern.
+                let numeric = |n: usize| {
+                    captures
+                        .get(n)
+                        .is_some_and(|m| m.as_str().bytes().all(|b| b.is_ascii_digit()))
+                };
+                if numeric(2)
+                    && numeric(3)
+                    && numeric(4)
+                    && !patterns
+                        .comparator
+                        .is_match(&format!(">={}", captures.get(1)?.as_str()))
+                {
+                    return None;
+                }
+                if numeric(8)
+                    && numeric(9)
+                    && numeric(10)
+                    && captures.get(11).is_none()
+                    && !patterns
+                        .comparator
+                        .is_match(&format!("<={}", captures.get(7)?.as_str()))
+                {
+                    return None;
+                }
                 let left = captures
                     .get(1)?
                     .as_str()
@@ -149,11 +178,22 @@ impl NpmRange {
             // anchored grammar for every comparator before passing it onward.
             let mut comparators = Vec::new();
             for token in branch.split(' ').filter(|token| !token.is_empty()) {
-                if !patterns.tilde.is_match(token)
-                    && !patterns.caret.is_match(token)
-                    && !patterns.xrange.is_match(token)
-                {
-                    return None;
+                if !patterns.tilde.is_match(token) && !patterns.caret.is_match(token) {
+                    let captures = patterns.xrange.captures(token)?;
+                    // A full numeric x-range is not expanded by npm and must
+                    // pass the stricter final Comparator grammar unchanged.
+                    let numeric = |n: usize| {
+                        captures
+                            .get(n)
+                            .is_some_and(|m| m.as_str().bytes().all(|b| b.is_ascii_digit()))
+                    };
+                    if numeric(2)
+                        && numeric(3)
+                        && numeric(4)
+                        && !patterns.comparator.is_match(token)
+                    {
+                        return None;
+                    }
                 }
                 // npm accepts any v/= version prefix; remove it after grammar
                 // validation so the evaluator sees an equivalent partial version.
@@ -166,14 +206,23 @@ impl NpmRange {
             }
             alternatives.push(comparators.join(" "));
         }
-        js_semver::Range::parse(&alternatives.join(" || "))
-            .ok()
-            .map(Self)
+        let mut ranges = alternatives
+            .iter()
+            .map(|branch| js_semver::Range::parse(branch).ok())
+            .collect::<Option<Vec<_>>>()?;
+        // npm collapses an OR with an unconstrained branch to that branch,
+        // including its default exclusion of prerelease versions.
+        if let Some(index) = ranges.iter().position(|range| range.to_string() == "*") {
+            ranges = vec![ranges.swap_remove(index)];
+        }
+        Some(Self(ranges))
     }
 
     fn matches(&self, published: &str) -> bool {
         // If the publication cannot be interpreted by this parser, do not propose it.
-        js_semver::Version::parse(published).map_or(true, |version| self.0.satisfies(&version))
+        js_semver::Version::parse(published).map_or(true, |version| {
+            self.0.iter().any(|range| range.satisfies(&version))
+        })
     }
 }
 
