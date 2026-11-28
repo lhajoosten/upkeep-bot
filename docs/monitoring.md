@@ -26,3 +26,21 @@ Set the protected pipeline variable `UpkeepImage` to the full `ghcr.io/lhajooste
 The job publishes `upkeep-monitor-<job attempt>` after completed and failed monitoring attempts. Read `summary.json` for the result and `runtime.json` for the exact repository, branch, revision and image after preflight succeeds. Registry metadata is fetched at run time. An exact historical replay also requires retaining the corresponding catalog. The image runs without Git, so use the verified revision in `runtime.json` when its embedded plan has no Git revision. Restore a known template commit and image digest together to roll back. A job canceled before artifact publication may have no artifact.
 
 To rehearse the provider job locally, build the image, then run `bash scripts/rehearse-monitor.sh <image>` with Bash, Git, Docker, jq and yq. The rehearsal executes the job's Bash step, substituting the local image for the registry pull. It checks result artifacts, target and revision guards, repeat runs and repository cleanliness.
+
+## Replay a recorded decision offline
+
+Use the same checkout, configuration, image, target, and registry catalog. Preserve any advisory report and flags used for the original invocation. The catalog is a JSON object keyed by `npm` or `pypi`, then by package name. Each value is that package's registry metadata response. For a pipeline run with the default flags, use the recorded clock as follows.
+
+```sh
+image=$(jq -er '.image' runtime.json)
+target=$(jq -er '.repository' runtime.json)
+at=$(jq -er '.evaluated_at' summary.json)
+docker run --rm -i --network=none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --mount "type=bind,src=$CHECKOUT,dst=/workspace,readonly" \
+  "$image" monitor --path /workspace --target "$target" --stdin --as-of "$at" \
+  < catalog.json > replay.json
+cmp summary.json replay.json
+```
+
+Here `CHECKOUT` is the absolute path to the checkout at the revision in `runtime.json`. A byte comparison also checks policy decisions, inventory digests and coverage diagnostics. Keep registry recordings at run time if historical replay is required. Fetching the same packages later can return different metadata.
