@@ -944,6 +944,8 @@ mod tests {
         let change = Change {
             advisories: &ids,
             dep: &dep,
+            feed: None,
+            npm_evidence: None,
             baseline: "1.0.0",
             target: "1.0.1",
             category: "patch",
