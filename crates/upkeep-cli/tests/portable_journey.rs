@@ -2,7 +2,32 @@
 #![allow(clippy::unwrap_used)]
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn tree_paths(root: &Path) -> Vec<(PathBuf, bool, bool)> {
+    fn visit(root: &Path, directory: &Path, entries: &mut Vec<(PathBuf, bool, bool)>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let path = entry.path();
+            entries.push((
+                path.strip_prefix(root).unwrap().to_owned(),
+                kind.is_dir(),
+                kind.is_symlink(),
+            ));
+            if kind.is_dir() {
+                visit(root, &path, entries);
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    visit(root, root, &mut entries);
+    entries.sort();
+    entries
+}
 
 #[test]
 fn nested_mixed_repository_has_stable_relative_paths_and_stays_read_only() {
@@ -20,6 +45,7 @@ fn nested_mixed_repository_has_stable_relative_paths_and_stays_read_only() {
     for (path, bytes) in inputs {
         fs::write(root.path().join(path), bytes).unwrap();
     }
+    let initial_tree = tree_paths(root.path());
     let catalog = json!({"npm":{"js":{"name":"js","versions":{"1.2.0":{}},"time":{"1.2.0":"2023-01-01T00:00:00Z"}}},
         "pypi":{"widget":{"info":{"name":"widget"},"releases":{"1.2.4":[{"yanked":false,"upload_time_iso_8601":"2023-01-01T00:00:00Z"}]}}}});
     for command in ["scan", "inventory", "plan"] {
@@ -68,6 +94,7 @@ fn nested_mixed_repository_has_stable_relative_paths_and_stays_read_only() {
             }
         }
     }
+    assert_eq!(tree_paths(root.path()), initial_tree);
     for (path, bytes) in inputs {
         assert_eq!(fs::read(root.path().join(path)).unwrap(), bytes);
     }
