@@ -72,10 +72,14 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     if !sha(&report.base_revision) {
         return Err(Failure::new(5, "GitHub requires a SHA-1 base commit"));
     }
-    let changes = match delivery_files::embedded(&report)? {
-        Some(changes) => changes,
-        None => delivery_files::apply(&args.path, &report, &args.evidence.patch)?,
-    };
+    let embedded = delivery_files::embedded(&report)?;
+    let changes = delivery_files::apply(&args.path, &report, &args.evidence.patch)?;
+    if embedded.is_some_and(|files| files != changes) {
+        return Err(Failure::new(
+            5,
+            "embedded delivery content differs from verified patch",
+        ));
+    }
     let identity = match (&report.update_group, &report.updates[..]) {
         (Some(name), _) => serde_json::json!(["group", name]),
         (None, [m]) => serde_json::json!([
