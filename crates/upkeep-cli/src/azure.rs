@@ -1,7 +1,6 @@
 //! Deterministic Azure Repos delivery preview from trusted operator settings.
-mod files;
 mod remote;
-use super::{Failure, digest_bytes, pr_context};
+use super::{Failure, delivery_files, digest_bytes, pr_context};
 use clap::Args as ClapArgs;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -58,7 +57,7 @@ fn guid(id: &str) -> bool {
         })
 }
 
-fn branch_name(branch: &str) -> bool {
+pub(super) fn branch_name(branch: &str) -> bool {
     !branch.is_empty()
         && branch.len() <= 240
         && !branch.starts_with('-')
@@ -164,9 +163,9 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
             "runner must authorize the Azure repository and target ref for publication",
         ));
     }
-    let changes = match files::embedded(&report)? {
+    let changes = match delivery_files::embedded(&report)? {
         Some(changes) => changes,
-        None => files::apply(&args.path, &report, &args.evidence.patch)?,
+        None => delivery_files::apply(&args.path, &report, &args.evidence.patch)?,
     };
     let key = serde_json::to_vec(&(&target, &identity))
         .map_err(|_| Failure::new(5, "invalid target identity"))?;

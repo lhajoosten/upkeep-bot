@@ -78,7 +78,7 @@ fn expected(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
 }
 
 /// Validate resolver-produced file contents without tools or credentials in the container.
-pub(super) fn embedded(report: &Prepared) -> Result<Option<BTreeMap<PathBuf, String>>, Failure> {
+pub(crate) fn embedded(report: &Prepared) -> Result<Option<BTreeMap<PathBuf, String>>, Failure> {
     if !report.files.values().any(|f| f.content.is_some()) {
         return Ok(None);
     }
@@ -107,7 +107,7 @@ pub(super) fn embedded(report: &Prepared) -> Result<Option<BTreeMap<PathBuf, Str
     }
     Ok(Some(changes))
 }
-pub(super) fn apply(
+pub(crate) fn apply(
     repo: &Path,
     report: &Prepared,
     patch: &Path,
