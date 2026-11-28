@@ -4,7 +4,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use clap::Args as ClapArgs;
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -58,6 +58,9 @@ pub(super) struct Args {
     /// Operator-provided offline resolver cache outside the checkout.
     #[arg(long)]
     resolver_cache: PathBuf,
+    /// Local immutable Trivy image including its database, required for an advisory plan.
+    #[arg(long)]
+    scanner_image: Option<String>,
     /// Write structured validation evidence as JSON to stdout.
     #[arg(long)]
     report: bool,
@@ -69,7 +72,13 @@ pub(super) struct Args {
     output: PathBuf,
 }
 #[derive(Deserialize)]
+struct PlannedScan {
+    complete: bool,
+    report_sha256: String,
+}
+#[derive(Deserialize)]
 struct Report {
+    advisory_assessment: Option<PlannedScan>,
     schema_version: u32,
     config_fingerprint: String,
     complete: bool,
@@ -79,6 +88,8 @@ struct Report {
 }
 #[derive(Deserialize)]
 struct Entry {
+    #[serde(default)]
+    reported_fix_for: BTreeSet<String>,
     declaration: Dependency,
     action: String,
     policy: Option<String>,
@@ -189,6 +200,33 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
         .map_err(|_| fail("cannot open checkout"))?;
     verify_inputs(&root, &plan.input_sha256)?;
     let projects = select(&args, &plan.entries)?;
+    let scanner = match (&plan.advisory_assessment, &args.scanner_image) {
+        (Some(scan), Some(image))
+            if scan.complete
+                && scan.report_sha256.len() == 64
+                && scan.report_sha256.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            Some((scan, image))
+        }
+        (Some(_), None) => {
+            return Err(fail(
+                "advisory preparation requires --scanner-image containing Trivy and its database",
+            ));
+        }
+        (None, None) => None,
+        _ => {
+            return Err(fail(
+                "scanner verification requires a complete advisory plan",
+            ));
+        }
+    };
+    if projects
+        .values()
+        .flatten()
+        .any(|c| c.advisories.is_empty() == scanner.is_some())
+    {
+        return Err(fail("selected changes and advisory evidence disagree"));
+    }
     let scratch = tempfile::tempdir().map_err(|_| fail("cannot create isolated copy"))?;
     for (manifest, entries) in &projects {
         prepare_project(
@@ -201,6 +239,9 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             &args.resolver_image,
         )?;
     }
+    let security = scanner
+        .map(|(scan, image)| verify_security(scratch.path(), &projects, scan, image))
+        .transpose()?;
     verify_inputs(&root, &plan.input_sha256)?;
     check_config()?;
     if revision(&checkout) != plan.base_revision {
@@ -281,6 +322,7 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             }
         }
         let report = super::pr_context::Prepared {
+            security,
             schema_version: 1,
             files,
             base_revision: plan
@@ -299,13 +341,87 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     Ok(())
 }
 
+fn verify_security(
+    scratch: &Path,
+    projects: &BTreeMap<&Path, Vec<Change<'_>>>,
+    plan: &PlannedScan,
+    scanner: &str,
+) -> Result<super::pr_context::SecurityEvidence, Failure> {
+    let scan = |side: &str| {
+        let work = scratch.join(side);
+        let file =
+            tempfile::NamedTempFile::new().map_err(|_| fail("cannot stage scanner report"))?;
+        resolver::scan(&work, scanner, file.path())?;
+        let inventory = upkeep_managers::inventory(&work, upkeep_managers::ScanOptions::default())
+            .map_err(|_| fail("cannot inventory staged scanner inputs"))?;
+        let assessed = super::advisories::assess(file.path(), &inventory)
+            .map_err(|_| fail("cannot import staged scanner result"))?;
+        if !assessed.complete {
+            return Err(fail("scanner coverage of staged inputs is incomplete"));
+        }
+        Ok(assessed)
+    };
+    let before = scan("a")?;
+    let after = scan("b")?;
+    let checks = projects
+        .values()
+        .flatten()
+        .map(|change| change.verify_remediation(&before, &after))
+        .collect::<Result<_, _>>()?;
+    let unresolved_findings = Some(after.unresolved());
+    Ok(super::pr_context::SecurityEvidence {
+        scanner_image: scanner.to_owned(),
+        planning_report_sha256: plan.report_sha256.clone(),
+        before_sha256: before.report_sha256,
+        after_sha256: after.report_sha256,
+        checks,
+        unresolved_findings,
+    })
+}
+
 struct Change<'a> {
+    advisories: &'a BTreeSet<String>,
     dep: &'a Dependency,
     category: &'a str,
     notes: Option<&'a str>,
     target: &'a str,
     baseline: &'a str,
     lock_only: bool,
+}
+
+impl Change<'_> {
+    fn verify_remediation(
+        &self,
+        before: &super::advisories::Assessment,
+        after: &super::advisories::Assessment,
+    ) -> Result<super::pr_context::Remediation, Failure> {
+        let lockfile = self.dep.manifest.with_file_name(match self.dep.ecosystem {
+            Ecosystem::Npm => "package-lock.json",
+            Ecosystem::Python => "uv.lock",
+        });
+        let expected = before.verified_targets(&lockfile, self.dep, self.baseline, self.target)?;
+        if !self
+            .advisories
+            .iter()
+            .all(|id| expected.contains(id.as_str()))
+        {
+            return Err(fail(
+                "fresh baseline scan does not confirm the selected advisory and target",
+            ));
+        }
+        let remaining = after.remaining(&lockfile, &self.dep.name);
+        if !remaining.is_disjoint(self.advisories) {
+            return Err(fail("a selected advisory persists after resolution"));
+        }
+        Ok(super::pr_context::Remediation {
+            package: self.dep.name.clone(),
+            lockfile,
+            baseline: self.baseline.to_owned(),
+            target: self.target.to_owned(),
+            cleared: self.advisories.clone(),
+            remaining,
+        })
+    }
 }
 
 fn version_order(
@@ -379,6 +495,7 @@ fn select<'a>(
         chosen.insert(
             dep,
             Change {
+                advisories: &e.reported_fix_for,
                 dep,
                 category: e
                     .category
@@ -404,7 +521,7 @@ fn select<'a>(
     Ok(projects)
 }
 
-fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
+pub(super) fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
     if candidate.group != planned.group
         || candidate.name != planned.name
         || candidate.ecosystem != planned.ecosystem
@@ -484,17 +601,23 @@ fn prepare_project(
     let mut edited = original.clone();
     for change in changes {
         let dep = change.dep;
+        let matching: Vec<_> = initial
+            .resolved
+            .iter()
+            .filter(|r| {
+                r.declarations.iter().any(|d| {
+                    d.name == dep.name
+                        && d.group == dep.group
+                        && d.requirement == dep.requirement
+                        && d.constraint == dep.constraint
+                })
+            })
+            .collect();
         if dep.ecosystem != ecosystem
             || !initial.complete()
-            || !initial.resolved.iter().any(|r| {
-                version_order(ecosystem, &r.version, change.baseline).is_ok_and(|v| v.is_eq())
-                    && r.declarations.iter().any(|d| {
-                        d.name == dep.name
-                            && d.group == dep.group
-                            && d.requirement == dep.requirement
-                            && d.constraint == dep.constraint
-                    })
-            })
+            || matching.len() != 1
+            || super::advisories::version(ecosystem, &matching[0].version)?
+                != super::advisories::version(ecosystem, change.baseline)?
         {
             return Err(fail("declaration or resolved baseline differs from plan"));
         }
@@ -541,11 +664,15 @@ fn prepare_project(
     let final_state = inventory()?;
     if !final_state.complete()
         || !changes.iter().all(|c| {
-            final_state.resolved.iter().any(|r| {
-                r.name == c.dep.name
-                    && version_order(ecosystem, &r.version, c.target).is_ok_and(|v| v.is_eq())
-                    && r.declarations.iter().any(|d| same_declaration(d, c.dep))
-            })
+            let matching: Vec<_> = final_state
+                .resolved
+                .iter()
+                .filter(|r| r.declarations.iter().any(|d| same_declaration(d, c.dep)))
+                .collect();
+            matching.len() == 1
+                && super::advisories::version(ecosystem, &matching[0].version).ok()
+                    == super::advisories::version(ecosystem, c.target).ok()
+                && super::advisories::version(ecosystem, c.target).is_ok()
         })
     {
         return Err(fail("resolver did not produce every planned version"));
@@ -595,5 +722,69 @@ mod tests {
             &original,
             &dep("widget==1.1; python_version < '3.12'")
         ));
+    }
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn security_gate_checks_the_claimed_fix_and_rejects_persisting_advisories() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let dep = Dependency {
+            manifest: "package.json".into(),
+            group: "dependencies".into(),
+            name: "widget".into(),
+            ecosystem: Ecosystem::Npm,
+            requirement: "1.0.0".into(),
+            constraint: Some("1.0.0".into()),
+        };
+        let scan = |installed: &str, advisories: &[(&str, &str)]| {
+            fs::write(
+                root.path().join("package.json"),
+                json!({"dependencies":{"widget":installed}}).to_string(),
+            )
+            .unwrap();
+            fs::write(root.path().join("package-lock.json"), json!({"lockfileVersion":3,"packages":{"":{"dependencies":{"widget":installed}},"node_modules/widget":{"version":installed}}}).to_string()).unwrap();
+            let report = root.path().join("trivy.json");
+            let findings: Vec<_> = advisories.iter().map(|(id,fix)| json!({"PkgName":"widget","InstalledVersion":installed,"Severity":"HIGH","VulnerabilityID":id,"FixedVersion":fix})).collect();
+            fs::write(&report,json!({"SchemaVersion":2,"ArtifactType":"filesystem","Results":[{"Class":"lang-pkgs","Type":"npm","Target":"package-lock.json","Packages":[{"Name":"widget","Version":installed}],"Vulnerabilities":findings}]}).to_string()).unwrap();
+            let inventory =
+                upkeep_managers::inventory(root.path(), upkeep_managers::ScanOptions::default())
+                    .unwrap();
+            let assessment = crate::advisories::assess(&report, &inventory).ok().unwrap();
+            assert!(assessment.complete);
+            assessment
+        };
+        let ids = BTreeSet::from([String::from("TEST-1")]);
+        let change = Change {
+            advisories: &ids,
+            dep: &dep,
+            baseline: "1.0.0",
+            target: "1.0.1",
+            category: "patch",
+            notes: None,
+            lock_only: false,
+        };
+        let before = scan("1.0.0", &[("TEST-1", "1.0.1"), ("TEST-2", "2.0.0")]);
+        let after = scan("1.0.1", &[("TEST-2", "2.0.0")]);
+        let verified = change.verify_remediation(&before, &after).ok().unwrap();
+        assert_eq!(verified.cleared, ids);
+        assert_eq!(verified.remaining, BTreeSet::from([String::from("TEST-2")]));
+        let persistent = scan("1.0.1", &[("TEST-1", "1.0.2")]);
+        assert!(
+            change
+                .verify_remediation(&before, &persistent)
+                .err()
+                .unwrap()
+                .message
+                .contains("persists")
+        );
+        let stale = scan("1.0.0", &[("TEST-1", "1.0.2")]);
+        assert!(
+            change
+                .verify_remediation(&stale, &after)
+                .err()
+                .unwrap()
+                .message
+                .contains("baseline")
+        );
     }
 }
