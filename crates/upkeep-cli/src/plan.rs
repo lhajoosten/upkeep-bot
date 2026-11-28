@@ -212,7 +212,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     >,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
-    exceptions: impl Fn(&V, Option<&advisories::AdvisoryIds>) -> Vec<MatchedRule>,
+    exceptions: impl Fn(&V, &str, Option<&advisories::AdvisoryIds>) -> Vec<MatchedRule>,
 ) -> Vec<Decision> {
     let mut seen = Vec::new();
     let mut results = Vec::new();
@@ -227,7 +227,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         let Some(category) = classify(pin, version) else {
             continue;
         };
-        let exceptions = exceptions(version, advisories);
+        let exceptions = exceptions(version, name, advisories);
         let mut severity_counts = [0; 5];
         let mut reported_fix_for = Vec::new();
         for (id, severity) in advisories.into_iter().flatten() {
@@ -356,7 +356,9 @@ fn select(
                 }),
                 policy,
                 npm_update,
-                |version, ids| selection.matches(now, ids, |rule| rule.restricts_npm(version)),
+                |version, published, ids| {
+                    selection.matches(now, ids, |rule| rule.restricts_npm(version, published))
+                },
             )
         }
         Releases::Python(all) => {
@@ -406,7 +408,9 @@ fn select(
                 }),
                 policy,
                 python_update,
-                |version, ids| selection.matches(now, ids, |rule| rule.restricts_python(version)),
+                |version, _, ids| {
+                    selection.matches(now, ids, |rule| rule.restricts_python(version))
+                },
             )
         }
     };

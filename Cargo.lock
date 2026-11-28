@@ -1337,6 +1337,7 @@ dependencies = [
  "jiff",
  "node-semver",
  "pep508_rs",
+ "semver",
  "serde",
  "serde-saphyr",
  "thiserror 2.0.21",

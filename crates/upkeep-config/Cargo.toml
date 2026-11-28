@@ -13,6 +13,7 @@ workspace = true
 jiff.workspace = true
 node-semver.workspace = true
 pep508_rs.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 thiserror.workspace = true

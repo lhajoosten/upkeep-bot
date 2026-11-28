@@ -92,6 +92,6 @@ exceptions:
     reason: Upgrade scheduled with the service migration
 ```
 
-A block uses an npm range or PEP 440 specifier set. A pin permits only that exact version among otherwise eligible upgrades. All applicable restrictions take precedence over proposal and group policies. A blocked latest release can appear alongside an eligible earlier release. Inspect the plan's `exceptions` field for the rule name, reason and expiry.
+A block uses an npm range or PEP 440 specifier set. A pin permits only that exact version among otherwise eligible upgrades; npm pins compare the published version spelling, including build metadata. All applicable restrictions take precedence over proposal and group policies. A blocked latest release can appear alongside an eligible earlier release. Inspect the plan's `exceptions` field for the rule name, reason and expiry.
 
 An advisory deferral applies only to the specified finding. The assessment retains direct and transitive findings, including those with no reported fix, and records matching rules under `deferrals`. A candidate that also fixes an active advisory remains eligible for that advisory. Ordinary planning still evaluates the package under its version policies.

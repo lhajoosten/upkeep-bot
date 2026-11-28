@@ -175,3 +175,62 @@ exceptions:
         );
     }
 }
+
+#[test]
+fn npm_exceptions_validate_ranges_and_keep_exact_publication_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let owner = json!({"dependencies":{"JSONStream":"1.0.0"}});
+    fs::write(root.join("package.json"), owner.to_string()).unwrap();
+    fs::write(root.join("package-lock.json"), json!({"lockfileVersion":3,"packages":{"":owner,"node_modules/JSONStream":{"version":"1.0.0"}}}).to_string()).unwrap();
+    let catalog = json!({"npm":{"JSONStream":{"name":"JSONStream","versions":{"1.0.1":{},"1.0.2":{},"1.0.3+07":{},"1.0.3+7":{}},"time":{"1.0.1":"2024-01-01T00:00:00Z","1.0.2":"2024-01-01T00:00:00Z","1.0.3+07":"2024-01-01T00:00:00Z","1.0.3+7":"2024-01-01T00:00:00Z"}}}});
+    let run = |constraint: &str| {
+        fs::write(root.join("upkeep.yaml"), format!("version: 1\nexceptions:\n  hold:\n    ecosystem: npm\n    package: JSONStream\n    reason: Compatibility\n    {constraint}\nupdates:\n  groups:\n    all:\n      ecosystem: npm\n      packages: ['*']\n")).unwrap();
+        cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args([
+                "plan",
+                "--stdin",
+                "--format",
+                "json",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+            ])
+            .write_stdin(catalog.to_string())
+            .output()
+            .unwrap()
+    };
+    assert!(!run("block: '>=1.0.2 <2.0.zz'").status.success());
+    let empty = run("block: '>=2 <2'");
+    assert!(empty.status.success());
+    let plan: Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert!(
+        plan["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["policy"] == "propose")
+    );
+    let union = run("block: '1.0.2 - 1.0.3 || >=2'");
+    assert!(union.status.success());
+    let plan: Value = serde_json::from_slice(&union.stdout).unwrap();
+    let rows = plan["entries"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["target"] == "1.0.3+7" && r["policy"] == "skip")
+    );
+    assert!(rows.iter().any(|r| r["target"] == "1.0.1"
+        && r["policy"] == "propose"
+        && r["matched_groups"] == json!(["all"])));
+    let pin = run("pin: '1.0.3+07'");
+    assert!(pin.status.success());
+    let plan: Value = serde_json::from_slice(&pin.stdout).unwrap();
+    let rows = plan["entries"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["target"] == "1.0.3+07"
+        && r["policy"] == "propose"
+        && r["matched_groups"] == json!(["all"])));
+    assert!(
+        rows.iter()
+            .any(|r| r["target"] == "1.0.3+7" && r["policy"] == "skip")
+    );
+}
