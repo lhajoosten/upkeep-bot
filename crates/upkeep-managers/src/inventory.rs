@@ -8,8 +8,6 @@ use upkeep_core::{Dependency, Diagnostic, DiagnosticCode, Inventory, ResolvedPac
 
 #[derive(Deserialize)]
 struct Lock {
-    #[serde(rename = "lockfileVersion")]
-    version: u32,
     #[serde(default)]
     packages: BTreeMap<String, Package>,
 }
@@ -48,6 +46,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
     let mut input_sha256 = BTreeMap::new();
     let mut excluded_manifests = std::collections::BTreeSet::new();
     let mut excluded_manifests_omitted = 0;
+    let mut manifest_candidates = std::collections::BTreeSet::new();
     let discovery = scan_directory(
         &root,
         root_path,
@@ -59,12 +58,16 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
                 excluded_manifests_omitted += 1;
             }
         },
+        |path| {
+            manifest_candidates.insert(path.to_owned());
+        },
         |path, body| {
             input_sha256.insert(path.to_owned(), sha256(body));
         },
     )?;
     let mut result = Inventory {
         excluded_manifests: excluded_manifests.into_iter().collect(),
+        manifest_candidates,
         excluded_manifests_omitted,
         discovery,
         input_sha256,
@@ -193,14 +196,21 @@ fn parse(
     remaining: usize,
 ) -> Result<Vec<ResolvedPackage>, Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
-    let mut lock: Lock = serde_json::from_str(body).map_err(|_| invalid("invalid npm lockfile"))?;
-    if !matches!(lock.version, 2 | 3) {
+    #[derive(Deserialize)]
+    struct LockVersion {
+        #[serde(rename = "lockfileVersion")]
+        version: u32,
+    }
+    let version: LockVersion =
+        serde_json::from_str(body).map_err(|_| invalid("invalid npm lockfile"))?;
+    if !matches!(version.version, 2 | 3) {
         return Err(issue(
             path,
             DiagnosticCode::Unsupported,
             "supported npm lockfile versions are 2 and 3",
         ));
     }
+    let mut lock: Lock = serde_json::from_str(body).map_err(|_| invalid("invalid npm lockfile"))?;
     let owner = lock
         .packages
         .remove("")

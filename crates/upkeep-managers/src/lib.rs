@@ -71,7 +71,7 @@ pub fn scan(path: &Path) -> Result<ScanReport, ScanError> {
 /// Discover only the explicitly enabled ecosystems. Even an empty selection validates the root.
 pub fn scan_with_options(path: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
     let (root, directory) = open_root(path)?;
-    scan_directory(&directory, root, options, |_| {}, |_, _| {})
+    scan_directory(&directory, root, options, |_| {}, |_| {}, |_, _| {})
 }
 
 fn open_root(path: &Path) -> Result<(PathBuf, Dir), ScanError> {
@@ -95,6 +95,7 @@ fn scan_directory(
     root: PathBuf,
     options: ScanOptions,
     mut excluded: impl FnMut(PathBuf),
+    mut candidate: impl FnMut(&Path),
     mut observe: impl FnMut(&Path, &str),
 ) -> Result<ScanReport, ScanError> {
     if !options.python && !options.npm {
@@ -199,6 +200,7 @@ fn scan_directory(
             }
             continue;
         }
+        candidate(&relative);
         if !kind.is_file() {
             diagnostic(
                 &mut report,

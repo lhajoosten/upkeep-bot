@@ -114,7 +114,11 @@ pub struct Inventory {
     /// Ecosystems excluded explicitly by the selected configuration.
     pub excluded_ecosystems: Vec<Ecosystem>,
     /// Manifest paths encountered for disabled ecosystems during traversal.
+    #[serde(serialize_with = "serialize_portable_paths")]
     pub excluded_manifests: Vec<PathBuf>,
+    /// Enabled manifest candidates, including entries rejected before parsing.
+    #[serde(skip)]
+    pub manifest_candidates: std::collections::BTreeSet<PathBuf>,
     /// Number of excluded paths beyond the per-report path limit.
     pub excluded_manifests_omitted: usize,
     /// Lockfiles opened by the inventory reader.
@@ -150,17 +154,17 @@ pub enum CoverageStatus {
 
 impl Inventory {
     /// Classify each observed project. Unattributable traversal gaps stay in discovery diagnostics.
-    pub fn project_coverage(&self) -> std::collections::BTreeMap<&std::path::Path, CoverageStatus> {
+    pub fn project_coverage(&self) -> std::collections::BTreeMap<String, CoverageStatus> {
         use CoverageStatus::*;
         let mut projects: std::collections::BTreeMap<_, _> = self
             .discovery
             .manifests
             .iter()
-            .map(|m| (m.as_path(), Completed))
+            .map(|m| (portable_path(m), Completed))
             .chain(
                 self.excluded_manifests
                     .iter()
-                    .map(|m| (m.as_path(), Excluded)),
+                    .map(|m| (portable_path(m), Excluded)),
             )
             .collect();
         let discovery = self
@@ -168,16 +172,14 @@ impl Inventory {
             .diagnostics
             .iter()
             .filter(|d| {
-                matches!(
-                    d.manifest.file_name().and_then(|n| n.to_str()),
-                    Some("pyproject.toml" | "package.json")
-                )
+                self.manifest_candidates.contains(&d.manifest)
+                    || self.discovery.manifests.contains(&d.manifest)
             })
-            .map(|d| (d.manifest.as_path(), d.code));
+            .map(|d| (portable_path(&d.manifest), d.code));
         for (owner, code) in discovery.chain(
             self.diagnostics
                 .iter()
-                .map(|d| (d.owner.as_path(), d.diagnostic.code)),
+                .map(|d| (portable_path(&d.owner), d.diagnostic.code)),
         ) {
             let status = match code {
                 DiagnosticCode::MissingLockfile => MissingLockfile,
@@ -200,4 +202,25 @@ impl Inventory {
             .filter(|d| !matched.contains(d))
             .collect()
     }
+}
+
+// Paths supplied by discovery are UTF-8 and relative. Joining components keeps
+// Windows separators portable without changing literal backslashes on Unix.
+fn portable_path(path: &std::path::Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn serialize_portable_paths<S: serde::Serializer>(
+    paths: &[PathBuf],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    paths
+        .iter()
+        .map(|path| portable_path(path))
+        .collect::<Vec<_>>()
+        .serialize(serializer)
 }

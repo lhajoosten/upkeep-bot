@@ -326,3 +326,87 @@ fn many_excluded_manifests_preserve_enabled_coverage_and_stable_path_limit() {
             .is_none()
     );
 }
+
+#[test]
+fn directory_named_like_disabled_manifest_is_a_traversal_gap_not_a_project() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("upkeep.yaml"),
+        "version: 1\nmanagers: [python]",
+    )
+    .unwrap();
+    let mut deep = root.path().to_owned();
+    for _ in 0..63 {
+        deep.push("d");
+        fs::create_dir(&deep).unwrap();
+    }
+    fs::create_dir(deep.join("package.json")).unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(report["project_coverage"], json!({}));
+    assert_eq!(report["discovery"]["diagnostics"][0]["code"], "limit");
+}
+
+#[test]
+fn npm_lock_version_is_classified_before_supported_shape() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("package.json"), "{}").unwrap();
+    for (body, expected) in [
+        (r#"{"lockfileVersion":4,"packages":[]}"#, "unsupported"),
+        (r#"{"lockfileVersion":1,"packages":[]}"#, "unsupported"),
+        (r#"{"lockfileVersion":3,"packages":[]}"#, "invalid_manifest"),
+        (r#"{"lockfileVersion":4,"packages":[}"#, "invalid_manifest"),
+    ] {
+        fs::write(root.path().join("package-lock.json"), body).unwrap();
+        let report = inventory(root.path(), 4);
+        assert_eq!(report["diagnostics"][0]["code"], expected, "{body}");
+    }
+}
+
+#[test]
+fn nested_project_coverage_uses_forward_slashes() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("package.json"), "{}").unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(
+        report["project_coverage"]["nested/package.json"],
+        "missing_lockfile"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_coverage_preserves_literal_backslashes() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join(r"with\backslash");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("package.json"), "{}").unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(
+        report["project_coverage"][r"with\backslash/package.json"],
+        "missing_lockfile"
+    );
+}
+
+#[test]
+fn oversized_manifest_remains_an_attributed_failure() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        vec![b' '; 1024 * 1024 + 1],
+    )
+    .unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(report["project_coverage"]["package.json"], "failed");
+    assert_eq!(report["discovery"]["diagnostics"][0]["code"], "limit");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_manifest_remains_an_attributed_unsupported_project() {
+    let root = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("absent", root.path().join("package.json")).unwrap();
+    let report = inventory(root.path(), 4);
+    assert_eq!(report["project_coverage"]["package.json"], "unsupported");
+}
