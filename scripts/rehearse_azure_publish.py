@@ -50,8 +50,11 @@ def publish(image, directory, repo, target, draft, patch):
                 name = "refs/" + q["filter"][0]
                 oid = base if name == "refs/heads/main" else state["branch"]
                 rows = [{"name": name, "objectId": oid,"creator":{"id": bot}}] if oid else []
+            elif url.path.endswith("/pullrequests/17"):
+                return self.reply(state["pr"] if state["pr"] else {}, 200 if state["pr"] else 404)
             elif url.path.endswith("/pullrequests"):
-                rows = [state["pr"]] if state["pr"] else []
+                # Azure list responses can truncate descriptions; only the single-PR GET is authoritative.
+                rows = [{**state["pr"], "description": "truncated"}] if state["pr"] else []
             elif url.path.endswith("/pushes"):
                 rows = [{"pushedBy": {"id": state["actor"]}, "refUpdates": [{"name":source,"newObjectId":head}]}]
             elif url.path.endswith("/commits/" + head):
@@ -170,6 +173,16 @@ def publish(image, directory, repo, target, draft, patch):
                 result=invoke()
                 assert result.returncode==0,result.stderr
                 assert json.loads(result.stdout)["result"]==expected
+            original_description = state["pr"]["description"]
+            state["pr"]["description"] = "Older ordinary update description"
+            stale = invoke()
+            if report.get("security") is not None:
+                assert stale.returncode == 5 and "description or ownership differs" in stale.stderr, stale.stderr
+            else:
+                assert stale.returncode == 0, stale.stderr
+                assert json.loads(stale.stdout)["result"] == "unchanged"
+            assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
+            state["pr"]["description"] = original_description
             state["actor"]="44444444-4444-4444-8444-444444444444"
             foreign=invoke()
             assert foreign.returncode==5 and "outside the verified update" in foreign.stderr,foreign.stderr
@@ -249,11 +262,22 @@ def smoke(image, root):
               "update_group":None,"files":files,"updates":[{
                   "declaration":{"manifest":"package.json","ecosystem":"npm","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},
                   "baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":None,"lockfile":"package-lock.json","lockfile_only":False}]}
+    report["security"] = {"scanner_image":"fixture", "planning_report_sha256":"1"*64,
+                          "before_sha256":"2"*64, "after_sha256":"3"*64,
+                          "checks":[{"package":"widget", "lockfile":"package-lock.json", "baseline":"1.0.0",
+                                     "target":"1.0.1", "cleared":["TEST-1"], "remaining":[]}],
+                          "unresolved_findings":[{"package":"inner😀", "version":"2.0.0", "lockfile":"package-lock.json",
+                                                  "location":"node_modules/inner", "advisory":f"TEST-{i:02}", "severity":"HIGH"}
+                                                 for i in range(21)]}
     (bundle / "prepared.json").write_text(json.dumps(report))
     draft=json.loads(subprocess.check_output(["docker","run","--rm","--network=none","--read-only","--cap-drop","ALL",
         "--mount",f"type=bind,src={bundle},dst=/evidence,readonly",
         "--mount",f"type=bind,src={target},dst=/workspace/.upkeep/azure.json,readonly",
         image,"azure-preview","--report","/evidence/prepared.json","--patch","/evidence/update.patch"],text=True))
+    description = draft["pull_request"]["description"]
+    assert len(description.encode("utf-16-le")) // 2 <= 4000
+    assert "Post-scan unresolved findings: 21." in description and "omitted." in description
+    assert "TEST&#45;1" in description and "3" * 64 in description
     assert draft["files"]==sorted(files)
     publish(image,bundle,repo,target,draft,patch)
 

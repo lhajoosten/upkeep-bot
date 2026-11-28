@@ -109,7 +109,7 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
     target.organization.make_ascii_lowercase();
     target.project_id.make_ascii_lowercase();
     target.repository_id.make_ascii_lowercase();
-    let (report, title, description) = pr_context::render(&args.evidence)?;
+    let (report, title, description) = pr_context::render(&args.evidence, Some(4000))?;
     if description.encode_utf16().count() > 4000 {
         return Err(Failure::new(
             5,

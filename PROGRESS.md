@@ -24,4 +24,14 @@ For #25, the read-only advisories command matched an actual Trivy 0.76.2 filesys
 
 For #25, the advisory planning mode matched the four lodash findings from the Trivy 0.76.2 fixture against the public npm registry. It returned three exact published targets and associated two advisory IDs with 4.17.21. Offline CLI tests covered policy, release age, PEP 440 equivalence and Python marker partitions, npm build metadata, and incomplete coverage. An isolated npm resolver prepared 4.17.21. The patch applied to a disposable clone and a fresh Trivy scan reported two remaining findings out of four. Trivy identified that checkout as a repository artifact. An automated rescan gate and transitive remediation remain outstanding.
 
+For #27, the report-only monitor ran inside the distribution image against the mixed npm/uv fixture and live public registries. Its two registry lookups yielded two proposals. The reusable Azure job's Bash step passed local rehearsals for overlapping runs, incomplete coverage, invalid configuration, and repository and revision mismatches. The rehearsal substituted the locally built image for a registry pull. A hosted Azure schedule, approved image publication, and opt-in remediation orchestration are outstanding.
+
+The #27 local container run against the public npm and PyPI registries was repeated with networking disabled, the original evaluation instant, and a catalog captured from both registries. The two complete JSON reports were byte-identical, including all plan entries and coverage fields.
+
+The #27 Azure consumer example pins the protected provider landing commit and is covered by the local consumer and provider rehearsal. Hosted Azure authorization and scheduling remain unverified.
+
+For #25, preparation scanned the original and resolved npm project offline using the same immutable Trivy/database image. It confirmed both advisory claims for lodash 4.17.21, recorded two remaining findings and rendered this evidence in the draft text. Security plans require a scanner image. Ordinary plans retain their existing preparation path. Transitive remediation and live Azure tenant verification remain outstanding.
+
+For #22 and #25, the public render-pr command now applies its 1 MiB per-field limit to literal template suffixes and appended rescan evidence. The CLI regression reproduced a one-byte overrun before the fix. It now accepts exactly 1 MiB and rejects both oversized cases before emitting a preview.
+
 For #34, Azure publication defaults to report-only and checks ecosystem, group and runner-authorized target before enabling writes. Container rehearsals covered an individual npm update and a multi-project Python group through offline resolution and patch application. Deferred and mismatched scopes retained their draft identity and performed no Azure writes. The npm rehearsal also asserted zero Azure requests. Active-PR budgets, per-run creation limits and overlapping capacity reservations remain open.
