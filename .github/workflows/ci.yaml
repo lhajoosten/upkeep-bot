@@ -44,6 +44,8 @@ jobs:
         run: cargo test --workspace --all-features --locked
       - name: Release build
         run: cargo build --workspace --release --locked
+      - name: Replay scheduled advisory producer
+        run: python3 -B scripts/check-azure-scheduled-advisories.py --cli target/release/upkeep
       - name: Replay Azure iteration inspection
         run: python3 scripts/check-azure-iteration-status.py target/release/upkeep
       - name: Replay Azure active receipt

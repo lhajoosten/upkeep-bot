@@ -120,7 +120,7 @@ struct NpmEvidence {
 fn fail(message: &str) -> Failure {
     Failure::new(5, message)
 }
-fn read(root: &Dir, path: &Path) -> Result<String, Failure> {
+pub(super) fn read(root: &Dir, path: &Path) -> Result<String, Failure> {
     if !root.symlink_metadata(path).is_ok_and(|m| m.is_file()) {
         return Err(fail("expected regular input file"));
     }
@@ -137,7 +137,7 @@ fn read(root: &Dir, path: &Path) -> Result<String, Failure> {
     }
     Ok(data)
 }
-fn verify_inputs(root: &Dir, inputs: &BTreeMap<PathBuf, String>) -> Result<(), Failure> {
+pub(super) fn verify_inputs(root: &Dir, inputs: &BTreeMap<PathBuf, String>) -> Result<(), Failure> {
     for (path, hash) in inputs {
         if !path.components().all(|c| matches!(c, Component::Normal(_)))
             || digest(&read(root, path)?) != *hash

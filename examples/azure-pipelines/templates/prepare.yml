@@ -4,6 +4,9 @@ parameters:
     type: string
   - name: creationBudget
     type: number
+  - name: advisoryMode
+    type: boolean
+    default: false
   - name: registryConnection
     type: string
     default: ''
@@ -53,6 +56,8 @@ jobs:
           REPORT_DIR: $(Build.ArtifactStagingDirectory)/upkeep-prepare-$(System.JobAttempt)
           UPKEEP_IMAGE: $(UpkeepImage)
           RESOLVER_IMAGE: $(UpkeepResolverImage)
+          ADVISORY_MODE: ${{ lower(parameters.advisoryMode) }}
+          SCANNER_IMAGE: $(UpkeepScannerImage)
       - publish: $(Build.ArtifactStagingDirectory)/upkeep-run
         artifact: upkeep-run
         condition: succeeded()

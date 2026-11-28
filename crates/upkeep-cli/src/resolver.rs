@@ -69,6 +69,12 @@ fn mount(path: &Path, destination: &str, readonly: bool) -> Result<String, Failu
     ))
 }
 
+pub(super) fn valid_image_id(image: &str) -> bool {
+    image
+        .strip_prefix("sha256:")
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn isolated(work: &Path, image: &str, readonly: bool) -> Result<Command, Failure> {
     let fail = |msg| Failure::new(5, msg);
     if !cfg!(target_os = "linux") {
@@ -76,10 +82,7 @@ fn isolated(work: &Path, image: &str, readonly: bool) -> Result<Command, Failure
             "isolated resolution currently requires a local Linux Docker daemon",
         ));
     }
-    if !image
-        .strip_prefix("sha256:")
-        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    if !valid_image_id(image) {
         return Err(fail(
             "tool image must be a locally installed immutable sha256 image ID",
         ));
@@ -185,6 +188,7 @@ pub(super) fn scan(work: &Path, image: &str, report: &Path) -> Result<(), Failur
         "--scanners",
         "vuln",
         "--list-all-pkgs",
+        "--include-dev-deps",
         "--format",
         "json",
         "--output",
@@ -216,5 +220,83 @@ fn execute(mut create: Command, failure: &'static str) -> Result<(), Failure> {
     if !output.status.success() || output.stdout != b"0\n" {
         return Err(fail(failure));
     }
+    Ok(())
+}
+
+/// Run the same isolated scanner used during preparation over bounded inventory inputs.
+#[derive(clap::Args)]
+pub(super) struct ScanArgs {
+    /// Repository root.
+    #[arg(long, default_value = ".")]
+    path: std::path::PathBuf,
+    /// Locally installed immutable scanner image ID.
+    #[arg(long)]
+    scanner_image: String,
+    /// New report file outside the checkout.
+    #[arg(long)]
+    output: std::path::PathBuf,
+}
+
+pub(super) fn scan_inventory(
+    args: ScanArgs,
+    config: Option<std::path::PathBuf>,
+) -> Result<(), Failure> {
+    use cap_std::{ambient_authority, fs::Dir};
+    use std::{fs, path::Component};
+    let fail = |message| Failure::new(5, message);
+    let checkout = args
+        .path
+        .canonicalize()
+        .map_err(|_| fail("cannot access checkout"))?;
+    let parent = args
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(|_| fail("report parent must exist"))?;
+    if parent.starts_with(&checkout) || args.output.exists() {
+        return Err(fail("choose a new report outside the checkout"));
+    }
+    let output = parent.join(
+        args.output
+            .file_name()
+            .ok_or_else(|| fail("expected report filename"))?,
+    );
+    let (_, inventory) = super::local_inventory(&checkout, config.as_deref())?;
+    let root = Dir::open_ambient_dir(&checkout, ambient_authority())
+        .map_err(|_| fail("cannot open checkout"))?;
+    let staged = tempfile::tempdir().map_err(|_| fail("cannot stage scanner inputs"))?;
+    let mut total = 0usize;
+    for (path, hash) in &inventory.input_sha256 {
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(fail("invalid scanner input path"));
+        }
+        let data = super::prepare::read(&root, path)?;
+        total += data.len();
+        if total > 64 * 1024 * 1024 {
+            return Err(fail("scanner inputs exceed 64 MiB"));
+        }
+        if super::digest(&data) != *hash {
+            return Err(fail("scanner input changed"));
+        }
+        let destination = staged.path().join(path);
+        fs::create_dir_all(
+            destination
+                .parent()
+                .ok_or_else(|| fail("invalid scanner input path"))?,
+        )
+        .map_err(|_| fail("cannot stage scanner input"))?;
+        fs::write(destination, data).map_err(|_| fail("cannot stage scanner input"))?;
+    }
+    let report = tempfile::NamedTempFile::new_in(&parent)
+        .map_err(|_| fail("cannot stage scanner report"))?;
+    scan(staged.path(), &args.scanner_image, report.path())?;
+    // Validate the same bounded schema as monitoring, retaining incomplete coverage evidence.
+    super::advisories::assess(report.path(), &inventory)?;
+    super::prepare::verify_inputs(&root, &inventory.input_sha256)?;
+    report
+        .persist_noclobber(output)
+        .map_err(|_| fail("cannot publish scanner report"))?;
     Ok(())
 }

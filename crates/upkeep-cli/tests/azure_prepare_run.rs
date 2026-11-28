@@ -127,7 +127,7 @@ fn incomplete_stale_and_failed_preparation_publish_no_run() {
                 "--resolver-image",
                 "invalid",
                 "--scanner-image",
-                "invalid",
+                "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "--resolver-cache",
             ])
             .arg(operator.path())
@@ -161,11 +161,60 @@ fn incomplete_stale_and_failed_preparation_publish_no_run() {
     );
     advisory["entries"] = json!([]);
     fs::write(&saved, advisory.to_string()).unwrap();
+    advisory["advisory_assessment"]["complete"] = false.into();
+    fs::write(&saved, advisory.to_string()).unwrap();
     assert!(
         String::from_utf8_lossy(&advisory_invoke().get_output().stderr)
-            .contains("no proposed remediation")
+            .contains("complete advisory plan")
     );
     assert!(!output.exists());
+    advisory["advisory_assessment"]["complete"] = true.into();
+    fs::write(&saved, advisory.to_string()).unwrap();
+    let invalid = cargo_bin_cmd!("upkeep")
+        .current_dir(root)
+        .arg("azure-prepare-run")
+        .arg("--plan")
+        .arg(&saved)
+        .args([
+            "--creation-budget",
+            "0",
+            "--resolver-image",
+            "unused",
+            "--scanner-image",
+            "invalid",
+            "--resolver-cache",
+        ])
+        .arg(operator.path())
+        .arg("--output")
+        .arg(&output)
+        .assert()
+        .code(5);
+    assert!(
+        String::from_utf8_lossy(&invalid.get_output().stderr).contains("immutable sha256 image ID")
+    );
+    assert!(!output.exists());
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root)
+        .arg("azure-prepare-run")
+        .arg("--plan")
+        .arg(&saved)
+        .args([
+            "--creation-budget",
+            "0",
+            "--resolver-image",
+            "unused",
+            "--scanner-image",
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--resolver-cache",
+        ])
+        .arg(operator.path())
+        .arg("--output")
+        .arg(&output)
+        .assert()
+        .success();
+    let empty: Value = serde_json::from_slice(&fs::read(output.join("run.json")).unwrap()).unwrap();
+    assert_eq!(empty["candidates"], json!([]));
+    fs::remove_dir_all(&output).unwrap();
     report["entries"] = json!([]);
     fs::write(&saved, json!({"plan":report}).to_string()).unwrap();
     cargo_bin_cmd!("upkeep")
