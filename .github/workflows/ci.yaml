@@ -10,49 +10,18 @@ permissions:
   contents: read
   pull-requests: read
 jobs:
-  plan:
-    # The release controller verifies proposals before publishing.
+  release-proposal:
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name != github.repository ||
-      github.event.pull_request.head.ref != 'release-log/main' ||
-      vars.RELEASE_BOT_USER_ID == '' ||
-      format('{0}', github.event.pull_request.user.id) != vars.RELEASE_BOT_USER_ID
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      skip: ${{ steps.release.outputs.skip }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'push' && vars.RELEASE_BOT_USER_ID != ''
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Identify generated release merge
-        id: release
-        if: github.event_name == 'push' && vars.RELEASE_BOT_USER_ID != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREVIOUS_SHA: ${{ github.event.before }}
-          RELEASE_BOT_USER_ID: ${{ vars.RELEASE_BOT_USER_ID }}
-        run: |
-          # Skip only when this push lands a single, positively identified release PR.
-          if [[ "$(git rev-parse --verify HEAD^1 2>/dev/null)" != "$PREVIOUS_SHA" ]]; then
-            exit 0
-          fi
-          if gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
-            jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg bot "$RELEASE_BOT_USER_ID" '
-              any(.[]; .merged_at != null and .merge_commit_sha == $sha and
-                .base.ref == "main" and .base.repo.full_name == $repo and
-                .head.ref == "release-log/main" and .head.repo.full_name == $repo and
-                (.user.id | tostring) == $bot)
-            ' >/dev/null; then
-            echo 'skip=true' >> "$GITHUB_OUTPUT"
-          fi
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.ref == 'release/next' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@v0.10.0
+    with:
+      bot: ${{ vars.ROLLING_RELEASE_BOT || 'rolling-release-log[bot]' }}
+      start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
 
   rust:
-    needs: plan
-    if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -96,8 +65,6 @@ jobs:
         run: cargo deny --locked check
 
   portable-windows:
-    needs: plan
-    if: needs.plan.outputs.skip != 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -108,8 +75,6 @@ jobs:
         run: cargo test -p upkeep-cli --test portable_journey --locked
 
   portable-macos:
-    needs: plan
-    if: needs.plan.outputs.skip != 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -120,8 +85,6 @@ jobs:
         run: cargo test -p upkeep-cli --test portable_journey --locked
 
   container:
-    needs: plan
-    if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -141,24 +104,25 @@ jobs:
           bash scripts/rehearse-monitor.sh upkeep-candidate:release
 
   quality:
-    needs: [plan, rust, portable-windows, portable-macos, container]
-    if: ${{ always() && needs.plan.result != 'skipped' }}
+    needs: [release-proposal, rust, portable-windows, portable-macos, container]
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check required job results
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          SKIP: ${{ needs.plan.outputs.skip }}
+          PROPOSAL_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'release/next' && github.event.pull_request.head.repo.full_name == github.repository }}
+          PROPOSAL_RESULT: ${{ needs.release-proposal.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           WINDOWS_RESULT: ${{ needs.portable-windows.result }}
           MACOS_RESULT: ${{ needs.portable-macos.result }}
           CONTAINER_RESULT: ${{ needs.container.result }}
         run: |
-          if [[ "$PLAN_RESULT" == success && "$SKIP" == true ]]; then
-            exit 0
+          if [[ "$PROPOSAL_REQUIRED" == true && "$PROPOSAL_RESULT" != success ]]; then
+            echo "::error::Release proposal verification returned $PROPOSAL_RESULT"
+            exit 1
           fi
-          if [[ "$PLAN_RESULT" != success || "$RUST_RESULT" != success || "$WINDOWS_RESULT" != success || "$MACOS_RESULT" != success || "$CONTAINER_RESULT" != success ]]; then
-            echo "::error::CI results (plan=$PLAN_RESULT, rust=$RUST_RESULT, windows=$WINDOWS_RESULT, macos=$MACOS_RESULT, container=$CONTAINER_RESULT)"
+          if [[ "$RUST_RESULT" != success || "$WINDOWS_RESULT" != success || "$MACOS_RESULT" != success || "$CONTAINER_RESULT" != success ]]; then
+            echo "::error::CI results (rust=$RUST_RESULT, windows=$WINDOWS_RESULT, macos=$MACOS_RESULT, container=$CONTAINER_RESULT)"
             exit 1
           fi

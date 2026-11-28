@@ -45,21 +45,30 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
     let after_manifest = "{\"dependencies\":{\"widget\":\"1.0.1\"}}\n";
     let before_lock = "{\"lockfileVersion\":3,\"version\":\"1.0.0\"}\n";
     let after_lock = "{\"lockfileVersion\":3,\"version\":\"1.0.1\"}\n";
-    fs::write(root.join("package.json"), before_manifest).unwrap();
-    fs::write(root.join("package-lock.json"), before_lock).unwrap();
-    git(&["add", "package.json", "package-lock.json"]);
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("nested/sibling.txt"), "unchanged sibling\n").unwrap();
+    fs::write(root.join("nested/package.json"), before_manifest).unwrap();
+    fs::write(root.join("nested/package-lock.json"), before_lock).unwrap();
+    git(&[
+        "add",
+        "nested/package.json",
+        "nested/package-lock.json",
+        "nested/sibling.txt",
+    ]);
     git(&["commit", "-qm", "base"]);
     let base = String::from_utf8(git(&["rev-parse", "HEAD"]))
         .unwrap()
         .trim()
         .to_owned();
-    fs::write(root.join("package.json"), after_manifest).unwrap();
-    fs::write(root.join("package-lock.json"), after_lock).unwrap();
+    fs::write(root.join("nested/package.json"), after_manifest).unwrap();
+    fs::write(root.join("nested/package-lock.json"), after_lock).unwrap();
     fs::create_dir(root.join("a")).unwrap();
     fs::create_dir(root.join("b")).unwrap();
+    fs::create_dir(root.join("a/nested")).unwrap();
+    fs::create_dir(root.join("b/nested")).unwrap();
     for (name, before, after) in [
-        ("package.json", before_manifest, after_manifest),
-        ("package-lock.json", before_lock, after_lock),
+        ("nested/package.json", before_manifest, after_manifest),
+        ("nested/package-lock.json", before_lock, after_lock),
     ] {
         fs::write(root.join("a").join(name), before).unwrap();
         fs::write(root.join("b").join(name), after).unwrap();
@@ -84,9 +93,9 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
     let patch = output.stdout;
     fs::write(root.join("patch"), &patch).unwrap();
     let mut report = json!({"schema_version":1,"base_revision":base,"patch_sha256":digest(&patch),"resolver_image":"fixture","update_group":null,
-      "files":{"package.json":{"before":digest(before_manifest.as_bytes()),"after":digest(after_manifest.as_bytes()),"content":after_manifest},
-               "package-lock.json":{"before":digest(before_lock.as_bytes()),"after":digest(after_lock.as_bytes()),"content":after_lock}},
-      "updates":[{"declaration":{"ecosystem":"npm","manifest":"package.json","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},"baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":null,"lockfile":"package-lock.json","lockfile_only":false}]});
+      "files":{"nested/package.json":{"before":digest(before_manifest.as_bytes()),"after":digest(after_manifest.as_bytes()),"content":after_manifest},
+               "nested/package-lock.json":{"before":digest(before_lock.as_bytes()),"after":digest(after_lock.as_bytes()),"content":after_lock}},
+      "updates":[{"declaration":{"ecosystem":"npm","manifest":"nested/package.json","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},"baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":null,"lockfile":"nested/package-lock.json","lockfile_only":false}]});
     fs::write(root.join("report"), report.to_string()).unwrap();
     fs::write(root.join("target"), json!({"owner":"Example","repository":"Repo","repository_id":7,"bot_id":11,"branch":"main"}).to_string()).unwrap();
     let run = |extra: &[&str]| {
@@ -106,6 +115,31 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
             .output()
             .unwrap()
     };
+    // Publishing without repository opt-in must remain offline and report-only.
+    let deferred = cargo_bin_cmd!("upkeep")
+        .current_dir(root)
+        .args([
+            "github-publish",
+            "--report",
+            "report",
+            "--patch",
+            "patch",
+            "--target",
+            "target",
+            "--replay-port",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        deferred.status.success(),
+        "{}",
+        String::from_utf8_lossy(&deferred.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&deferred.stdout).unwrap()["reason"],
+        "report_only"
+    );
     let preview = run(&[]);
     assert!(
         preview.status.success(),
@@ -114,6 +148,39 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
     );
     let value: Value = serde_json::from_slice(&preview.stdout).unwrap();
     let source = value["pull_request"]["head"].as_str().unwrap().to_owned();
+    // This is the exact pre-publication target serialization used by github-preview.
+    let old_key = format!(
+        r#"[{{"owner":"example","repository":"repo","repository_id":7,"bot_id":11,"branch":"main"}},["package","npm","nested/package.json","dependencies","widget"],"{}","{}"]"#,
+        base,
+        digest(&patch)
+    );
+    assert_eq!(
+        source,
+        format!("upkeep/{}", &digest(old_key.as_bytes())[..32])
+    );
+    for capacity in [0, 1] {
+        fs::write(root.join("target"), json!({"owner":"Example","repository":"Repo","repository_id":7,"bot_id":11,"branch":"main","app_id":13,"rollout":{"mode":"publish","max_active_prs":capacity}}).to_string()).unwrap();
+        let rejected = cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args([
+                "github-publish",
+                "--report",
+                "report",
+                "--patch",
+                "patch",
+                "--target",
+                "target",
+                "--replay-port",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(5));
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("does not support max_active_prs")
+        );
+    }
+    fs::write(root.join("target"), json!({"owner":"Example","repository":"Repo","repository_id":7,"bot_id":11,"branch":"main"}).to_string()).unwrap();
     assert_eq!(value["pull_request"]["draft"], true);
     assert_eq!(value["observation"], Value::Null);
     for case in ["valid", "foreign", "base_moved", "source_moved"] {
@@ -188,9 +255,336 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
         assert_eq!(value["observation"]["active_pull_request"], 42);
         assert_eq!(value["observation"]["source_ownership"], "unverified");
     }
+    // Exercise the real write command against a stateful GitHub-shaped server.
+    {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::time::Duration;
+        let tree = String::from_utf8(git(&["rev-parse", "HEAD^{tree}"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let original: Vec<Value> = String::from_utf8(git(&["ls-tree", "-r", "-t", "HEAD"]))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let (metadata, path) = line.split_once('\t').unwrap();
+                let parts: Vec<_> = metadata.split_whitespace().collect();
+                json!({"path":path,"mode":parts[0],"type":parts[1],"sha":parts[2]})
+            })
+            .collect();
+        let blob_id = |content: &str| {
+            let data = format!("blob {}\0{content}", content.len());
+            ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, data.as_bytes())
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let updated: Vec<Value> = original
+            .iter()
+            .map(|e| {
+                let mut e = e.clone();
+                if e["path"] == "nested/package.json" {
+                    e["sha"] = json!(blob_id(after_manifest));
+                } else if e["path"] == "nested/package-lock.json" {
+                    e["sha"] = json!(blob_id(after_lock));
+                } else if e["path"] == "nested" {
+                    e["sha"] = json!("e".repeat(40));
+                }
+                e
+            })
+            .collect();
+        fs::write(root.join("target"), json!({"owner":"Example","repository":"Repo","repository_id":7,"bot_id":11,"app_id":13,"branch":"main","rollout":{"mode":"publish"}}).to_string()).unwrap();
+        let preview = run(&[]);
+        let published: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        let branch = published["pull_request"]["head"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            branch, source,
+            "App configuration must not change candidate identity"
+        );
+        let title = published["pull_request"]["title"].clone();
+        let body = published["pull_request"]["body"].clone();
+        let state = Arc::new(Mutex::new((
+            false, false, false, false, false, false, false, false, false, false,
+        )));
+        let done = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let server_state = Arc::clone(&state);
+        let server_done = Arc::clone(&done);
+        let base = base.clone();
+        let server = thread::spawn(move || {
+            while !server_done.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let mut chunk = [0; 4096];
+                let (header_end, length) = loop {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&bytes[..end]);
+                        let length = header
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .and_then(|n| n.parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        break (end + 4, length);
+                    }
+                };
+                while bytes.len() < header_end + length {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&chunk[..n]);
+                }
+                let header = String::from_utf8_lossy(&bytes[..header_end]);
+                assert!(!header.to_ascii_lowercase().contains("authorization:"));
+                let line = header.lines().next().unwrap();
+                let mut state = server_state.lock().unwrap();
+                let mut status = "200 OK";
+                let response = if line == "GET /repos/example/repo HTTP/1.1" {
+                    json!({"id":7,"full_name":"example/repo"})
+                } else if line == "GET /installation/repositories?per_page=100 HTTP/1.1" {
+                    if state.3 {
+                        json!({"total_count":2,"repositories":[{"id":7,"full_name":"example/repo"},{"id":8,"full_name":"example/other"}]})
+                    } else {
+                        json!({"total_count":1,"repositories":[{"id":7,"full_name":"example/repo"}]})
+                    }
+                } else if line.contains("GET /repos/example/repo/git/ref/heads/main ") {
+                    json!({"ref":"refs/heads/main","object":{"sha":if state.5 && state.0 { "f".repeat(40) } else { base.clone() }}})
+                } else if line.contains("GET /repos/example/repo/git/ref/heads/upkeep/") {
+                    if state.0 {
+                        json!({"ref":format!("refs/heads/{branch}"),"object":{"sha":"d".repeat(40)}})
+                    } else {
+                        status = "404 Not Found";
+                        json!({})
+                    }
+                } else if line.contains("GET /repos/example/repo/git/commits/") {
+                    if line.contains(&base) {
+                        json!({"sha":base,"tree":{"sha":tree}})
+                    } else {
+                        json!({"sha":"d".repeat(40),"tree":{"sha":"c".repeat(40)},"parents":[{"sha":base}]})
+                    }
+                } else if line.contains("GET /repos/example/repo/git/trees/") {
+                    let is_base = line.contains(&tree);
+                    let mut entries = if is_base {
+                        original.clone()
+                    } else {
+                        updated.clone()
+                    };
+                    if state.9 && !is_base {
+                        entries.push(json!({"path":"unexpected-empty", "mode":"040000", "type":"tree", "sha":"a".repeat(40)}));
+                    }
+                    json!({"sha":if is_base { tree.clone() } else { "c".repeat(40) },"truncated":false,"tree":entries})
+                } else if line.starts_with("GET /repos/example/repo/pulls?") {
+                    assert!(line.contains("state=all"));
+                    if state.6 {
+                        json!([{"number":41,"state":"closed"}])
+                    } else if state.1 {
+                        json!([{"number":42,"state":"open","draft":true,"title":title,"body":if state.2 { json!("foreign advisory") } else { body.clone() },"user":{"id":if state.4 { 12 } else { 11 }},"head":{"ref":branch,"sha":"d".repeat(40),"repo":{"id":7}},"base":{"ref":"main","sha":base,"repo":{"id":7}}}])
+                    } else {
+                        json!([])
+                    }
+                } else if line == "POST /repos/example/repo/git/blobs HTTP/1.1" {
+                    let req: Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
+                    json!({"sha":blob_id(req["content"].as_str().unwrap())})
+                } else if line == "POST /repos/example/repo/git/trees HTTP/1.1" {
+                    let req: Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
+                    assert_eq!(req["base_tree"], tree);
+                    let entries = req["tree"].as_array().unwrap();
+                    assert_eq!(entries.len(), 2);
+                    for entry in entries {
+                        let wanted = updated.iter().find(|e| e["path"] == entry["path"]).unwrap();
+                        assert_eq!(entry, wanted);
+                    }
+                    json!({"sha":"c".repeat(40)})
+                } else if line == "POST /repos/example/repo/git/commits HTTP/1.1" {
+                    let req: Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
+                    assert_eq!(req["parents"], json!([base]));
+                    assert_eq!(req["tree"], "c".repeat(40));
+                    assert_eq!(req["message"], title);
+                    json!({"sha":"d".repeat(40)})
+                } else if line == "POST /repos/example/repo/git/refs HTTP/1.1" {
+                    assert!(!state.0);
+                    let req: Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
+                    assert_eq!(
+                        req,
+                        json!({"ref":format!("refs/heads/{branch}"),"sha":"d".repeat(40)})
+                    );
+                    state.0 = true;
+                    if state.8 {
+                        status = "500 Internal Server Error";
+                    }
+                    json!({})
+                } else if line == "POST /repos/example/repo/pulls HTTP/1.1" {
+                    assert!(!state.1);
+                    let req: Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
+                    assert_eq!(
+                        req,
+                        json!({"head":branch,"base":"main","title":title,"body":body,"draft":true})
+                    );
+                    state.1 = true;
+                    if !state.7 {
+                        status = "500 Internal Server Error";
+                    }
+                    json!({})
+                } else {
+                    panic!("unexpected request {line}")
+                };
+                let data = response.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                    data.len()
+                )
+                .unwrap();
+            }
+        });
+        let publish = || {
+            cargo_bin_cmd!("upkeep")
+                .current_dir(root)
+                .env("UPKEEP_GITHUB_REPOSITORY_ID", "7")
+                .env("UPKEEP_GITHUB_TARGET_REF", "refs/heads/main")
+                .env("UPKEEP_GITHUB_APP_ID", "13")
+                .env("UPKEEP_GITHUB_BOT_ID", "11")
+                .args([
+                    "github-publish",
+                    "--report",
+                    "report",
+                    "--patch",
+                    "patch",
+                    "--target",
+                    "target",
+                    "--replay-port",
+                    &port,
+                ])
+                .output()
+                .unwrap()
+        };
+        let first = publish();
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&first.stdout).unwrap()["observation"]["outcome"],
+            "reconciled"
+        );
+        let second = publish();
+        assert!(
+            second.status.success(),
+            "{}",
+            String::from_utf8_lossy(&second.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&second.stdout).unwrap()["observation"]["outcome"],
+            "existing"
+        );
+        state.lock().unwrap().3 = true;
+        assert_eq!(publish().status.code(), Some(5));
+        {
+            let mut state = state.lock().unwrap();
+            state.3 = false;
+            state.4 = true;
+        }
+        assert_eq!(publish().status.code(), Some(5));
+        {
+            let mut state = state.lock().unwrap();
+            state.4 = false;
+            state.2 = true;
+        }
+        assert_eq!(publish().status.code(), Some(5));
+        {
+            let mut state = state.lock().unwrap();
+            state.1 = false;
+            state.2 = false;
+        }
+        assert_eq!(publish().status.code(), Some(5));
+        {
+            let mut state = state.lock().unwrap();
+            state.0 = false;
+            state.6 = true;
+        }
+        assert_eq!(publish().status.code(), Some(5));
+        assert!(
+            !state.lock().unwrap().0,
+            "closed history must prevent branch creation"
+        );
+        {
+            let mut state = state.lock().unwrap();
+            state.6 = false;
+            state.5 = true;
+        }
+        assert_eq!(publish().status.code(), Some(5));
+        assert!(
+            !state.lock().unwrap().1,
+            "base movement must prevent PR creation"
+        );
+        {
+            let mut state = state.lock().unwrap();
+            state.0 = false;
+            state.5 = false;
+            state.9 = true;
+        }
+        assert_eq!(publish().status.code(), Some(5));
+        assert!(
+            !state.lock().unwrap().0,
+            "unexpected tree must prevent ref creation"
+        );
+        {
+            let mut state = state.lock().unwrap();
+            state.9 = false;
+            state.8 = true;
+        }
+        assert_eq!(publish().status.code(), Some(5));
+        assert!(
+            state.lock().unwrap().0,
+            "ambiguous ref was created by the fixture"
+        );
+        assert!(
+            !state.lock().unwrap().1,
+            "unproven source ownership must prevent PR creation"
+        );
+        {
+            let mut state = state.lock().unwrap();
+            state.0 = false;
+            state.8 = false;
+            state.7 = true;
+        }
+        let created = publish();
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&created.stdout).unwrap()["observation"]["outcome"],
+            "created"
+        );
+        done.store(true, Ordering::Relaxed);
+        server.join().unwrap();
+    }
+
     // Index mode changes reproduce chmod without depending on the host filesystem's executable bits.
-    git(&["add", "package.json", "package-lock.json"]);
-    git(&["update-index", "--chmod=+x", "package.json"]);
+    git(&["add", "nested/package.json", "nested/package-lock.json"]);
+    git(&["update-index", "--chmod=+x", "nested/package.json"]);
     let mode_patch = git(&["diff", "--cached", "--binary", "HEAD"]);
     assert!(String::from_utf8_lossy(&mode_patch).contains("new mode 100755"));
     fs::write(root.join("patch"), &mode_patch).unwrap();
@@ -204,14 +598,14 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
     report["patch_sha256"] = json!(digest(&patch));
 
     // Inconsistent embedded content must fail before any remote request.
-    report["files"]["package.json"]["content"] = json!("different");
-    report["files"]["package.json"]["after"] = json!(digest(b"different"));
+    report["files"]["nested/package.json"]["content"] = json!("different");
+    report["files"]["nested/package.json"]["after"] = json!(digest(b"different"));
     fs::write(root.join("report"), report.to_string()).unwrap();
     let mismatch = run(&["--inspect", "--replay-port", "1"]);
     assert_eq!(mismatch.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&mismatch.stderr).contains("patch result differs"));
     assert!(mismatch.stdout.is_empty());
-    report["files"]["package.json"]["before"] = json!("1".repeat(64));
+    report["files"]["nested/package.json"]["before"] = json!("1".repeat(64));
     fs::write(root.join("report"), report.to_string()).unwrap();
     let wrong_base = run(&["--inspect", "--replay-port", "1"]);
     assert_eq!(wrong_base.status.code(), Some(5));

@@ -47,6 +47,8 @@ enum Command {
     AzurePublish(azure::Args),
     /// Preview and optionally inspect GitHub delivery for a verified patch.
     GithubPreview(github::Args),
+    /// Create a verified GitHub draft pull request.
+    GithubPublish(github::Args),
     /// Preview the title and description of a verified dependency update PR.
     RenderPr(pr_context::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
@@ -135,7 +137,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
             },
         ),
         Command::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
-        Command::GithubPreview(args) => github::run(args),
+        Command::GithubPreview(args) => github::run(args, false),
+        Command::GithubPublish(args) => github::run(args, true),
         Command::RenderPr(args) => pr_context::run(args),
         Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Monitor(args) => monitor::run(args, cli.config),
