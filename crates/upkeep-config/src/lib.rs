@@ -1,5 +1,6 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
 mod exceptions;
+mod npm_patterns;
 mod policy;
 pub use exceptions::PackageException;
 use policy::Updates;

@@ -45,6 +45,9 @@ fn npm_wildcards_qualifiers_and_prerelease_unions_follow_reference() {
 #[test]
 fn rejects_ambiguous_left_hyphens_invalid_branches_and_oversized_ranges() {
     for range in [
+        "~1.2.3 || >= +foo >1.0.0",
+        "~1.2.3 || 2.1.5 +build - 2.2",
+        "~1.2.3 || >= +foo 2.1.5",
         "1.2 - 2.3 >=2.0.0",
         "1.x.3 - 2.3",
         "v1.*.3-alpha - 2",
@@ -86,6 +89,9 @@ fn rejects_invalid_tilde_operators_and_unicode_hyphen_bypasses() {
         assert!(Config::parse(&config).is_err(), "{range:?}");
     }
     for range in [
+        "~ v=1.2.3",
+        "~= v=1.2.3",
+        "~>= v=1.2.3",
         "~+foo 1.2.3",
         "~>= 1.2.3",
         "~ +foo 1.2.3",

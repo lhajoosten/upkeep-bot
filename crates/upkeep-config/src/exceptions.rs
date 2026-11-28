@@ -33,14 +33,9 @@ enum Constraint {
 #[derive(Debug)]
 struct NpmRange(js_semver::Range);
 
-// npm removes build identifiers after collapsing ECMAScript whitespace. Keep the
-// resulting spaces: they affect its subsequent comparator and tilde trimming.
-fn npm_without_build(input: &str) -> String {
-    let normalized = input
-        .split(|ch: char| (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+// Build stripping follows node-semver 7.8.6's BUILDSTRIPRE, which runs
+// separately on each alternative after the initial whitespace normalization.
+fn npm_strip_build(normalized: &str) -> String {
     let bytes = normalized.as_bytes();
     let mut out = String::with_capacity(normalized.len());
     let mut i = 0;
@@ -75,62 +70,36 @@ fn npm_without_build(input: &str) -> String {
     out
 }
 
-// Reproduce npm's comparator-then-tilde whitespace trimming for operator-only
-// tokens. All remaining version syntax is validated by js-semver.
-fn normalize_tildes(input: &str) -> Option<String> {
-    let cleaned = npm_without_build(input);
-    let tokens: Vec<_> = cleaned.split(' ').collect();
-    let mut result = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let token = tokens[i];
-        if token.is_empty() {
-            i += 1;
-            continue;
-        }
-        if let Some(rest) = token.strip_prefix('~') {
-            let after_gt = rest.strip_prefix('>').unwrap_or(rest);
-            let after_eq = after_gt.trim_start_matches('=');
-            if after_eq.starts_with('>') {
-                return None;
-            }
-            if after_eq.is_empty() {
-                let mut j = i + 1;
-                while j < tokens.len() && tokens[j].is_empty() {
-                    j += 1;
-                }
-                if j < tokens.len() {
-                    let next = tokens[j];
-                    let is_version = next.starts_with(|c: char| {
-                        c.is_ascii_digit() || matches!(c, 'v' | '=' | 'x' | 'X' | '*')
-                    });
-                    let has_equals = after_gt.starts_with('=');
-                    let max_gap = if has_equals || !is_version { 1 } else { 2 };
-                    if j - i > max_gap || (has_equals && (!is_version || after_gt.len() > 1)) {
-                        return None;
-                    }
-                    let merged = if has_equals {
-                        format!("{token}{next}")
-                    } else {
-                        format!("~{next}")
-                    };
-                    let prefix = merged
-                        .strip_prefix('~')?
-                        .strip_prefix('>')
-                        .unwrap_or(&merged[1..]);
-                    if prefix.trim_start_matches('=').starts_with('>') {
-                        return None;
-                    }
-                    result.push(merged);
-                    i = j + 1;
-                    continue;
-                }
-            }
-        }
-        result.push(token.to_owned());
-        i += 1;
-    }
-    Some(result.join(" "))
+// Patterns and replacements are derived from node-semver 7.8.6 range.js and
+// internal/re.js. Input is bounded to 256 bytes, so an unoptimized regex
+// implementation can reproduce COMPARATORTRIM's matching boundaries.
+#[derive(Debug)]
+struct NpmPatterns {
+    comparator_trim: regex::Regex,
+    tilde_trim: regex::Regex,
+    caret_trim: regex::Regex,
+    tilde: regex::Regex,
+    caret: regex::Regex,
+    xrange: regex::Regex,
+    hyphen: regex::Regex,
+}
+
+fn npm_patterns() -> Option<&'static NpmPatterns> {
+    static PATTERNS: std::sync::OnceLock<Option<NpmPatterns>> = std::sync::OnceLock::new();
+    PATTERNS
+        .get_or_init(|| {
+            use crate::npm_patterns as p;
+            Some(NpmPatterns {
+                comparator_trim: regex::Regex::new(p::COMPARATORTRIM).ok()?,
+                tilde_trim: regex::Regex::new(p::TILDETRIM).ok()?,
+                caret_trim: regex::Regex::new(p::CARETTRIM).ok()?,
+                tilde: regex::Regex::new(p::TILDE).ok()?,
+                caret: regex::Regex::new(p::CARET).ok()?,
+                xrange: regex::Regex::new(p::XRANGE).ok()?,
+                hyphen: regex::Regex::new(p::HYPHENRANGE).ok()?,
+            })
+        })
+        .as_ref()
 }
 
 impl NpmRange {
@@ -138,22 +107,20 @@ impl NpmRange {
         if input.len() > 256 {
             return None;
         }
-        // Apply npm's metadata and whitespace steps only to branches with tildes.
-        let normalized = if input.contains('~') {
-            normalize_tildes(input)?
-        } else {
-            input.to_owned()
-        };
+        let patterns = npm_patterns()?;
+        let normalized = input
+            .split(|ch: char| (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut alternatives = Vec::new();
         for branch in normalized.split("||") {
-            let tokens: Vec<_> = branch
-                .split(|ch: char| (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}')
-                .filter(|token| !token.is_empty())
-                .collect();
-            for pair in tokens.windows(2) {
-                if pair[1] != "-" {
-                    continue;
-                }
-                let left = pair[0].trim_start_matches(['v', '=']);
+            let branch = npm_strip_build(branch.trim_matches(' '));
+            if let Some(captures) = patterns.hyphen.captures(&branch) {
+                let left = captures
+                    .get(1)?
+                    .as_str()
+                    .trim_start_matches(['v', '=', ' ']);
                 let base = left.split(['-', '+']).next()?;
                 let mut wildcard = false;
                 for part in base.split('.') {
@@ -166,9 +133,42 @@ impl NpmRange {
                         return None;
                     }
                 }
+                let right = captures
+                    .get(7)?
+                    .as_str()
+                    .trim_start_matches(['v', '=', ' ']);
+                alternatives.push(format!("{left} - {right}"));
+                continue;
             }
+            let branch = patterns
+                .comparator_trim
+                .replace_all(&branch, "${1}${2}${3}");
+            let branch = patterns.tilde_trim.replace_all(&branch, "${1}~");
+            let branch = patterns.caret_trim.replace_all(&branch, "${1}^");
+            // The evaluator accepts extra operator prefixes. Require npm's
+            // anchored grammar for every comparator before passing it onward.
+            let mut comparators = Vec::new();
+            for token in branch.split(' ').filter(|token| !token.is_empty()) {
+                if !patterns.tilde.is_match(token)
+                    && !patterns.caret.is_match(token)
+                    && !patterns.xrange.is_match(token)
+                {
+                    return None;
+                }
+                // npm accepts any v/= version prefix; remove it after grammar
+                // validation so the evaluator sees an equivalent partial version.
+                let operator = ["~>", ">=", "<=", "~", "^", ">", "<", "="]
+                    .into_iter()
+                    .find(|operator| token.starts_with(operator))
+                    .unwrap_or("");
+                let version = token[operator.len()..].trim_start_matches(['v', '=']);
+                comparators.push(format!("{operator}{version}"));
+            }
+            alternatives.push(comparators.join(" "));
         }
-        js_semver::Range::parse(&normalized).ok().map(Self)
+        js_semver::Range::parse(&alternatives.join(" || "))
+            .ok()
+            .map(Self)
     }
 
     fn matches(&self, published: &str) -> bool {

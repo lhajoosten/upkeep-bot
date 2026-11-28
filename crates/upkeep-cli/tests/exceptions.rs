@@ -202,6 +202,12 @@ fn npm_exceptions_validate_ranges_and_keep_exact_publication_spelling() {
     };
     assert!(!run("block: '>=1.0.2 <2.0.zz'").status.success());
     assert!(!run("block: '1.2 - 2.3 >=2'").status.success());
+    assert!(!run("block: '~1.2.3 || >= +foo >1.0.0'").status.success());
+    assert!(
+        !run("block: '~1.2.3 || 2.1.5 +build - 2.2'")
+            .status
+            .success()
+    );
     assert!(!run("block: '1.x.3 - 2'").status.success());
     assert!(!run("block: '~=>1.2.3'").status.success());
     for range in [
