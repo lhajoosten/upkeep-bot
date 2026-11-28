@@ -31,6 +31,7 @@ def wheel(index, name, version):
 
 def inspect_azure(delivery, target, source, base, repo):
     requests = []
+    prefix = "/{organization}/{project_id}/_apis/git/repositories/{repository_id}/".format(**target)
 
     class Azure(http.server.BaseHTTPRequestHandler):
         head = base
@@ -48,17 +49,24 @@ def inspect_azure(delivery, target, source, base, repo):
             pr = {"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}
             if Azure.fork:
                 pr["forkSource"] = {"repository": {"id": "foreign"}}
-            if url.path.endswith("/refs"):
+            if url.path == prefix + "refs":
                 name = "refs/" + query["filter"][0]
                 data = {"value": [{"name": name, "objectId": self.head if name == "refs/heads/main" else Azure.source_head}]}
-            elif url.path.endswith("/pullrequests"):
+            elif url.path == prefix + "pullrequests":
+                if any(query.get(key) != [value] for key, value in (
+                    ("searchCriteria.sourceRefName", source),
+                    ("searchCriteria.targetRefName", "refs/heads/main"),
+                    ("searchCriteria.status", "active"),
+                )):
+                    self.send_error(400)
+                    return
                 data = {"value": [pr]}
-            elif url.path.endswith("/pullrequests/17"):
+            elif url.path == prefix + "pullrequests/17":
                 data = pr
-            elif url.path.endswith("/iterations"):
+            elif url.path == prefix + "pullrequests/17/iterations":
                 data = {"value": [{"id": 1, "sourceRefCommit": {"commitId": "b" * 40}},
                                   {"id": 2, "sourceRefCommit": {"commitId": Azure.iteration_head}}]}
-            elif url.path.endswith("/iterations/2/statuses"):
+            elif url.path == prefix + "pullrequests/17/iterations/2/statuses":
                 data = {"value": [{"id": 3, "context": {"name": "future"}, "state": "newState"},
                                   {"id": 1, "context": {"name": "build", "genre": "CI"}, "state": "failed"},
                                   {"id": 2, "context": {"name": "test"}, "state": "pending"}]}
@@ -72,7 +80,7 @@ def inspect_azure(delivery, target, source, base, repo):
                 return
             body = json.dumps(data).encode()
             self.send_response(200)
-            if Azure.continuation and url.path.endswith("/iterations"):
+            if Azure.continuation and url.path == prefix + "pullrequests/17/iterations":
                 self.send_header("x-ms-continuationtoken", "more")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -114,8 +122,10 @@ def inspect_azure(delivery, target, source, base, repo):
             assert paginated.returncode == 5 and "paginated" in paginated.stderr
             Azure.continuation = False
             Azure.head = "f" * 40
+            requests.clear()
             changed = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
             assert changed.returncode == 5 and "base advanced" in changed.stderr
+            assert [path for path, _, _ in requests] == [prefix + "refs"]
         finally:
             server.shutdown()
             thread.join()
