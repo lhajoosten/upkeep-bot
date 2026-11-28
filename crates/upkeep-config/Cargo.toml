@@ -12,8 +12,8 @@ workspace = true
 [dependencies]
 jiff.workspace = true
 node-semver.workspace = true
+js-semver.workspace = true
 pep508_rs.workspace = true
-semver.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 thiserror.workspace = true

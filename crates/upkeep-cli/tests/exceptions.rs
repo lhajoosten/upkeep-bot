@@ -201,6 +201,28 @@ fn npm_exceptions_validate_ranges_and_keep_exact_publication_spelling() {
             .unwrap()
     };
     assert!(!run("block: '>=1.0.2 <2.0.zz'").status.success());
+    assert!(!run("block: '1.2 - 2.3 >=2'").status.success());
+    assert!(!run("block: '1.x.3 - 2'").status.success());
+    let wildcard = run("block: '>*.x'");
+    assert!(wildcard.status.success());
+    let plan: Value = serde_json::from_slice(&wildcard.stdout).unwrap();
+    assert!(
+        plan["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["policy"] == "propose")
+    );
+    let wildcard = run("block: '<=*.*'");
+    assert!(wildcard.status.success());
+    let plan: Value = serde_json::from_slice(&wildcard.stdout).unwrap();
+    assert!(
+        plan["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["policy"] == "skip")
+    );
     let empty = run("block: '>=2 <2'");
     assert!(empty.status.success());
     let plan: Value = serde_json::from_slice(&empty.stdout).unwrap();

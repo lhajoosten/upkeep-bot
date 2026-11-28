@@ -27,161 +27,44 @@ enum Constraint {
     NpmPin(String),
 }
 
-// Keep the comparator sets separate: node-semver merges disjoint bounds as a union
-// and accepts unrecognized tokens. npm requires an AND within each OR branch.
+// js-semver 1.0.2 differs from npm for a hyphen's left endpoint when a
+// wildcard component is followed by a numeric component (e.g. 1.x.3 - 2).
+// Reject that narrow syntax until the upstream parser supports it.
 #[derive(Debug)]
-struct NpmRange(Vec<NpmBranch>);
-
-#[derive(Debug)]
-struct NpmBranch {
-    comparators: Vec<Option<node_semver::Range>>,
-    prereleases: Vec<node_semver::Version>,
-}
-
-// Validate a node-semver partial version without accepting its loose garbage parser.
-fn npm_partial(input: &str) -> Option<Option<node_semver::Version>> {
-    let input = input.strip_prefix('v').unwrap_or(input);
-    let (base, suffix) = input
-        .find(['-', '+'])
-        .map_or((input, ""), |i| input.split_at(i));
-    let pieces: Vec<_> = base.split('.').collect();
-    if pieces.is_empty() || pieces.len() > 3 {
-        return None;
-    }
-    let mut wildcard = false;
-    let mut nums = Vec::new();
-    for piece in pieces {
-        if matches!(piece, "x" | "X" | "*") {
-            wildcard = true;
-            nums.push("0");
-        } else if !wildcard
-            && !piece.is_empty()
-            && piece.bytes().all(|b| b.is_ascii_digit())
-            && (piece.len() == 1 || !piece.starts_with('0'))
-            && piece
-                .parse::<u64>()
-                .is_ok_and(|n| n <= 9_007_199_254_740_991)
-        {
-            nums.push(piece);
-        } else {
-            return None;
-        }
-    }
-    if !suffix.is_empty() && (wildcard || nums.len() != 3) {
-        return None;
-    }
-    while nums.len() < 3 {
-        nums.push("0");
-    }
-    let normalized = format!("{}.{}.{}{}", nums[0], nums[1], nums[2], suffix);
-    let parsed = semver::Version::parse(&normalized).ok()?;
-    if parsed.pre.is_empty() {
-        Some(None)
-    } else {
-        Some(Some(node_semver::Version::parse(normalized).ok()?))
-    }
-}
+struct NpmRange(js_semver::Range);
 
 impl NpmRange {
     fn parse(input: &str) -> Option<Self> {
-        if input.len() > 1024 {
+        if input.len() > 256 {
             return None;
         }
-        let mut branches = Vec::new();
         for branch in input.split("||") {
             let tokens: Vec<_> = branch.split_whitespace().collect();
-            let mut comparators = Vec::new();
-            let mut prereleases = Vec::new();
-            let mut i = 0;
-            while i < tokens.len() {
-                let mut token = tokens[i].to_owned();
-                i += 1;
-                if matches!(
-                    token.as_str(),
-                    ">" | ">=" | "<" | "<=" | "=" | "~" | "~>" | "^"
-                ) {
-                    token.push_str(tokens.get(i)?);
-                    i += 1;
+            for pair in tokens.windows(2) {
+                if pair[1] != "-" {
+                    continue;
                 }
-                let prefix = [">=", "<=", "~>", ">", "<", "=", "~", "^"]
-                    .into_iter()
-                    .find(|p| token.starts_with(p))
-                    .unwrap_or("");
-                if let Some(v) = npm_partial(&token[prefix.len()..])? {
-                    prereleases.push(v);
-                }
-                if tokens.get(i) == Some(&"-") {
-                    if !prefix.is_empty() {
+                let left = pair[0].trim_start_matches(['v', '=']);
+                let base = left.split(['-', '+']).next()?;
+                let mut wildcard = false;
+                for part in base.split('.') {
+                    if matches!(part, "x" | "X" | "*") {
+                        wildcard = true;
+                    } else if wildcard
+                        && !part.is_empty()
+                        && part.bytes().all(|b| b.is_ascii_digit())
+                    {
                         return None;
                     }
-                    let end = *tokens.get(i + 1)?;
-                    if let Some(v) = npm_partial(end)? {
-                        prereleases.push(v);
-                    }
-                    token = format!("{token} - {end}");
-                    i += 2;
                 }
-                // node-semver interprets <=1.2 as <=1.2.0; npm includes all 1.2.x.
-                if prefix == "<=" && !token.contains(" - ") {
-                    let partial = token[prefix.len()..].trim_start_matches('v');
-                    let parts: Vec<_> = partial.split('.').collect();
-                    let numeric = parts
-                        .iter()
-                        .take_while(|p| !matches!(**p, "x" | "X" | "*"))
-                        .count();
-                    if numeric < 3 && numeric > 0 {
-                        let major = parts[0].parse::<u64>().ok()?;
-                        let upper = if numeric == 1 {
-                            format!("{}.0.0-0", major + 1)
-                        } else {
-                            format!("{}.{}.0-0", major, parts[1].parse::<u64>().ok()? + 1)
-                        };
-                        token = format!("<{upper}");
-                    }
-                }
-                if prefix == "~>" {
-                    token = format!("~{}", &token[2..]);
-                }
-                if !token.contains(" - ") {
-                    let operand = token
-                        .strip_prefix(prefix)
-                        .unwrap_or(&token)
-                        .trim_start_matches('v');
-                    if matches!(operand, "*" | "x" | "X") {
-                        token = if matches!(prefix, ">" | "<") {
-                            "<0.0.0-0"
-                        } else {
-                            "*"
-                        }
-                        .to_owned();
-                    } else if prefix == "=" {
-                        token = operand.to_owned();
-                    }
-                }
-                comparators.push(node_semver::Range::parse(&token).ok());
             }
-            branches.push(NpmBranch {
-                comparators,
-                prereleases,
-            });
         }
-        Some(Self(branches))
+        js_semver::Range::parse(input).ok().map(Self)
     }
 
-    fn matches(&self, version: &node_semver::Version) -> bool {
-        let Ok(exact) = node_semver::Range::parse(version.to_string()) else {
-            return false;
-        };
-        self.0.iter().any(|branch| {
-            (!version.is_prerelease()
-                || branch.prereleases.iter().any(|v| {
-                    (v.major, v.minor, v.patch) == (version.major, version.minor, version.patch)
-                }))
-                && branch
-                    .comparators
-                    .iter()
-                    .all(|r| r.as_ref().is_some_and(|r| r.allows_any(&exact)))
-        })
+    fn matches(&self, published: &str) -> bool {
+        // If the publication cannot be interpreted by this parser, do not propose it.
+        js_semver::Version::parse(published).map_or(true, |version| self.0.satisfies(&version))
     }
 }
 
@@ -225,9 +108,9 @@ impl PackageException {
     }
 
     /// Whether the exception restricts the npm publication, before considering expiry.
-    pub fn restricts_npm(&self, version: &node_semver::Version, published: &str) -> bool {
+    pub fn restricts_npm(&self, _version: &node_semver::Version, published: &str) -> bool {
         match &self.constraint {
-            Constraint::NpmRange(range) => range.matches(version),
+            Constraint::NpmRange(range) => range.matches(published),
             Constraint::NpmPin(pin) => pin != published,
             _ => false,
         }
@@ -383,11 +266,7 @@ mod npm_range_tests {
             ("~1.2.3", "1.3.0", false),
         ] {
             let r = NpmRange::parse(range).unwrap();
-            assert_eq!(
-                r.matches(&node_semver::Version::parse(version).unwrap()),
-                expected,
-                "{range} / {version}"
-            );
+            assert_eq!(r.matches(version), expected, "{range} / {version}");
         }
         for range in [
             ">=1.0.2 <2.0.zz",
@@ -441,7 +320,7 @@ mod npm_range_tests {
             let range_parsed = NpmRange::parse(range).unwrap();
             for (version, expected) in versions.iter().zip(expected.bytes()) {
                 assert_eq!(
-                    range_parsed.matches(&node_semver::Version::parse(version).unwrap()),
+                    range_parsed.matches(version),
                     expected == b'1',
                     "{range} / {version}"
                 );
@@ -563,7 +442,7 @@ mod npm_range_tests {
                 continue;
             };
             for (v, x) in vs.iter().zip(e.bytes()) {
-                let actual = rng.matches(&node_semver::Version::parse(v).unwrap());
+                let actual = rng.matches(v);
                 if actual != (x == b'1') {
                     eprintln!("{r} {v} expected {}", x as char);
                     failed = true;

@@ -597,6 +597,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "js-semver"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b3aefc67794613205d63d536c22cf4bd2e5311b028f49a5f6f573082f42294d"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1335,9 +1341,9 @@ name = "upkeep-config"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "js-semver",
  "node-semver",
  "pep508_rs",
- "semver",
  "serde",
  "serde-saphyr",
  "thiserror 2.0.21",
