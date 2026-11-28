@@ -1,0 +1,17 @@
+# Match a Trivy scan to dependency inventory
+
+Run Trivy from the repository root using your approved scanner and database. This example was exercised with Trivy 0.76.2 and an existing vulnerability database. The shell runs Upkeep only if the scan succeeds.
+
+```sh
+trivy fs --skip-db-update --offline-scan --disable-telemetry --skip-version-check \
+  --scanners vuln --list-all-pkgs --format json --output /tmp/upkeep-trivy.json . &&
+upkeep advisories --path . --report /tmp/upkeep-trivy.json
+```
+
+Using a cached database keeps this example offline. Its update time determines the advisories available for detection. Keep the scanner configuration, database timestamp and scan exit status with the original report.
+
+The command reads a schema 2 filesystem report of at most 16 MiB. It joins each npm or uv result to its repository-relative lockfile, package name and installed version. Results identify uniquely matched direct and transitive installations. Multiple installed copies matching a finding produce an ambiguous result. Python names and versions use Python packaging rules.
+
+JSON includes the scanner version when supplied, a SHA-256 digest of the input report, and digests of the local manifests and lockfiles. Findings are ordered by severity. Each includes the advisory ID, installation location when known, and the scanner's reported fix versions. An empty fix list means the scanner supplied no fix.
+
+Exit 0 means the import matched all supported lockfile targets, found each inventoried package/version in the scanner's package lists, and matched every imported finding to one installation. It also applies when findings exist. Missing targets, incomplete inventory or ambiguous matches produce partial JSON and exit 4. Invalid reports fail before a summary is emitted. Coverage describes the supplied report and current inventory. Scanner freshness, filters and successful scan execution are properties of the producing job. Registry eligibility, post-update rescanning and automated remediation are tracked in issue #25.

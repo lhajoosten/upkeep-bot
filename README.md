@@ -60,6 +60,9 @@ Run `upkeep plan --path . --format json` for a read-only JSON preview using the 
 
 Run `upkeep inventory --path .` to report declarations together with resolutions from adjacent npm package-lock v2/v3 files and single-project Python uv.lock files. Each resolved package includes its installation location, version and matching root declarations. Missing, stale, unsupported and unreadable lockfiles leave diagnostics and exit 4. Local inventory never invokes npm.
 
+Use `upkeep advisories --path . --report trivy.json` to match a completed Trivy filesystem scan to the local lockfiles. The JSON lists findings by severity, identifies direct and transitive matches, and retains reported fixes. Missing coverage or ambiguous matches exit 4. [Advisory report input and output](docs/advisories.md)
+
+
 Plans use verified adjacent lockfile records as resolution baselines. An eligible version inside a range produces a lockfile-only candidate. An exact pin change identifies both the manifest and lockfile. JSON records include the owning lockfile, installation location, SHA-256 hashes of the input files and the Git checkout revision when available. Plain directories still support local preview.
 
 Use `upkeep prepare` to produce a verified local Git patch from an individually proposed update. See [local change preparation](docs/preparation.md) for the isolated runner, required cache and rollback behavior.
