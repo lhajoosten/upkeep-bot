@@ -141,3 +141,148 @@ fn duplicate_installations_do_not_guess_a_remediation_location() {
     assert_eq!(out["findings"][0]["match_status"], "ambiguous");
     assert!(out["findings"][0]["location"].is_null());
 }
+
+#[test]
+fn plan_matches_reported_fixes_to_eligible_registry_versions_and_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0","other":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let lock = json!({"lockfileVersion":3,"packages":{"":{"dependencies":{"tool":"1.0.0","other":"1.0.0"}},"node_modules/tool":{"version":"1.0.0"},"node_modules/other":{"version":"1.0.0"}}});
+    fs::write(dir.path().join("package-lock.json"), lock.to_string()).unwrap();
+    let finding = |id: &str, fix: &str| json!({"VulnerabilityID":id,"PkgName":"tool","InstalledVersion":"1.0.0","Severity":"HIGH","FixedVersion":fix});
+    let mut report = json!({"ArtifactType":"filesystem","SchemaVersion":2,"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Type":"npm","Packages":[{"Name":"tool","Version":"1.0.0"},{"Name":"other","Version":"1.0.0"}],"Vulnerabilities":[finding("A-1","1.0.1, 1.0.2, 2.0.0"),finding("B-1","1.0.1, 1.0.4"),finding("C-1",""),finding("D-1","1.0.3+patched")]}]});
+    let versions = ["1.0.1", "1.0.2", "1.0.3", "1.0.4", "2.0.0"];
+    let mut metadata = json!({"name":"tool","versions":{},"time":{}});
+    for v in versions {
+        metadata["versions"][v] = json!({"version":v});
+        metadata["time"][v] = json!(if v == "1.0.4" {
+            "2025-01-01T00:00:00Z"
+        } else {
+            "2024-01-01T00:00:00Z"
+        });
+    }
+    let catalog = json!({"npm":{"tool":metadata}});
+    let run = |report: &Value, code: i32| {
+        fs::write(dir.path().join("report.json"), report.to_string()).unwrap();
+        let reply = cargo_bin_cmd!("upkeep")
+            .current_dir(dir.path())
+            .args([
+                "plan",
+                "--trivy-report",
+                "report.json",
+                "--stdin",
+                "--format",
+                "json",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+                "--minimum-days",
+                "1",
+            ])
+            .write_stdin(catalog.to_string())
+            .assert()
+            .code(code);
+        serde_json::from_slice::<Value>(&reply.get_output().stdout).unwrap()
+    };
+    let plan = run(&report, 0);
+    let rows = plan["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["policy"], "report");
+    assert_eq!(rows[1]["target"], "1.0.2");
+    assert_eq!(rows[0]["target"], "1.0.1");
+    assert_eq!(rows[0]["reported_fix_for"], json!(["A-1", "B-1"]));
+    assert_eq!(
+        plan["advisory_assessment"]["findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    report["Results"][0]["Packages"] = json!([]);
+    let stale = run(&report, 4);
+    assert_eq!(stale["entries"], json!([]));
+    assert_eq!(stale["advisory_assessment"]["complete"], false);
+}
+
+#[test]
+fn advisory_plan_preserves_python_constraints_and_published_version_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        include_bytes!("../../../tests/fixtures/inventory/uv-partitions/pyproject.toml"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("uv.lock"),
+        include_bytes!("../../../tests/fixtures/inventory/uv-partitions/uv.lock"),
+    )
+    .unwrap();
+    let input = json!({"ArtifactType":"repository","SchemaVersion":2,"Results":[{"Target":"uv.lock","Class":"lang-pkgs","Type":"uv","Packages":[{"Name":"widget","Version":"1.2.3"},{"Name":"widget","Version":"2.1.0"}],"Vulnerabilities":[{"VulnerabilityID":"TEST-1","PkgName":"Widget","InstalledVersion":"1.2.3","Severity":"HIGH","FixedVersion":"1.2.4, 3.0"}]}]});
+    fs::write(dir.path().join("trivy.json"), input.to_string()).unwrap();
+    let upload = json!([{"yanked":false,"upload_time_iso_8601":"2020-01-01T00:00:00Z"}]);
+    let catalog = json!({"pypi":{"widget":{"info":{"name":"widget"},"releases":{"01.2.4":upload,"1.2.5":upload,"3.0":upload}}}});
+    let run = cargo_bin_cmd!("upkeep")
+        .current_dir(dir.path())
+        .args([
+            "plan",
+            "--trivy-report",
+            "trivy.json",
+            "--stdin",
+            "--format",
+            "json",
+        ])
+        .write_stdin(catalog.to_string())
+        .assert()
+        .success();
+    let plan: Value = serde_json::from_slice(&run.get_output().stdout).unwrap();
+    let entries = plan["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["target"], "01.2.4");
+    assert_eq!(entries[0]["footprint"], "lockfile_only");
+    assert_eq!(entries[0]["reported_fix_for"], json!(["TEST-1"]));
+}
+
+#[test]
+fn affected_second_installation_keeps_multi_version_declaration_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        "[project]\nname='partition-test'\nversion='0.1.0'\ndependencies=['widget>=1']\n",
+    )
+    .unwrap();
+    let original = include_str!("../../../tests/fixtures/inventory/uv-partitions/uv.lock");
+    let (prefix, rest) = original.split_once("requires-dist = [").unwrap();
+    let (_, suffix) = rest.split_once("\n]").unwrap();
+    fs::write(
+        dir.path().join("uv.lock"),
+        format!("{prefix}requires-dist = [{{ name='widget', specifier='>=1' }}]{suffix}"),
+    )
+    .unwrap();
+    let report = json!({"ArtifactType":"filesystem","SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Type":"uv","Target":"uv.lock","Packages":[{"Name":"widget","Version":"1.2.3"},{"Name":"widget","Version":"2.1.0"}],"Vulnerabilities":[{"VulnerabilityID":"TEST-2","PkgName":"widget","InstalledVersion":"2.1.0","Severity":"HIGH","FixedVersion":"2.1.1"}]}]});
+    fs::write(dir.path().join("trivy.json"), report.to_string()).unwrap();
+    let run = cargo_bin_cmd!("upkeep")
+        .current_dir(dir.path())
+        .args([
+            "plan",
+            "--trivy-report",
+            "trivy.json",
+            "--stdin",
+            "--format",
+            "json",
+        ])
+        .write_stdin("{}")
+        .assert()
+        .code(4);
+    let plan: Value = serde_json::from_slice(&run.get_output().stdout).unwrap();
+    assert_eq!(plan["advisory_assessment"]["complete"], true);
+    assert_eq!(plan["complete"], false);
+    assert_eq!(plan["entries"][0]["action"], "incomplete");
+    assert!(
+        plan["entries"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("multiple locked installations")
+    );
+}

@@ -69,7 +69,7 @@ struct Vulnerability {
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "UPPERCASE")]
-enum Severity {
+pub(super) enum Severity {
     Critical,
     High,
     Medium,
@@ -78,9 +78,10 @@ enum Severity {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Version {
+pub(super) enum Version {
     Python(PythonVersion),
-    Npm(node_semver::Version),
+    // npm build metadata identifies a distinct publication even with equal precedence.
+    Npm(String),
 }
 fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Failure> {
     if value.len() > 256
@@ -95,7 +96,9 @@ fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Failure> {
     }
     let parsed = match ecosystem {
         Ecosystem::Python => value.parse().ok().map(Version::Python),
-        Ecosystem::Npm => node_semver::Version::parse(value).ok().map(Version::Npm),
+        Ecosystem::Npm => node_semver::Version::parse(value)
+            .ok()
+            .map(|v| Version::Npm(v.to_string())),
     };
     parsed.ok_or_else(|| Failure::new(4, "invalid package version in advisory evidence"))
 }
@@ -219,12 +222,68 @@ fn inspect_result(
     Ok(())
 }
 
-pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
-    let bytes = read(&args.report, 16 * 1024 * 1024)?;
+#[derive(Serialize)]
+pub(super) struct Assessment {
+    pub(super) complete: bool,
+    scanner_version: Option<String>,
+    pub(super) report_sha256: String,
+    findings: BTreeSet<Finding>,
+    diagnostics: Vec<serde_json::Value>,
+}
+
+pub(super) type AdvisoryIds = BTreeMap<String, Severity>;
+pub(super) type Fixes = BTreeMap<Version, AdvisoryIds>;
+type Locations = BTreeMap<PathBuf, BTreeMap<String, Fixes>>;
+
+impl Assessment {
+    /// Index reported fixes by their unique installation within a particular lockfile.
+    pub(super) fn direct_fixes(&self) -> Result<Locations, Failure> {
+        let mut index = Locations::new();
+        for finding in self.findings.iter().filter(|f| f.match_status == "direct") {
+            let Some(location) = &finding.location else {
+                continue;
+            };
+            let ecosystem = if finding.lockfile.ends_with("uv.lock") {
+                Ecosystem::Python
+            } else {
+                Ecosystem::Npm
+            };
+            let versions = index
+                .entry(finding.lockfile.clone())
+                .or_default()
+                .entry(location.clone())
+                .or_default();
+            for fix in &finding.reported_fixes {
+                versions
+                    .entry(version(ecosystem, fix)?)
+                    .or_default()
+                    .entry(finding.advisory.clone())
+                    .and_modify(|severity| *severity = (*severity).min(finding.severity))
+                    .or_insert(finding.severity);
+            }
+        }
+        Ok(index)
+    }
+
+    pub(super) fn finding_count(&self) -> usize {
+        self.findings.len()
+    }
+}
+
+pub(super) fn assess(
+    path: &Path,
+    inventory: &upkeep_core::Inventory,
+) -> Result<Assessment, Failure> {
+    let bytes = read(path, 16 * 1024 * 1024)?;
     let report: Report =
         serde_json::from_slice(&bytes).map_err(|_| Failure::new(4, "invalid Trivy JSON report"))?;
-    if report.schema_version != 2 || report.artifact_type != "filesystem" {
-        return Err(Failure::new(4, "expected Trivy schema 2 filesystem report"));
+    if report.schema_version != 2
+        || !matches!(report.artifact_type.as_str(), "filesystem" | "repository")
+    {
+        return Err(Failure::new(
+            4,
+            "expected Trivy schema 2 filesystem or repository report",
+        ));
     }
     let scanner_version = report.trivy.and_then(|scanner| scanner.version);
     if let Some(value) = &scanner_version
@@ -232,7 +291,6 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     {
         return Err(Failure::new(4, "invalid Trivy scanner version"));
     }
-    let inventory = local_inventory(&args.path, config.as_deref())?;
     let mut installed = BTreeMap::new();
     for lock in &inventory.lockfiles {
         installed.insert(lock.as_path(), Vec::new());
@@ -282,18 +340,39 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             serde_json::json!({ "lockfile": lockfile, "code": code })
         })
         .collect();
-    let result = serde_json::json!({
-        "complete": complete, "inventory_complete": inventory.complete(),
-        "scanner_version": scanner_version, "report_sha256": digest_bytes(&bytes),
-        "inputs": inventory.input_sha256, "findings": findings, "diagnostics": diagnostics,
-        "discovery_diagnostics": inventory.discovery.diagnostics,
-        "inventory_diagnostics": inventory.diagnostics,
-    });
+    Ok(Assessment {
+        complete,
+        scanner_version,
+        report_sha256: digest_bytes(&bytes),
+        findings,
+        diagnostics,
+    })
+}
+
+pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
+    let inventory = local_inventory(&args.path, config.as_deref())?;
+    let assessment = assess(&args.report, &inventory)?;
+    #[derive(Serialize)]
+    struct Output<'a> {
+        #[serde(flatten)]
+        assessment: &'a Assessment,
+        inventory_complete: bool,
+        inputs: &'a BTreeMap<PathBuf, String>,
+        discovery_diagnostics: &'a [upkeep_core::Diagnostic],
+        inventory_diagnostics: &'a [upkeep_core::InventoryDiagnostic],
+    }
+    let result = Output {
+        assessment: &assessment,
+        inventory_complete: inventory.complete(),
+        inputs: &inventory.input_sha256,
+        discovery_diagnostics: &inventory.discovery.diagnostics,
+        inventory_diagnostics: &inventory.diagnostics,
+    };
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &result)
         .map_err(|_| Failure::new(1, "cannot write advisory report"))?;
     writeln!(out).map_err(|_| Failure::new(1, "cannot write advisory report"))?;
-    if complete {
+    if assessment.complete {
         Ok(())
     } else {
         Err(Failure::new(
