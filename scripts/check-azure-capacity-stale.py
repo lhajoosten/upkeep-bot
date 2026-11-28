@@ -334,7 +334,8 @@ with tempfile.TemporaryDirectory() as tmp:
             prior_writes = list(state['posts'])
             set_limit(None)
             forked_retry = publish()
-            assert forked_retry[0] == 5 and state['posts'] == prior_writes, forked_retry
+            assert forked_retry[0] == 5 and 'history includes a fork' in forked_retry[1], forked_retry
+            assert state['posts'] == prior_writes, state['posts']
             del state['prs'][0]['forkSource']
             set_limit(1)
             state['count_visibility'] = []
