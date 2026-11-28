@@ -265,6 +265,40 @@ impl Assessment {
         Ok(index)
     }
 
+    pub(super) fn verified_targets(
+        &self,
+        lockfile: &Path,
+        dep: &upkeep_core::Dependency,
+        baseline: &str,
+        target: &str,
+    ) -> Result<BTreeSet<&str>, Failure> {
+        let baseline = version(dep.ecosystem, baseline)?;
+        let target = version(dep.ecosystem, target)?;
+        let mut ids = BTreeSet::new();
+        for finding in self
+            .findings
+            .iter()
+            .filter(|f| f.lockfile == lockfile && f.name == dep.name && f.match_status == "direct")
+        {
+            if version(dep.ecosystem, &finding.installed_version)? == baseline {
+                for fix in &finding.reported_fixes {
+                    if version(dep.ecosystem, fix)? == target {
+                        ids.insert(finding.advisory.as_str());
+                    }
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn remaining(&self, lockfile: &Path, name: &str) -> BTreeSet<String> {
+        self.findings
+            .iter()
+            .filter(|f| f.lockfile == lockfile && f.name == name)
+            .map(|f| f.advisory.clone())
+            .collect()
+    }
+
     pub(super) fn finding_count(&self) -> usize {
         self.findings.len()
     }

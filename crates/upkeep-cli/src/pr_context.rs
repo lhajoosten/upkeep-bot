@@ -11,6 +11,8 @@ use upkeep_core::Dependency;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Prepared {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<SecurityEvidence>,
     #[serde(default)]
     pub files: std::collections::BTreeMap<PathBuf, FileEvidence>,
     pub schema_version: u32,
@@ -19,6 +21,25 @@ pub(super) struct Prepared {
     pub resolver_image: String,
     pub update_group: Option<String>,
     pub updates: Vec<Member>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct SecurityEvidence {
+    pub scanner_image: String,
+    pub planning_report_sha256: String,
+    pub before_sha256: String,
+    pub after_sha256: String,
+    pub checks: Vec<Remediation>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Remediation {
+    pub package: String,
+    pub lockfile: PathBuf,
+    pub baseline: String,
+    pub target: String,
+    pub cleared: std::collections::BTreeSet<String>,
+    pub remaining: std::collections::BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,12 +220,47 @@ pub(super) fn render(args: &Args) -> Result<(Prepared, String, String), Failure>
         code(&report.patch_sha256)
     );
     let title = expand(&template.title, &[("summary", &summary)])?;
-    let body = expand(
+    let mut body = expand(
         &template.body,
         &[("updates", &updates), ("validation", &validation)],
     )?;
     if title.trim().is_empty() || title.chars().any(char::is_control) || body.trim().is_empty() {
         return Err(Failure::new(5, "invalid rendered title or body"));
+    }
+    if let Some(evidence) = &report.security {
+        use std::fmt::Write as _;
+        for check in &evidence.checks {
+            let ids = check
+                .cleared
+                .iter()
+                .map(|id| code(id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(
+                body,
+                "\n\nRescan of {} in {} at {} cleared {}.",
+                code(&check.package),
+                code(&check.lockfile.to_string_lossy()),
+                code(&check.target),
+                ids
+            );
+            if !check.remaining.is_empty() {
+                let ids = check
+                    .remaining
+                    .iter()
+                    .map(|id| code(id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = write!(body, " Remaining for this package: {ids}.");
+            }
+        }
+        let _ = write!(
+            body,
+            "\n\nScanner image {}. Scan report SHA-256 before {} and after {}.",
+            code(&evidence.scanner_image),
+            code(&evidence.before_sha256),
+            code(&evidence.after_sha256)
+        );
     }
     Ok((report, title, body))
 }

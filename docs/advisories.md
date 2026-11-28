@@ -14,7 +14,7 @@ The command reads a schema 2 filesystem or repository report of at most 16 MiB. 
 
 JSON includes the scanner version when supplied, a SHA-256 digest of the input report, and digests of the local manifests and lockfiles. Findings are ordered by severity. Each includes the advisory ID, installation location when known, and the scanner's reported fix versions. The `fix_evidence` field distinguishes reported versions, no reported fix and incomplete evidence. An unrecognized fix leaves the finding visible, retains any parseable versions and marks the import incomplete.
 
-Exit 0 means the import matched all supported lockfile targets, found each inventoried package/version in the scanner's package lists, and matched every imported finding to one installation. It also applies when findings exist. Missing targets, incomplete inventory or ambiguous matches produce partial JSON and exit 4. Scanner matching issues appear in `diagnostics`. The `discovery_diagnostics` and `inventory_diagnostics` arrays identify affected local paths and explain manifest and lockfile problems. Invalid reports fail before a summary is emitted. Coverage describes the supplied report and current inventory. Scanner freshness, filters and successful scan execution are properties of the producing job. Post-update rescanning and automated remediation delivery are tracked in issue #25.
+Exit 0 means the import matched all supported lockfile targets, found each inventoried package/version in the scanner's package lists, and matched every imported finding to one installation. It also applies when findings exist. Missing targets, incomplete inventory or ambiguous matches produce partial JSON and exit 4. Scanner matching issues appear in `diagnostics`. The `discovery_diagnostics` and `inventory_diagnostics` arrays identify affected local paths and explain manifest and lockfile problems. Invalid reports fail before a summary is emitted. Coverage describes the supplied report and current inventory. Scanner freshness, filters and successful scan execution are properties of the producing job. Direct remediation verification is described below. Transitive remediation remains tracked in issue #25.
 
 ## Plan registry-backed candidates
 
@@ -24,4 +24,20 @@ upkeep plan --path . --trivy-report /tmp/upkeep-trivy.json --format json
 
 The planner checks scan coverage against the same inventory used for resolution. If coverage is incomplete, it emits the diagnostics, leaves the candidate list empty and exits 4. For each uniquely matched direct installation, it looks up explicitly reported fix versions in the registry and applies the ordinary constraint, release-age, prerelease and update policies. Use `--stdin` for a recorded registry catalog. Unaffected packages need no registry lookup.
 
-Each candidate identifies its exact registry release spelling and the advisory IDs that named it as a fix. Multiple possible targets in the same update category remain visible. Candidates permitted for proposal appear first, ranked by counts of critical, high, medium, low and unknown findings, in that order. The plan retains the complete imported assessment, including transitive findings and advisories without fixes, for manual triage. A scanner fix list can contain several release lines. The planner requires an explicitly listed release and leaves verification of the selected update to the resolver and a fresh scan.
+Each candidate identifies its exact registry release spelling and the advisory IDs that named it as a fix. Multiple possible targets in the same update category remain visible. Candidates permitted for proposal appear first, ranked by counts of critical, high, medium, low and unknown findings, in that order. The plan retains the complete imported assessment, including transitive findings and advisories without fixes, for manual triage. A scanner fix list can contain several release lines. The planner requires an explicitly listed release and verifies the selected update during preparation.
+
+## Verify a proposed remediation
+
+An advisory plan requires a trusted local scanner image in addition to the resolver image. Supply its immutable Docker image ID. The scanner image contains the Trivy executable at `/usr/local/bin/trivy` and its readable vulnerability database and metadata at `/cache/db`. Build or refresh that image in your trusted tooling environment. The image ID identifies both the scanner and the database used for this preparation.
+
+```sh
+upkeep prepare --path . --plan /tmp/plan.json \
+  --manifest npm/package.json --group dependencies --package lodash --target 4.17.21 \
+  --resolver-image "$RESOLVER_IMAGE_ID" --resolver-cache "$OFFLINE_CACHE" \
+  --scanner-image "$SCANNER_IMAGE_ID" --delivery-report \
+  --output /tmp/update.patch > /tmp/prepared.json
+```
+
+Upkeep mounts the selected projects' original and resolved manifests and lockfiles read-only in two network-disabled scanner containers. Each run must report complete package coverage. The baseline scan must identify every selected advisory and name the chosen version as a fix. The resolved scan must clear those advisories for the package in the selected lockfile. A failed scan, stale claim or persistent finding fails preparation before it publishes the patch.
+
+The preparation receipt records the scanner image ID, the planning and verification report digests, the cleared IDs and any remaining IDs for each selected package and lockfile. Both the default and customized PR descriptions include this evidence. The ordinary Azure preview and publish commands consume the verified receipt and patch. Verification covers the selected projects and the pinned scanner database.
