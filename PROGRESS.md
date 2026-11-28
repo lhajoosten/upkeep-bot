@@ -27,3 +27,5 @@ For #25, the advisory planning mode matched the four lodash findings from the Tr
 For #27, the report-only monitor ran inside the distribution image against the mixed npm/uv fixture and live public registries. Its two registry lookups yielded two proposals. The reusable Azure job's Bash step passed local rehearsals for overlapping runs, incomplete coverage, invalid configuration, and repository and revision mismatches. The rehearsal substituted the locally built image for a registry pull. A hosted Azure schedule, approved image publication, and opt-in remediation orchestration are outstanding.
 
 The #27 local container run against the public npm and PyPI registries was repeated with networking disabled, the original evaluation instant, and a catalog captured from both registries. The two complete JSON reports were byte-identical, including all plan entries and coverage fields.
+
+The #27 Azure consumer example pins the protected provider landing commit and is covered by the local consumer and provider rehearsal. Hosted Azure authorization and scheduling remain unverified.
