@@ -1,0 +1,23 @@
+# Copy this caller into the target Azure Repos repository and set its ID below.
+trigger: none
+pr: none
+schedules:
+  - cron: '0 4 * * 1-5'
+    displayName: Weekday dependency check
+    branches:
+      include: [main]
+    always: true
+
+resources:
+  repositories:
+    - repository: upkeep
+      type: github
+      name: lhajoosten/upkeep-bot
+      endpoint: upkeep-provider-github-app
+      # Exact provider commit containing the report-only job.
+      ref: 38088a08aa6e8293669c5f48b4a6427908045b53
+
+jobs:
+  - template: /examples/azure-pipelines/templates/monitor.yml@upkeep
+    parameters:
+      repositoryId: '00000000-0000-0000-0000-000000000000'

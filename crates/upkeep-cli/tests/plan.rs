@@ -412,3 +412,22 @@ fn plans_carry_only_explicit_safe_release_note_links() {
     );
     assert!(!String::from_utf8_lossy(&plan.get_output().stdout).contains("secret"));
 }
+
+#[test]
+fn npm_exact_pin_without_lock_keeps_build_metadata_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0+07"}}"#,
+    )
+    .unwrap();
+    let catalog = json!({"npm":{"tool":{"name":"tool","versions":{"1.0.1+07":{}},"time":{"1.0.1+07":"2024-01-01T00:00:00Z"}}}});
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(dir.path())
+        .args(["plan", "--stdin", "--format", "json"])
+        .write_stdin(catalog.to_string())
+        .assert()
+        .success();
+    let plan: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(plan["entries"][0]["baseline"], "1.0.0+07");
+}

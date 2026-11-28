@@ -3,6 +3,7 @@ mod advisories;
 mod azure;
 mod feeds;
 mod inspect;
+mod monitor;
 mod plan;
 mod pr_context;
 mod prepare;
@@ -48,6 +49,8 @@ enum Command {
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
     Plan(plan::Args),
+    /// Monitor one repository and emit a report-only run summary.
+    Monitor(monitor::Args),
     /// Inventory declared and locked dependencies with resolution diagnostics in JSON.
     Inventory {
         /// Local repository root.
@@ -130,6 +133,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
         Command::RenderPr(args) => pr_context::run(args),
         Command::Prepare(args) => prepare::run(args, cli.config),
+        Command::Monitor(args) => monitor::run(args, cli.config),
         Command::Plan(args) => plan::run(args, cli.config),
         Command::Inventory { path } => {
             let inventory = local_inventory(&path, cli.config.as_deref())?;

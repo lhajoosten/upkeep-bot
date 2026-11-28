@@ -31,8 +31,26 @@ Put the target descriptor above in `.upkeep/azure.json` on the protected branch.
 3. From a trusted preparation run, use `prepare --delivery-report --output update.patch` and redirect stdout to `prepared.json`. Publish those two files as a restricted pipeline artifact named `upkeep-delivery`. The delivery report carries the full text of changed manifests and lockfiles. Set the example's pipeline resource to that producer and select the intended run on manual dispatch.
 4. The AzureCLI@3 task requests a short-lived Entra access token for Azure DevOps, resource ID `499b84ac-1321-427f-aa17-267ca6975798`. Docker passes it through the environment to Upkeep, which uses HTTPS bearer authentication. Only the runner needs Azure CLI. The container needs the two artifact files and repository settings. [Azure CLI task](https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/azure-cli-v3?view=azure-pipelines)
 
-Run the credentialed job from trusted pipeline YAML and settings. Keep access to the pipeline resource and service connection scoped to the authorized pipeline. The sample defaults to inspection. Choose `publish` explicitly to create a draft PR. Set the protected pipeline variable `UpkeepAzureBotId` to the authenticated Azure DevOps identity GUID for that service connection. This is the ID returned by Azure DevOps connection data, which is separate from the Entra application client ID. Upkeep verifies the identity before writing.
+Run the credentialed job from trusted pipeline YAML and settings. Keep access to the pipeline resource and service connection scoped to the authorized pipeline. The sample defaults to inspection. Choose `publish` and enable the target's rollout policy to create a draft PR. Set the protected pipeline variable `UpkeepAzureBotId` to the authenticated Azure DevOps identity GUID for that service connection. This is the ID returned by Azure DevOps connection data, which is separate from the Entra application client ID. Upkeep verifies the identity before writing.
 
 For publication grant the service principal **Read**, **Create branch**, **Contribute** on bot-owned branches and **Contribute to pull requests** for the target repository. Keep the base branch protected. Upkeep sends the verified files in a single commit to the deterministic source branch and creates a draft PR. After an ambiguous write response, Upkeep reads the branch or PR again. If it finds the expected state and verifies ownership, it continues without resending the write. If Azure has not applied the write, rerun the same prepared candidate. A changed or foreign branch, abandoned PR, or advanced base needs review. Changing the contents of an already prepared source branch is a separate reconciliation case.
 
 Configure branch control on the federated service connection for the protected pipeline and producer branch. The sample also checks the selected checkout and preparation run are on `refs/heads/main`. Use a project-scoped Azure DevOps identity with the required rights on the intended repository and reserve `refs/heads/upkeep/` for that identity. Keep the image digest and bot identity in protected pipeline configuration. Inspect mode can use a separate read-only identity.
+
+## Opt in to writes by target and scope
+
+A new or existing target descriptor without a `rollout` section is report-only. Add this field to its reviewed `.upkeep/azure.json` to allow a pilot for the named npm group.
+
+```json
+"rollout": {
+  "mode": "publish",
+  "ecosystems": ["npm"],
+  "groups": ["frontend-tools"]
+}
+```
+
+Omit `groups` to include individual updates and all groups. Omit `ecosystems` to include npm and Python. An empty list matches nothing. When both lists are supplied, the group and every member's ecosystem must match. Set `mode` to `report_only` to pause publication for this target. Preview retains the draft fields and source ref when the policy changes.
+
+A deferred publish returns exit 0, `result: deferred` and a reason of `report_only`, `group_excluded` or `ecosystem_excluded`. It validates the prepared evidence locally and makes no Azure request. Explicit `azure-preview --inspect` still reads remote state. Active PR and per-run creation budgets are tracked separately in issue #34.
+
+Existing write-enabled callers must opt in and supply both `UPKEEP_AZURE_REPOSITORY_ID` and `UPKEEP_AZURE_TARGET_REF` (for example `refs/heads/main`) from trusted runner configuration. The sample passes the build's repository GUID and ref. Write permission, resource-scoped federation, and branch protection still belong to Azure DevOps.

@@ -1,6 +1,17 @@
 //! Strict, bounded YAML configuration parsing, independent of process I/O.
 mod feeds;
 mod policy;
+mod rollout;
+pub use rollout::Rollout;
+
+fn valid_group_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
 use policy::Updates;
 pub use policy::{Action, Policy};
 use serde::Deserialize;
