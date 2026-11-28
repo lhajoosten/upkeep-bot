@@ -123,3 +123,20 @@ fn changed_lockfile_rejects_the_saved_plan_and_preserves_the_checkout() {
     );
     assert!(!patch.exists());
 }
+
+#[test]
+fn npm_build_identity_survives_planning_and_preparation() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/npm_build_identity.py");
+    let output = Command::new("python3")
+        .arg(fixture)
+        .arg(env!("CARGO_BIN_EXE_upkeep"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
