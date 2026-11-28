@@ -2,6 +2,7 @@
 
 pub mod age;
 pub mod npm;
+pub mod npm_provenance;
 pub mod pypi;
 
 /// Maximum decoded metadata body accepted from either registry.

@@ -149,10 +149,18 @@ struct Resolution<'a> {
 struct Entry<'a> {
     declaration: &'a Dependency,
     feed: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    npm_evidence: Option<NpmEvidence>,
     resolution: Option<Resolution<'a>>,
     matched_groups: Vec<&'a str>,
     #[serde(flatten)]
     decision: Decision,
+}
+
+#[derive(Serialize)]
+struct NpmEvidence {
+    endpoint_sha256: String,
+    publication_sha256: String,
 }
 
 type Catalog = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
@@ -173,7 +181,7 @@ fn catalog() -> Result<Catalog, Failure> {
 
 enum Releases {
     Python(Vec<pypi::PythonRelease>),
-    Npm(Vec<npm::NpmRelease>),
+    Npm(Vec<npm::NpmRelease>, Option<(String, Vec<u8>)>),
 }
 
 fn releases(
@@ -210,6 +218,11 @@ fn releases(
             name,
         )?
     };
+    let evidence = if ecosystem == Ecosystem::Npm && catalog.is_none() {
+        Some((super::digest(&policy.npm_endpoint(feed)?), body.clone()))
+    } else {
+        None
+    };
     match ecosystem {
         Ecosystem::Python => pypi::parse_releases(name, &body)
             .map(|mut releases| {
@@ -230,7 +243,7 @@ fn releases(
                         release.source = None;
                     }
                 }
-                Releases::Npm(releases)
+                Releases::Npm(releases, evidence)
             })
             .map_err(|e| Failure::new(4, e.to_string())),
     }
@@ -348,7 +361,7 @@ fn select(
         age == ReleaseAge::Eligible
     };
     let mut results = match releases {
-        Releases::Npm(all) => {
+        Releases::Npm(all, _) => {
             let pin = NpmVersion::parse(constraint.trim_start_matches('=')).ok();
             let range = Range::parse(if constraint.is_empty() {
                 "*"
@@ -543,6 +556,11 @@ pub(super) fn execute(
     }
     let catalog = args.stdin.then(catalog).transpose()?;
     let feed_policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
+    let npm_routes_sha256 = if config.has_private_feeds("npm") && catalog.is_none() {
+        super::feeds::npm_routes_identity(&config, &feed_policy).ok()
+    } else {
+        None
+    };
     let mut grouped = BTreeMap::new();
     for dep in &scan.dependencies {
         if args.group.is_empty() || args.group.contains(&dep.group) {
@@ -635,26 +653,47 @@ pub(super) fn execute(
                     }],
                 },
             };
-            entries.extend(decisions.into_iter().map(|decision| Entry {
-                declaration,
-                feed,
-                matched_groups: if matches!(
+            entries.extend(decisions.into_iter().map(|decision| {
+                Entry {
+                    declaration,
+                    feed,
+                    npm_evidence: config
+                        .has_private_feeds("npm")
+                        .then_some(())
+                        .and(releases_for_package.as_ref())
+                        .and_then(|r| match r {
+                            Ok(Releases::Npm(_, Some((endpoint, body)))) => {
+                                if let Decision::UpdateCandidate { target, .. } = &decision {
+                                    super::feeds::npm_publication_identity(name, target, body)
+                                        .ok()
+                                        .map(|publication_sha256| NpmEvidence {
+                                            endpoint_sha256: endpoint.clone(),
+                                            publication_sha256,
+                                        })
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        }),
+                    matched_groups: if matches!(
+                        decision,
+                        Decision::UpdateCandidate {
+                            policy: Action::Propose,
+                            ..
+                        }
+                    ) {
+                        config.update_groups(manager, name, &manifest)
+                    } else {
+                        Vec::new()
+                    },
                     decision,
-                    Decision::UpdateCandidate {
-                        policy: Action::Propose,
-                        ..
-                    }
-                ) {
-                    config.update_groups(manager, name, &manifest)
-                } else {
-                    Vec::new()
-                },
-                decision,
-                resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
-                    lockfile: &r.lockfile,
-                    location: &r.location,
-                    version: &r.version,
-                }),
+                    resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
+                        lockfile: &r.lockfile,
+                        location: &r.location,
+                        version: &r.version,
+                    }),
+                }
             }));
         }
     }
@@ -693,6 +732,8 @@ pub(super) fn execute(
                 advisory_assessment: Option<&'a advisories::Assessment>,
                 schema_version: u32,
                 config_fingerprint: String,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                npm_routes_sha256: Option<String>,
                 base_revision: Option<String>,
                 #[serde(serialize_with = "upkeep_core::portable_path::map")]
                 input_sha256: &'a BTreeMap<PathBuf, String>,
@@ -705,6 +746,7 @@ pub(super) fn execute(
                 advisory_assessment: assessment.as_ref(),
                 schema_version: 1,
                 config_fingerprint,
+                npm_routes_sha256,
                 base_revision,
                 input_sha256: &inventory.input_sha256,
                 complete,

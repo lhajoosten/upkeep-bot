@@ -4,6 +4,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use clap::Args as ClapArgs;
 use serde::Deserialize;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
@@ -55,6 +56,9 @@ pub(super) struct Args {
     /// Local Docker image ID containing the trusted package manager.
     #[arg(long)]
     resolver_image: String,
+    /// Runner-owned JSON feed policy outside the checkout.
+    #[arg(long)]
+    feed_policy: Option<PathBuf>,
     /// Operator-provided offline resolver cache outside the checkout.
     #[arg(long)]
     resolver_cache: PathBuf,
@@ -81,6 +85,7 @@ struct Report {
     advisory_assessment: Option<PlannedScan>,
     schema_version: u32,
     config_fingerprint: String,
+    npm_routes_sha256: Option<String>,
     complete: bool,
     base_revision: Option<String>,
     input_sha256: BTreeMap<PathBuf, String>,
@@ -91,6 +96,8 @@ struct Entry {
     #[serde(default)]
     reported_fix_for: BTreeSet<String>,
     declaration: Dependency,
+    feed: Option<String>,
+    npm_evidence: Option<NpmEvidence>,
     action: String,
     policy: Option<String>,
     target: Option<String>,
@@ -99,6 +106,12 @@ struct Entry {
     matched_groups: Vec<String>,
     category: Option<String>,
     release_notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NpmEvidence {
+    endpoint_sha256: String,
+    publication_sha256: String,
 }
 
 fn fail(message: &str) -> Failure {
@@ -201,18 +214,35 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     verify_inputs(&root, &plan.input_sha256)?;
     let projects = select(&args, &plan.entries)?;
     let (routing_config, _) = config_snapshot(&config_path, optional_config)?;
-    for entries in projects.values() {
-        for entry in entries {
-            let ecosystem = match entry.dep.ecosystem {
-                Ecosystem::Npm => "npm",
-                Ecosystem::Python => "python",
-            };
-            if routing_config.has_private_feeds(ecosystem) {
-                return Err(fail(
-                    "preparation does not support private feed resolver isolation",
-                ));
-            }
+    let policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &checkout)?;
+    let npm_provenance = if routing_config.has_private_feeds("npm")
+        && projects
+            .values()
+            .flatten()
+            .any(|e| e.dep.ecosystem == Ecosystem::Npm)
+    {
+        let planned_routes = plan
+            .npm_routes_sha256
+            .as_deref()
+            .ok_or_else(|| fail("plan lacks trusted npm feed evidence"))?;
+        let current_routes = super::feeds::npm_routes_identity(&routing_config, &policy)
+            .map_err(|_| fail("cannot verify npm feed routes"))?;
+        if planned_routes != current_routes {
+            return Err(fail("npm feed routes changed since planning"));
         }
+        Some(NpmProvenance::new(&routing_config, &policy)?)
+    } else {
+        None
+    };
+    if routing_config.has_private_feeds("python")
+        && projects
+            .values()
+            .flatten()
+            .any(|e| e.dep.ecosystem == Ecosystem::Python)
+    {
+        return Err(fail(
+            "preparation does not support private feed resolver isolation",
+        ));
     }
     let scanner = match (&plan.advisory_assessment, &args.scanner_image) {
         (Some(scan), Some(image))
@@ -249,8 +279,12 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             &root,
             &plan.input_sha256,
             scratch.path(),
-            &cache,
-            &args.resolver_image,
+            (&cache, &args.resolver_image),
+            if entries[0].dep.ecosystem == Ecosystem::Npm {
+                npm_provenance.as_ref()
+            } else {
+                None
+            },
         )?;
     }
     let security = scanner
@@ -396,6 +430,8 @@ fn verify_security(
 struct Change<'a> {
     advisories: &'a BTreeSet<String>,
     dep: &'a Dependency,
+    feed: Option<&'a str>,
+    npm_evidence: Option<&'a NpmEvidence>,
     category: &'a str,
     notes: Option<&'a str>,
     target: &'a str,
@@ -511,6 +547,8 @@ fn select<'a>(
             Change {
                 advisories: &e.reported_fix_for,
                 dep,
+                feed: e.feed.as_deref(),
+                npm_evidence: e.npm_evidence.as_ref(),
                 category: e
                     .category
                     .as_deref()
@@ -570,14 +608,134 @@ fn other_direct_versions(
     versions
 }
 
+// Feed credentials stay in the host process; the network-disabled resolver gets only
+// a generated, credential-free npm configuration and the operator's seed cache.
+struct NpmProvenance<'a> {
+    routing: &'a upkeep_config::Config,
+    policy: &'a super::feeds::Feeds,
+    config: tempfile::NamedTempFile,
+    metadata: RefCell<BTreeMap<String, Vec<u8>>>,
+}
+impl<'a> NpmProvenance<'a> {
+    fn new(
+        routing: &'a upkeep_config::Config,
+        policy: &'a super::feeds::Feeds,
+    ) -> Result<Self, Failure> {
+        let (default, routes) = routing.npm_resolver_routes();
+        let mut config = tempfile::NamedTempFile::new()
+            .map_err(|_| fail("cannot stage resolver configuration"))?;
+        writeln!(
+            config,
+            "registry={}/",
+            policy.npm_endpoint(default)?.trim_end_matches('/')
+        )
+        .map_err(|_| fail("cannot stage resolver configuration"))?;
+        for (key, alias) in routes {
+            if let Some(scope) = key.strip_suffix("/*") {
+                writeln!(
+                    config,
+                    "{scope}:registry={}/",
+                    policy.npm_endpoint(alias)?.trim_end_matches('/')
+                )
+                .map_err(|_| fail("cannot stage resolver configuration"))?;
+            } else {
+                let effective = key
+                    .strip_prefix('@')
+                    .and_then(|s| s.split_once('/'))
+                    .and_then(|(scope, _)| routes.get(&format!("@{scope}/*")))
+                    .map_or(default, String::as_str);
+                if alias != effective {
+                    return Err(fail(
+                        "npm exact-package route cannot be represented by the resolver",
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            routing,
+            policy,
+            config,
+            metadata: RefCell::new(BTreeMap::new()),
+        })
+    }
+    fn with_metadata<T>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&[u8]) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        if !self.metadata.borrow().contains_key(name) {
+            if self.metadata.borrow().len() >= 256 {
+                return Err(fail("npm publication evidence exceeds limits"));
+            }
+            let feed = self
+                .routing
+                .feed("npm", name)
+                .map_err(|_| fail("ambiguous npm feed route"))?;
+            let body = self.policy.fetch(feed, "npm", name)?;
+            let mut cache = self.metadata.borrow_mut();
+            if cache.values().map(Vec::len).sum::<usize>() + body.len() > 32 * 1024 * 1024 {
+                return Err(fail("npm publication evidence exceeds limits"));
+            }
+            cache.insert(name.to_owned(), body);
+        }
+        let cache = self.metadata.borrow();
+        f(cache
+            .get(name)
+            .ok_or_else(|| fail("missing npm publication evidence"))?)
+    }
+    fn verify_selected(&self, changes: &[Change<'_>]) -> Result<(), Failure> {
+        for change in changes {
+            let feed = self
+                .routing
+                .feed("npm", &change.dep.name)
+                .map_err(|_| fail("ambiguous npm feed route"))?;
+            let evidence = change
+                .npm_evidence
+                .ok_or_else(|| fail("plan lacks trusted npm publication evidence"))?;
+            if change.feed != Some(feed)
+                || super::digest(&self.policy.npm_endpoint(feed)?) != evidence.endpoint_sha256
+            {
+                return Err(fail("npm feed identity changed since planning"));
+            }
+            self.with_metadata(&change.dep.name, |body| {
+                if super::feeds::npm_publication_identity(&change.dep.name, change.target, body)?
+                    != evidence.publication_sha256
+                {
+                    return Err(fail("npm publication changed since planning"));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    fn verify_lock(&self, manifest: &str, lock: &str) -> Result<(), Failure> {
+        let records = upkeep_registry::npm_provenance::locked_publications(lock.as_bytes())
+            .map_err(|_| fail("npm lock contains unverifiable publication"))?;
+        upkeep_registry::npm_provenance::verify_dependency_graph(
+            &records,
+            manifest.as_bytes(),
+            lock.as_bytes(),
+        )
+        .map_err(|_| fail("npm lock dependency graph cannot be verified"))?;
+        for record in records {
+            self.with_metadata(record.name(), |body| {
+                record
+                    .verify(body)
+                    .map_err(|_| fail("npm lock publication does not match approved feed"))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 fn prepare_project(
     manifest: &Path,
     changes: &[Change],
     root: &Dir,
     hashes: &BTreeMap<PathBuf, String>,
     scratch: &Path,
-    cache: &Path,
-    image: &str,
+    resolver_inputs: (&Path, &str),
+    provenance: Option<&NpmProvenance>,
 ) -> Result<(), Failure> {
     if !manifest
         .components()
@@ -600,6 +758,10 @@ fn prepare_project(
     };
     let original = sealed(manifest)?;
     let original_lock = sealed(&lockfile)?;
+    if let Some(provenance) = provenance {
+        provenance.verify_lock(&original, &original_lock)?;
+        provenance.verify_selected(changes)?;
+    }
     let isolated = tempfile::tempdir().map_err(|_| fail("cannot create isolated project"))?;
     let work = isolated.path();
     let write = |name: &str, body: &str| {
@@ -650,7 +812,15 @@ fn prepare_project(
         .map_err(|e| Failure::new(5, e.to_string()))?;
     }
     write(filename, &provisional)?;
-    let resolve = || resolver::resolve(work, cache, image, ecosystem);
+    let resolve = || {
+        resolver::resolve(
+            work,
+            resolver_inputs.0,
+            resolver_inputs.1,
+            ecosystem,
+            provenance.map(|p| p.config.path()),
+        )
+    };
     resolve()?;
     let dir = Dir::open_ambient_dir(work, ambient_authority())
         .map_err(|_| fail("cannot validate resolver output"))?;
@@ -695,6 +865,9 @@ fn prepare_project(
         return Err(fail("resolver changed an unselected direct dependency"));
     }
     let final_lock = read(&dir, Path::new(lockname))?;
+    if let Some(provenance) = provenance {
+        provenance.verify_lock(&edited, &final_lock)?;
+    }
     for (side, manifest_data, lock_data) in [
         ("a", &original, &original_lock),
         ("b", &edited, &final_lock),
@@ -771,6 +944,8 @@ mod tests {
         let change = Change {
             advisories: &ids,
             dep: &dep,
+            feed: None,
+            npm_evidence: None,
             baseline: "1.0.0",
             target: "1.0.1",
             category: "patch",
@@ -800,5 +975,30 @@ mod tests {
                 .message
                 .contains("baseline")
         );
+    }
+    #[test]
+    fn npm_scope_config_uses_approved_endpoints_and_refuses_exact_overrides()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let checkout = tempfile::tempdir()?;
+        let policy_file = tempfile::NamedTempFile::new()?;
+        fs::write(
+            policy_file.path(),
+            r#"{"feeds":{"internal":{"ecosystem":"npm","endpoint":"https://private.example/registry","authorization_env":"PRIVATE_TOKEN"}}}"#,
+        )?;
+        let policy = super::super::feeds::Feeds::load(Some(policy_file.path()), checkout.path())
+            .map_err(|_| "invalid policy")?;
+        let config = upkeep_config::Config::parse(
+            "version: 1\nfeeds:\n  npm:\n    packages:\n      '@team/*': internal\n",
+        )?;
+        let staged = NpmProvenance::new(&config, &policy).map_err(|_| "invalid resolver routes")?;
+        let npmrc = fs::read_to_string(staged.config.path())?;
+        assert!(npmrc.contains("registry=https://registry.npmjs.org/"));
+        assert!(npmrc.contains("@team:registry=https://private.example/registry/"));
+        assert!(!npmrc.contains("PRIVATE_TOKEN"));
+        let exact = upkeep_config::Config::parse(
+            "version: 1\nfeeds:\n  npm:\n    packages:\n      widget: internal\n",
+        )?;
+        assert!(NpmProvenance::new(&exact, &policy).is_err());
+        Ok(())
     }
 }

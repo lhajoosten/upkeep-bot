@@ -132,8 +132,17 @@ pub(super) fn resolve(
     cache: &Path,
     image: &str,
     ecosystem: Ecosystem,
+    npm_config: Option<&Path>,
 ) -> Result<(), Failure> {
     let mut create = isolated(work, image, false)?;
+    if let Some(config) = npm_config {
+        create.args([
+            "--mount",
+            &mount(config, "/etc/upkeep-npmrc", true)?,
+            "--env",
+            "NPM_CONFIG_USERCONFIG=/etc/upkeep-npmrc",
+        ]);
+    }
     create.args([
         "--mount",
         &mount(cache, "/seed", true)?,

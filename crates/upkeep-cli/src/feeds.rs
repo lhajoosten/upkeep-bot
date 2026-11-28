@@ -126,6 +126,31 @@ impl Feeds {
         }
         Ok(policy)
     }
+    pub(super) fn npm_endpoint(&self, alias: &str) -> Result<String, Failure> {
+        let endpoint = if alias == "public" {
+            "https://registry.npmjs.org"
+        } else {
+            &self
+                .feeds
+                .get(alias)
+                .filter(|f| f.ecosystem == "npm")
+                .ok_or_else(|| Failure::new(4, "feed alias is not approved for npm"))?
+                .endpoint
+        };
+        let parsed =
+            url::Url::parse(endpoint).map_err(|_| Failure::new(4, "invalid feed endpoint"))?;
+        let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"));
+        if !(parsed.scheme() == "https" || parsed.scheme() == "http" && loopback)
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(Failure::new(4, "invalid feed endpoint"));
+        }
+        Ok(parsed.as_str().trim_end_matches('/').to_owned())
+    }
     pub(super) fn fetch(
         &self,
         alias: &str,
@@ -201,4 +226,89 @@ fn reject_credential_reflection(body: &[u8], authorization: &str) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+/// Bind every configured npm route, including those reached only transitively.
+pub(super) fn npm_routes_identity(
+    config: &upkeep_config::Config,
+    policy: &Feeds,
+) -> Result<String, Failure> {
+    let (default, routes) = config.npm_resolver_routes();
+    let mut endpoints = BTreeMap::new();
+    endpoints.insert(default, policy.npm_endpoint(default)?);
+    for alias in routes.values() {
+        endpoints.insert(alias.as_str(), policy.npm_endpoint(alias)?);
+    }
+    let encoded =
+        serde_json::to_vec(&endpoints).map_err(|_| Failure::new(4, "invalid feed policy"))?;
+    Ok(super::digest_bytes(&encoded))
+}
+
+/// Hash only the selected publication, independent of unrelated packument changes.
+pub(super) fn npm_publication_identity(
+    name: &str,
+    version: &str,
+    body: &[u8],
+) -> Result<String, Failure> {
+    let invalid = || Failure::new(4, "npm publication evidence unavailable");
+    let metadata: serde_json::Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+    if metadata.get("name").and_then(serde_json::Value::as_str) != Some(name) {
+        return Err(invalid());
+    }
+    let publication = metadata
+        .get("versions")
+        .and_then(|v| v.get(version))
+        .ok_or_else(invalid)?;
+    let dist = publication.get("dist").ok_or_else(invalid)?;
+    let tarball = dist
+        .get("tarball")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(invalid)?;
+    let integrity = dist
+        .get("integrity")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(invalid)?;
+    let empty = serde_json::json!({});
+    let dependencies = publication.get("dependencies").unwrap_or(&empty);
+    let optional = publication.get("optionalDependencies").unwrap_or(&empty);
+    let peer = publication.get("peerDependencies").unwrap_or(&empty);
+    let bundled = publication
+        .get("bundleDependencies")
+        .or_else(|| publication.get("bundledDependencies"));
+    let value = serde_json::to_vec(&(
+        name,
+        version,
+        tarball,
+        integrity,
+        dependencies,
+        optional,
+        peer,
+        bundled,
+    ))
+    .map_err(|_| invalid())?;
+    Ok(super::digest_bytes(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::npm_publication_identity;
+
+    #[test]
+    fn selected_publication_identity_ignores_unrelated_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let original = br#"{"name":"widget","versions":{"1.0.1":{"dist":{"tarball":"https://feed.test/widget.tgz","integrity":"sha512-a"}}}}"#;
+        let reordered = br#"{"versions":{"2.0.0":{},"1.0.1":{"dist":{"integrity":"sha512-a","tarball":"https://feed.test/widget.tgz"}}},"name":"widget"}"#;
+        let changed = br#"{"name":"widget","versions":{"1.0.1":{"dist":{"tarball":"https://feed.test/widget.tgz","integrity":"sha512-b"}}}}"#;
+        assert_eq!(
+            npm_publication_identity("widget", "1.0.1", original).map_err(|_| "invalid fixture")?,
+            npm_publication_identity("widget", "1.0.1", reordered)
+                .map_err(|_| "invalid fixture")?
+        );
+        assert_ne!(
+            npm_publication_identity("widget", "1.0.1", original).map_err(|_| "invalid fixture")?,
+            npm_publication_identity("widget", "1.0.1", changed).map_err(|_| "invalid fixture")?
+        );
+        assert!(npm_publication_identity("other", "1.0.1", original).is_err());
+        Ok(())
+    }
 }

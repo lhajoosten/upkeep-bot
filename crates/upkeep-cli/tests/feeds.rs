@@ -122,7 +122,7 @@ fn ambiguous_and_unknown_routes_fail_without_lookup() {
 }
 
 #[test]
-fn preparation_rejects_private_feed_before_resolver_use() {
+fn preparation_rejects_private_feed_plan_from_untrusted_catalog() {
     let repo = tempfile::tempdir().unwrap();
     let operator = tempfile::tempdir().unwrap();
     fs::write(
@@ -202,7 +202,7 @@ fn preparation_rejects_private_feed_before_resolver_use() {
         .code(5);
     assert!(
         String::from_utf8_lossy(&result.get_output().stderr)
-            .contains("private feed resolver isolation")
+            .contains("plan lacks trusted npm feed evidence")
     );
 }
 

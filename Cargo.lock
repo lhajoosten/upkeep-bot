@@ -1335,6 +1335,7 @@ dependencies = [
  "upkeep-managers",
  "upkeep-registry",
  "ureq",
+ "url",
 ]
 
 [[package]]

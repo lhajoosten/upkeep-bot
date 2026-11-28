@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for registry inspection and planning; private-feed preparation remains deferred.
+Accepted for registry inspection and planning. The private npm preparation boundary is narrowed by [ADR 0009](0009-private-npm-preparation.md); private Python preparation remains deferred.
 
 ## Context
 

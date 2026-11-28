@@ -147,6 +147,11 @@ impl Config {
         self.feeds.has_private_routes(ecosystem)
     }
 
+    /// Return npm route aliases for constructing a restricted resolver configuration.
+    pub fn npm_resolver_routes(&self) -> (&str, &std::collections::BTreeMap<String, String>) {
+        self.feeds.npm_resolver_routes()
+    }
+
     /// Select a feed alias without exposing endpoint details.
     pub fn feed(&self, ecosystem: &str, package: &str) -> Result<&str, ConfigError> {
         self.feeds.route(ecosystem, package)
