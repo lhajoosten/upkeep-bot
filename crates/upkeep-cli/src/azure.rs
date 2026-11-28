@@ -18,7 +18,7 @@ pub(super) struct PreviewArgs {
     pub(super) delivery: Args,
 }
 
-#[derive(ClapArgs)]
+#[derive(Clone, ClapArgs)]
 #[group(id = "AzureDelivery")]
 pub(super) struct Args {
     /// Operator-owned target descriptor with organization, project ID, repository ID and base branch.
@@ -80,6 +80,14 @@ pub(super) enum Operation {
 }
 
 pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
+    let result = execute(args, operation)?;
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &result)
+        .map_err(|_| Failure::new(1, "cannot write Azure preview"))?;
+    writeln!(stdout).map_err(|_| Failure::new(1, "cannot write Azure preview"))
+}
+
+fn execute(args: Args, operation: Operation) -> Result<serde_json::Value, Failure> {
     let publish = matches!(operation, Operation::Publish);
     let inspect = matches!(operation, Operation::Inspect);
     if args.replay_port.is_some() && !publish && !inspect {
@@ -229,8 +237,166 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
         }
         preview
     };
+    Ok(preview)
+}
+
+/// Run a fixed set of independently prepared candidates against one target.
+#[derive(ClapArgs)]
+pub(super) struct RunArgs {
+    /// Operator-owned run manifest; preserve it and all referenced evidence for retries.
+    #[arg(long)]
+    run: PathBuf,
+    /// Explicitly enable publication for selected candidates.
+    #[arg(long)]
+    publish: bool,
+    /// Replay Azure responses on loopback without credentials.
+    #[arg(long)]
+    replay_port: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunManifest {
+    target: PathBuf,
+    target_sha256: String,
+    path: PathBuf,
+    creation_budget: usize,
+    candidates: Vec<RunCandidate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunCandidate {
+    report: PathBuf,
+    report_sha256: String,
+    patch: PathBuf,
+    patch_sha256: String,
+}
+
+pub(super) fn run_once(args: RunArgs) -> Result<(), Failure> {
+    let manifest: RunManifest = serde_json::from_slice(&pr_context::read(&args.run, 1024 * 1024)?)
+        .map_err(|_| Failure::new(5, "invalid Azure run manifest"))?;
+    if manifest.creation_budget > 100 || manifest.candidates.len() > 100 {
+        return Err(Failure::new(5, "Azure run limit exceeded"));
+    }
+    let target_bytes = pr_context::read(&manifest.target, 64 * 1024)?;
+    if digest_bytes(&target_bytes) != manifest.target_sha256 {
+        return Err(Failure::new(5, "Azure run target digest mismatch"));
+    }
+    let target: Target = serde_json::from_slice(&target_bytes)
+        .map_err(|_| Failure::new(5, "invalid Azure delivery target"))?;
+    let mut candidates = manifest.candidates;
+    candidates.sort_by(|a, b| a.report_sha256.cmp(&b.report_sha256));
+    if candidates
+        .windows(2)
+        .any(|w| w[0].report_sha256 == w[1].report_sha256)
+    {
+        return Err(Failure::new(5, "duplicate Azure run evidence"));
+    }
+    // Snapshot authenticated inputs once; all later verification and delivery reads
+    // use these private files, never the caller-controlled paths again.
+    let scratch =
+        tempfile::tempdir().map_err(|_| Failure::new(5, "cannot stage Azure run evidence"))?;
+    let target_snapshot = scratch.path().join("target");
+    std::fs::write(&target_snapshot, &target_bytes)
+        .map_err(|_| Failure::new(5, "cannot stage Azure run evidence"))?;
+    let mut total = target_bytes.len();
+    let mut prepared = Vec::new();
+    let mut sources = std::collections::BTreeSet::new();
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        let report_bytes = pr_context::read(&candidate.report, 1024 * 1024)?;
+        let patch_bytes = pr_context::read(&candidate.patch, 16 * 1024 * 1024)?;
+        total += report_bytes.len() + patch_bytes.len();
+        if total > 64 * 1024 * 1024 {
+            return Err(Failure::new(5, "Azure run evidence limit exceeded"));
+        }
+        if digest_bytes(&report_bytes) != candidate.report_sha256
+            || digest_bytes(&patch_bytes) != candidate.patch_sha256
+        {
+            return Err(Failure::new(5, "Azure run evidence digest mismatch"));
+        }
+        let report_path = scratch.path().join(format!("report-{index}"));
+        let patch_path = scratch.path().join(format!("patch-{index}"));
+        std::fs::write(&report_path, report_bytes)
+            .map_err(|_| Failure::new(5, "cannot stage Azure run evidence"))?;
+        std::fs::write(&patch_path, patch_bytes)
+            .map_err(|_| Failure::new(5, "cannot stage Azure run evidence"))?;
+        let delivery = Args {
+            target: Some(target_snapshot.clone()),
+            path: manifest.path.clone(),
+            replay_port: args.replay_port,
+            evidence: pr_context::Args {
+                report: report_path,
+                patch: patch_path,
+                template: None,
+            },
+        };
+        // Validate every candidate before the first write, including deferred ones.
+        let mut preview_args = delivery.clone();
+        preview_args.replay_port = None;
+        let preview = execute(preview_args, Operation::OfflinePreview)?;
+        let source = preview["pull_request"]["sourceRefName"]
+            .as_str()
+            .ok_or_else(|| Failure::new(5, "invalid Azure run candidate identity"))?;
+        if !sources.insert(source.to_owned()) {
+            return Err(Failure::new(5, "duplicate Azure run candidate identity"));
+        }
+        prepared.push((candidate.report_sha256, delivery, preview));
+    }
+    if args.publish
+        && target.rollout.max_active_prs().is_none()
+        && prepared
+            .iter()
+            .take(manifest.creation_budget)
+            .any(|(_, _, preview)| preview["publication"] == "eligible")
+    {
+        return Err(Failure::new(
+            5,
+            "Azure run publication requires coordinated max_active_prs",
+        ));
+    }
+    let mut results = Vec::new();
+    let mut failure = None;
+    for (index, (digest, delivery, preview)) in prepared.into_iter().enumerate() {
+        let selected = index < manifest.creation_budget;
+        let mut status = if selected { "previewed" } else { "deferred" };
+        let mut error = None;
+        let result = if args.publish && selected && failure.is_none() {
+            match execute(delivery, Operation::Publish) {
+                Ok(value) => {
+                    status = "processed";
+                    value
+                }
+                Err(err) => {
+                    status = "failed";
+                    error = Some(err.message.clone());
+                    failure = Some(err);
+                    preview
+                }
+            }
+        } else {
+            if args.publish && selected && failure.is_some() {
+                status = "untouched";
+            }
+            preview
+        };
+        results.push(serde_json::json!({
+            "report_sha256": digest,
+            "selection": if selected { "selected" } else { "deferred" },
+            "status": status,
+            "error": error,
+            "reason": if selected { None } else { Some("creation_budget") },
+            "delivery": result,
+        }));
+    }
+    let summary = serde_json::json!({"mode": if args.publish {"publish"} else {"report_only"},
+        "creation_budget": manifest.creation_budget, "candidates": results});
     let mut stdout = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &preview)
-        .map_err(|_| Failure::new(1, "cannot write Azure preview"))?;
-    writeln!(stdout).map_err(|_| Failure::new(1, "cannot write Azure preview"))
+    serde_json::to_writer_pretty(&mut stdout, &summary)
+        .map_err(|_| Failure::new(1, "cannot write Azure run summary"))?;
+    writeln!(stdout).map_err(|_| Failure::new(1, "cannot write Azure run summary"))?;
+    match failure {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }

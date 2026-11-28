@@ -45,6 +45,8 @@ enum Command {
     AzurePreview(azure::PreviewArgs),
     /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
     AzurePublish(azure::Args),
+    /// Deliver a fixed, budgeted set of prepared Azure candidates.
+    AzureRun(azure::RunArgs),
     /// Preview and optionally inspect GitHub delivery for a verified patch.
     GithubPreview(github::Args),
     /// Create a verified GitHub draft pull request.
@@ -137,6 +139,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             },
         ),
         Command::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
+        Command::AzureRun(args) => azure::run_once(args),
         Command::GithubPreview(args) => github::run(args, false),
         Command::GithubPublish(args) => github::run(args, true),
         Command::RenderPr(args) => pr_context::run(args),

@@ -52,7 +52,13 @@ with tempfile.TemporaryDirectory() as tmp:
             data=json.dumps(value).encode(); self.send_response(status); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
         def do_GET(self):
             url=urllib.parse.urlsplit(self.path); q=urllib.parse.parse_qs(url.query); path=url.path
-            if path.endswith('/connectionData'): return self.reply({'authenticatedUser':{'id':bot}})
+            if path.endswith('/connectionData'):
+                if state.get('swap'):
+                    state['swap']=False
+                    for file in ['target.json','prepared.json','prepared2.json','update.patch']:
+                        (root/file).write_text('swapped')
+                if state.get('fail_connection'): return self.reply({},503)
+                return self.reply({'authenticatedUser':{'id':bot}})
             if path.endswith('/refs'):
                 name='refs/'+q['filter'][0]; oid=state['refs'].get(name)
                 return self.reply({'value':[{'name':name,'objectId':oid,'creator':{'id':bot}}] if oid else []})
@@ -96,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 return self.reply({'commits':[{'commitId':new}],'refUpdates':[update]},201)
             if path.endswith('/pullrequests'):
                 state['pr']={**body,'createdBy':{'id':bot},'pullRequestId':17,'status':'active'}
+                if state.get('fail_after_create'): state['fail_connection']=True
                 return self.reply(state['pr'],201)
             return self.reply({},404)
         def log_message(self,*args): pass
@@ -159,6 +166,70 @@ with tempfile.TemporaryDirectory() as tmp:
             (root/'target.json').write_text(json.dumps(target))
             receipt=subprocess.run(winner,env=env,capture_output=True,text=True)
             assert receipt.returncode==0 and json.loads(receipt.stdout)['result']=='completed', receipt.stderr
-            print('coordination, ambiguous-write freeze, concurrent capacity, zero-limit and completed retries passed')
+            # Exercise the public fixed-run entry point with a second candidate.
+            def reset():
+                state['refs']={coord:init,'refs/heads/main':base}
+                state['commits']={init:{'commitId':init,'parents':[base],'comment':initial_marker,'coord_file':initial_file}}
+                state['pushes']={coord:{'pushedBy':{'id':bot},'refUpdates':[{'name':coord,'oldObjectId':base,'newObjectId':init}]}}
+                state['pr']=None; state['extra']=None; state['barrier']=None; state['ambiguous']=False; state['fail_after_create']=False; state['fail_connection']=False; state['swap']=False
+            target['rollout']['max_active_prs']=1
+            (root/'target.json').write_text(json.dumps(target))
+            def candidate(name):
+                return {'report':str(root/name), 'report_sha256':digest((root/name).read_text()),
+                        'patch':str(root/'update.patch'), 'patch_sha256':digest(patch)}
+            manifest={'target':str(root/'target.json'), 'target_sha256':digest((root/'target.json').read_text()),
+                      'path':str(root), 'creation_budget':1, 'candidates':[candidate('prepared.json'),candidate('prepared2.json')]}
+            (root/'run.json').write_text(json.dumps(manifest))
+            run=[binary,'azure-run','--run',str(root/'run.json'),'--replay-port',str(server.server_port)]
+            reset(); before_count=state['counter']
+            preview=subprocess.run(run,env=env,capture_output=True,text=True)
+            assert preview.returncode==0, preview.stderr
+            summary=json.loads(preview.stdout)
+            assert [c['selection'] for c in summary['candidates']]==['selected','deferred']
+            assert state['counter']==before_count
+            zero={**manifest,'creation_budget':0}; (root/'zero.json').write_text(json.dumps(zero))
+            paused=subprocess.run([binary,'azure-run','--run',str(root/'zero.json'),'--publish','--replay-port',str(server.server_port)],env=env,capture_output=True,text=True)
+            assert paused.returncode==0 and state['counter']==before_count, paused.stderr
+            state['barrier']=threading.Barrier(2)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                overlap=list(pool.map(lambda _: subprocess.run([*run,'--publish'],env=env,capture_output=True,text=True), range(2)))
+            assert sorted(r.returncode for r in overlap)==[0,5], [(r.returncode,r.stderr) for r in overlap]
+            state['barrier']=None
+            retry=subprocess.run([*run,'--publish'],env=env,capture_output=True,text=True)
+            assert retry.returncode==0, retry.stderr
+            result=json.loads(retry.stdout)
+            assert result['candidates'][0]['delivery']['result']=='unchanged'
+            assert result['candidates'][1]['reason']=='creation_budget'
+            assert state['extra'] is None and state['pr'] is not None
+            reset(); state['ambiguous']=True
+            uncertain=subprocess.run([*run,'--publish'],env=env,capture_output=True,text=True)
+            assert uncertain.returncode==5, uncertain.stderr
+            state['ambiguous']=False
+            frozen=subprocess.run([*run,'--publish'],env=env,capture_output=True,text=True)
+            assert frozen.returncode==5 and state['pr'] is None and state['extra'] is None, frozen.stderr
+            # Different reports for the same source identity must not consume two slots.
+            duplicate={**report,'resolver_image':'sha256:'+'2'*64}
+            (root/'duplicate.json').write_text(json.dumps(duplicate))
+            duplicated={**manifest,'candidates':[candidate('prepared.json'),candidate('duplicate.json')]}
+            (root/'duplicate-run.json').write_text(json.dumps(duplicated))
+            rejected=subprocess.run([binary,'azure-run','--run',str(root/'duplicate-run.json'),'--publish'],env=env,capture_output=True,text=True)
+            assert rejected.returncode==5 and 'duplicate Azure run candidate identity' in rejected.stderr, rejected.stderr
+
+            reset()
+            originals={f:(root/f).read_text() for f in ['target.json','prepared.json','prepared2.json','update.patch']}
+            state['swap']=True
+            swapped=subprocess.run([*run,'--publish'],env=env,capture_output=True,text=True)
+            assert swapped.returncode==0 and state['pr'] is not None, swapped.stderr
+            for file, content in originals.items(): (root/file).write_text(content)
+            # Three selected candidates: preserve success, failure, and untouched statuses.
+            reset(); report3={**report,'update_group':'third'}
+            (root/'prepared3.json').write_text(json.dumps(report3))
+            three={**manifest,'creation_budget':3,'candidates':[*manifest['candidates'],candidate('prepared3.json')]}
+            (root/'three.json').write_text(json.dumps(three))
+            state['fail_after_create']=True
+            partial=subprocess.run([binary,'azure-run','--run',str(root/'three.json'),'--publish','--replay-port',str(server.server_port)],env=env,capture_output=True,text=True)
+            assert partial.returncode==5, partial.stderr
+            assert [c['status'] for c in json.loads(partial.stdout)['candidates']]==['processed','failed','untouched'], partial.stdout
+            print('fixed run selection, report-only, zero budget, overlapping replay, retry, ambiguous freeze, input swap and partial summary passed')
         finally:
             server.shutdown(); thread.join()
