@@ -97,6 +97,7 @@ jobs:
           docker build --platform linux/amd64 --provenance=false --tag upkeep-candidate:release .
           bash scripts/check-container.sh upkeep-candidate:release "$version"
           python3 scripts/rehearse_azure_publish.py upkeep-candidate:release
+          bash scripts/rehearse-monitor.sh upkeep-candidate:release
 
   quality:
     needs: [plan, rust, container]

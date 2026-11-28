@@ -47,7 +47,10 @@ check_run() {
 commit_fixture
 check_run healthy 0 no_updates
 jq -e --arg sha "$SOURCE_SHA" --arg image "$UPKEEP_IMAGE" '.revision == $sha and .image == $image' "$REPORT_DIR/runtime.json" >/dev/null
-check_run repeat 0 no_updates
+check_run repeat 0 no_updates &
+first=$!
+check_run overlapping 0 no_updates
+wait "$first"
 echo '{}' > "$CHECKOUT/package.json"
 commit_fixture
 check_run missing-lock 4 partial
