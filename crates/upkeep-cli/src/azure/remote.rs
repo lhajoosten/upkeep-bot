@@ -147,7 +147,11 @@ impl Remote {
         Self::decode(response)
     }
 
-    fn verify_files(&self, report: &super::pr_context::Prepared) -> Result<(), Failure> {
+    fn verify_files(
+        &self,
+        report: &super::pr_context::Prepared,
+        merged: Option<&str>,
+    ) -> Result<(), Failure> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Item {
@@ -167,16 +171,24 @@ impl Remote {
                     ("path", &name),
                     ("includeContent", "true"),
                     ("versionDescriptor.versionType", "commit"),
-                    ("versionDescriptor.version", &report.base_revision),
+                    (
+                        "versionDescriptor.version",
+                        merged.unwrap_or(&report.base_revision),
+                    ),
                 ],
             )?;
             if item.path != name
                 || item.git_object_type != "blob"
-                || super::digest_bytes(item.content.as_bytes()) != digests.before
+                || super::digest_bytes(item.content.as_bytes())
+                    != *if merged.is_some() {
+                        &digests.after
+                    } else {
+                        &digests.before
+                    }
             {
                 return Err(Failure::new(
                     5,
-                    "Azure base file differs from verified preparation input",
+                    "Azure file differs from verified preparation evidence",
                 ));
             }
         }
@@ -275,6 +287,26 @@ impl Remote {
     }
 }
 
+enum PriorPull {
+    Active(u64),
+    Completed {
+        id: u64,
+        head: String,
+        merge: String,
+    },
+}
+
+fn commit_id(value: Option<&serde_json::Value>) -> Result<&str, Failure> {
+    value
+        .and_then(|v| v.as_str())
+        .filter(|id| {
+            id.len() == 40
+                && id.bytes().all(|c| c.is_ascii_hexdigit())
+                && id.bytes().any(|c| c != b'0')
+        })
+        .ok_or_else(|| Failure::new(5, "missing Azure merge commit evidence"))
+}
+
 impl Remote {
     fn assert_bot(&self, bot: &str) -> Result<(), Failure> {
         let data: serde_json::Value = self.get_url(
@@ -295,15 +327,32 @@ impl Remote {
         Ok(())
     }
 
-    fn history(&self, source: &str, base: &str, bot: &str) -> Result<Option<u64>, Failure> {
+    fn history(
+        &self,
+        source: &str,
+        base: &str,
+        bot: &str,
+        revision: &str,
+        marker: &str,
+    ) -> Result<Option<PriorPull>, Failure> {
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
             &[
                 ("searchCriteria.sourceRefName", source),
                 ("searchCriteria.status", "all"),
+                ("$top", "101"),
             ],
         )?;
+        // The PR list also supports offset paging without a continuation header.
+        if page.value.len() > 100 {
+            return Err(Failure::new(
+                5,
+                "Azure PR history exceeds the reconciliation limit",
+            ));
+        }
         let mut active = None;
+        let mut completed = None;
+        let mut ids = std::collections::HashSet::new();
         for pr in page.value {
             if pr["sourceRefName"] != source
                 || pr["targetRefName"] != base
@@ -317,15 +366,27 @@ impl Remote {
                     "existing Azure pull request belongs to another identity or target",
                 ));
             }
+            let id = pr["pullRequestId"]
+                .as_u64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
+            if !ids.insert(id) {
+                return Err(Failure::new(5, "ambiguous Azure PR history"));
+            }
             match pr["status"].as_str() {
-                Some("active") if active.is_none() => {
-                    let id = pr["pullRequestId"]
-                        .as_u64()
-                        .filter(|v| *v > 0)
-                        .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
-                    active = Some(id);
+                Some("active") => {
+                    if active.replace((id, pr)).is_some() {
+                        return Err(Failure::new(5, "ambiguous Azure PR history"));
+                    }
                 }
-                Some("completed") => {}
+                Some("completed") => {
+                    let candidate = self.completed_candidate(&pr, id, revision, marker, bot)?;
+                    if let Some(candidate) = candidate
+                        && completed.replace(candidate).is_some()
+                    {
+                        return Err(Failure::new(5, "ambiguous Azure PR history"));
+                    }
+                }
                 Some("abandoned") => {
                     return Err(Failure::new(
                         5,
@@ -335,7 +396,103 @@ impl Remote {
                 _ => return Err(Failure::new(5, "ambiguous Azure PR history")),
             }
         }
-        Ok(active)
+        if let (Some((_, pr)), Some(_)) = (&active, &completed) {
+            self.verify_distinct_active(source, base, bot, revision, marker, pr)?;
+        }
+        Ok(completed.or_else(|| active.map(|(id, _)| PriorPull::Active(id))))
+    }
+
+    fn verify_distinct_active(
+        &self,
+        source: &str,
+        base: &str,
+        bot: &str,
+        revision: &str,
+        marker: &str,
+        pr: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let id = pr["pullRequestId"]
+            .as_u64()
+            .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
+        let head = self
+            .head(source)?
+            .ok_or_else(|| Failure::new(5, "missing Azure active source"))?;
+        if commit_id(pr.pointer("/lastMergeSourceCommit/commitId"))? != head {
+            return Err(Failure::new(5, "ambiguous Azure active source evidence"));
+        }
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        let parent = commit_id(commit.pointer("/parents/0"))?;
+        let comment = commit["comment"]
+            .as_str()
+            .filter(|_| commit["commentTruncated"] != true)
+            .map(str::trim_end)
+            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+        let prefix = format!("Upkeep dependency update\n\nBase: {parent}\nPatch-SHA256: ");
+        let digest = comment
+            .strip_prefix(&prefix)
+            .filter(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            })
+            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+        if parent.eq_ignore_ascii_case(revision) || comment == marker || digest.is_empty() {
+            return Err(Failure::new(5, "ambiguous Azure PR history"));
+        }
+        self.verify_tip(source, &head, comment, bot, parent)?;
+        let page: Page<Pull> = self.get(
+            "pullrequests",
+            &[
+                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.targetRefName", base),
+                ("searchCriteria.status", "active"),
+            ],
+        )?;
+        if !matches!(&page.value[..], [current] if current.pull_request_id == id
+            && current.source_ref_name == source && current.target_ref_name == base && current.status == "active")
+            || self.head(source)?.as_deref() != Some(&head)
+        {
+            return Err(Failure::new(5, "ambiguous Azure active source evidence"));
+        }
+        Ok(())
+    }
+
+    fn completed_candidate(
+        &self,
+        pr: &serde_json::Value,
+        id: u64,
+        revision: &str,
+        marker: &str,
+        bot: &str,
+    ) -> Result<Option<PriorPull>, Failure> {
+        let head = commit_id(pr.pointer("/lastMergeSourceCommit/commitId"))?;
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        if commit["commitId"] != head
+            || !commit["parents"].is_array()
+            || !commit["comment"].is_string()
+            || commit["commentTruncated"] == true
+        {
+            return Err(Failure::new(5, "invalid Azure completed source evidence"));
+        }
+        if commit["parents"] != serde_json::json!([revision])
+            || commit["comment"].as_str().map(str::trim_end) != Some(marker)
+        {
+            return Ok(None);
+        }
+        let pushed_by_bot = commit
+            .pointer("/push/pushedBy/id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case(bot));
+        if !pushed_by_bot || pr["mergeStatus"] != "succeeded" {
+            return Err(Failure::new(5, "ambiguous Azure completed PR evidence"));
+        }
+        let merge = commit_id(pr.pointer("/lastMergeCommit/commitId"))?;
+        Ok(Some(PriorPull::Completed {
+            id,
+            head: head.into(),
+            merge: merge.into(),
+        }))
     }
 
     fn verify_tip(
@@ -380,6 +537,35 @@ impl Remote {
         Ok(())
     }
 
+    fn verify_advisory_pr(
+        &self,
+        id: u64,
+        source: &str,
+        base: &str,
+        bot: &str,
+        status: &str,
+        draft: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+        if full["pullRequestId"].as_u64() != Some(id)
+            || full["sourceRefName"] != source
+            || full["targetRefName"] != base
+            || full["status"] != status
+            || !full
+                .pointer("/createdBy/id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
+            || full["description"].as_str() != draft["description"].as_str()
+            || draft["description"].as_str().is_none()
+        {
+            return Err(Failure::new(
+                5,
+                "Azure advisory PR description or ownership differs from verified review context; review the existing PR",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         &self,
         bot: &str,
@@ -390,13 +576,32 @@ impl Remote {
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<serde_json::Value, Failure> {
         self.assert_bot(bot)?;
-        self.verify_files(report)?;
-        let pr = self.history(source, base, bot)?;
-        let state = self.observe(base, source, &report.base_revision)?;
+        self.verify_files(report, None)?;
         let marker = format!(
             "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
             report.base_revision, report.patch_sha256
         );
+        let history = || self.history(source, base, bot, &report.base_revision, &marker);
+        let receipt = |pr: &PriorPull| -> Option<Result<serde_json::Value, Failure>> {
+            let PriorPull::Completed { id, head, merge } = pr else {
+                return None;
+            };
+            Some((|| {
+                if report.security.is_some() {
+                    self.verify_advisory_pr(*id, source, base, bot, "completed", draft)?;
+                }
+                self.verify_files(report, Some(merge))?;
+                Ok(serde_json::json!({
+                    "mode":"publish", "result":"completed", "pull_request_id":id,
+                    "base":report.base_revision, "source_ref":source, "source_head":head, "merge_commit":merge
+                }))
+            })())
+        };
+        let pr = history()?;
+        if let Some(done) = pr.as_ref().and_then(receipt) {
+            return done;
+        }
+        let state = self.observe(base, source, &report.base_revision)?;
         let initial_head = match state.source_head {
             Some(head) if head != report.base_revision => head,
             _ if pr.is_some() => return Err(Failure::new(5, "active PR lost its source branch")),
@@ -442,11 +647,19 @@ impl Remote {
                 "Azure source changed before PR publication",
             ));
         }
-        let (id, outcome) = if let Some(id) = self.history(source, base, bot)? {
+        let before_create = history()?;
+        if let Some(done) = before_create.as_ref().and_then(receipt) {
+            return done;
+        }
+        let (id, outcome) = if let Some(PriorPull::Active(id)) = before_create {
             (id, "unchanged")
         } else {
             let creation = self.post("pullrequests", draft);
-            let Some(id) = self.history(source, base, bot)? else {
+            let after_create = history()?;
+            if let Some(done) = after_create.as_ref().and_then(receipt) {
+                return done;
+            }
+            let Some(PriorPull::Active(id)) = after_create else {
                 return Err(creation.err().unwrap_or_else(|| {
                     Failure::new(5, "Azure PR creation unconfirmed; rerun to reconcile")
                 }));
@@ -468,23 +681,7 @@ impl Remote {
             ));
         }
         if report.security.is_some() {
-            let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-            if full["pullRequestId"].as_u64() != Some(id)
-                || full["sourceRefName"] != source
-                || full["targetRefName"] != base
-                || full["status"] != "active"
-                || !full
-                    .pointer("/createdBy/id")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
-                || full["description"].as_str() != draft["description"].as_str()
-                || draft["description"].as_str().is_none()
-            {
-                return Err(Failure::new(
-                    5,
-                    "Azure advisory PR description or ownership differs from verified review context; review the existing PR",
-                ));
-            }
+            self.verify_advisory_pr(id, source, base, bot, "active", draft)?;
         }
         Ok(
             serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":report.base_revision,"source_ref":source,"source_head":head}),

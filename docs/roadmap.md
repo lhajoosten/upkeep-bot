@@ -23,7 +23,7 @@ The first milestone is complete. The inspect command supports both registries, b
 | Operations | Exercise throttling, concurrent runs, interrupted reconciliation, scale fixtures, approval rules and supported operating systems. Document recovery. |
 | Additional platforms | Run a second Git provider through the same dry-run and reconciliation scenarios before extracting shared interfaces. |
 
-Implement reviewable planning against the registry and discovery results next. Each subsequent stage consumes the preceding stage through its public interface.
+Public registry inspection, reviewable planning, local preparation and initial Azure delivery have landed. The next Azure milestone is reconciliation across completed, abandoned and changed candidates (#33), using the existing container and service connection. Advisory verification (#25) and package exceptions (#32) are in review.
 
 ## GitHub issue sequence
 
