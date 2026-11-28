@@ -3,7 +3,7 @@
 use crate::MAX_METADATA_BYTES;
 use pep508_rs::{PackageName, pep440_rs::Version};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// A Python version with at least one available distribution.
@@ -127,4 +127,224 @@ fn decode(
     // Stable sort retains lexical key order for equivalent public versions.
     releases.sort_by(|left, right| left.version.cmp(&right.version));
     Ok(releases)
+}
+
+#[derive(Deserialize)]
+struct SimpleProject {
+    meta: Option<SimpleMeta>,
+    name: PackageName,
+    files: Vec<SimpleFile>,
+    versions: Option<Vec<String>>,
+}
+#[derive(Deserialize)]
+struct SimpleMeta {
+    #[serde(rename = "api-version")]
+    api_version: Option<String>,
+}
+#[derive(Deserialize)]
+struct SimpleFile {
+    filename: String,
+    url: String,
+    hashes: BTreeMap<String, String>,
+    size: Option<u64>,
+    #[serde(default)]
+    yanked: Option<serde_json::Value>,
+    #[serde(rename = "upload-time")]
+    upload_time: Option<String>,
+}
+
+/// Decode a PEP 691 Simple API JSON project response. Unknown or malformed
+/// distribution filenames fail the lookup rather than silently hiding releases.
+pub fn parse_simple_releases(
+    package: &str,
+    body: &[u8],
+    include_unavailable: bool,
+) -> Result<Vec<PythonRelease>, MetadataError> {
+    if body.len() > MAX_METADATA_BYTES {
+        return Err(MetadataError::TooLarge);
+    }
+    let project: SimpleProject =
+        serde_json::from_slice(body).map_err(|_| MetadataError::InvalidMetadata)?;
+    let requested: PackageName = package
+        .parse()
+        .map_err(|_| MetadataError::InvalidMetadata)?;
+    if requested != project.name {
+        return Err(MetadataError::PackageMismatch);
+    }
+    let api_version = project
+        .meta
+        .as_ref()
+        .and_then(|m| m.api_version.as_deref())
+        .unwrap_or("1.0");
+    let (major, minor) = api_version
+        .split_once('.')
+        .ok_or(MetadataError::InvalidMetadata)?;
+    if major != "1" || minor.is_empty() || !minor.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(MetadataError::InvalidMetadata);
+    }
+    let requires_700 = minor.bytes().any(|c| c != b'0');
+    if requires_700 && project.versions.is_none() {
+        return Err(MetadataError::InvalidMetadata);
+    }
+    let declared = project
+        .versions
+        .map(|versions| {
+            let mut literals = BTreeSet::new();
+            let mut parsed = BTreeMap::new();
+            for spelling in versions {
+                if !literals.insert(spelling.clone()) {
+                    return Err(MetadataError::InvalidMetadata);
+                }
+                if let Ok(version) = spelling.parse::<Version>() {
+                    parsed
+                        .entry(version)
+                        .and_modify(|existing: &mut String| {
+                            if spelling < *existing {
+                                existing.clone_from(&spelling);
+                            }
+                        })
+                        .or_insert(spelling);
+                }
+            }
+            Ok(parsed)
+        })
+        .transpose()?;
+    let mut files = project.files;
+    files.sort_by(|a, b| a.filename.cmp(&b.filename));
+    type FilesByVersion = BTreeMap<Version, (String, Vec<(bool, Option<String>)>)>;
+    let mut releases = FilesByVersion::new();
+    for file in files {
+        if (requires_700 && file.size.is_none())
+            || file.url.is_empty()
+            || file
+                .hashes
+                .iter()
+                .any(|(k, v)| k.is_empty() || v.is_empty())
+        {
+            return Err(MetadataError::InvalidMetadata);
+        }
+        let (distribution, spelling) = simple_filename(&file.filename)?;
+        let identity: PackageName = distribution
+            .parse()
+            .map_err(|_| MetadataError::InvalidMetadata)?;
+        if identity != requested {
+            return Err(MetadataError::PackageMismatch);
+        }
+        let version: Version = spelling
+            .parse()
+            .map_err(|_| MetadataError::InvalidVersion)?;
+        if declared
+            .as_ref()
+            .is_some_and(|versions| !versions.contains_key(&version))
+        {
+            return Err(MetadataError::InvalidMetadata);
+        }
+        let yanked = match file.yanked {
+            None | Some(serde_json::Value::Bool(false)) => false,
+            Some(serde_json::Value::Bool(true)) => true,
+            Some(serde_json::Value::String(reason)) => !reason.is_empty(),
+            _ => return Err(MetadataError::InvalidMetadata),
+        };
+        releases
+            .entry(version)
+            .or_insert_with(|| (spelling.to_owned(), Vec::new()))
+            .1
+            .push((
+                yanked,
+                file.upload_time.filter(|time| simple_upload_time(time)),
+            ));
+    }
+    if include_unavailable {
+        for (version, spelling) in declared.into_iter().flatten() {
+            releases
+                .entry(version)
+                .or_insert_with(|| (spelling, Vec::new()));
+        }
+    }
+    Ok(releases
+        .into_iter()
+        .filter_map(|(version, (published_version, files))| {
+            let has_files = !files.is_empty();
+            let yanked = has_files && files.iter().all(|(y, _)| *y);
+            if (!has_files || yanked) && !include_unavailable {
+                return None;
+            }
+            let uploads = files
+                .into_iter()
+                .filter(|(y, _)| yanked || !y)
+                .map(|(_, time)| time)
+                .collect();
+            Some(PythonRelease {
+                published_version,
+                version,
+                uploads,
+                yanked,
+                has_files,
+                source: None,
+                release_notes: None,
+            })
+        })
+        .collect())
+}
+
+fn simple_upload_time(time: &str) -> bool {
+    let Some(utc) = time.strip_suffix('Z') else {
+        return false;
+    };
+    let (whole, fraction) = utc
+        .split_once('.')
+        .map_or((utc, None), |(whole, fraction)| (whole, Some(fraction)));
+    let format = b"0000-00-00T00:00:00";
+    whole.len() == format.len()
+        && whole
+            .bytes()
+            .zip(format)
+            .all(|(byte, expected)| match expected {
+                b'0' => byte.is_ascii_digit(),
+                _ => byte == *expected,
+            })
+        && fraction.is_none_or(|digits| {
+            (1..=6).contains(&digits.len()) && digits.bytes().all(|digit| digit.is_ascii_digit())
+        })
+        && time.parse::<jiff::Timestamp>().is_ok()
+}
+
+fn simple_filename(filename: &str) -> Result<(&str, &str), MetadataError> {
+    let invalid = || MetadataError::InvalidMetadata;
+    if let Some(stem) = filename.strip_suffix(".whl") {
+        let parts: Vec<_> = stem.split('-').collect();
+        if !(parts.len() == 5 || parts.len() == 6) || parts.iter().any(|p| p.is_empty()) {
+            return Err(invalid());
+        }
+        let valid_tag = |s: &str| {
+            s.split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        };
+        if !parts[parts.len() - 3..].iter().all(|p| valid_tag(p))
+            || (parts.len() == 6
+                && (!parts[2].starts_with(|c: char| c.is_ascii_digit())
+                    || !parts[2]
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.')))
+        {
+            return Err(invalid());
+        }
+        if !parts[0]
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.')
+        {
+            return Err(invalid());
+        }
+        Ok((parts[0], parts[1]))
+    } else {
+        let stem = filename
+            .strip_suffix(".tar.gz")
+            .or_else(|| filename.strip_suffix(".zip"))
+            .ok_or_else(invalid)?;
+        let (name, version) = stem.rsplit_once('-').ok_or_else(invalid)?;
+        if name.is_empty() || version.is_empty() {
+            return Err(invalid());
+        }
+        Ok((name, version))
+    }
 }

@@ -224,17 +224,21 @@ fn releases(
         None
     };
     match ecosystem {
-        Ecosystem::Python => pypi::parse_releases(name, &body)
-            .map(|mut releases| {
-                if feed != "public" {
-                    for release in &mut releases {
-                        release.release_notes = None;
-                        release.source = None;
-                    }
+        Ecosystem::Python => (if policy.python_simple(feed)? {
+            pypi::parse_simple_releases(name, &body, false)
+        } else {
+            pypi::parse_releases(name, &body)
+        })
+        .map(|mut releases| {
+            if feed != "public" {
+                for release in &mut releases {
+                    release.release_notes = None;
+                    release.source = None;
                 }
-                Releases::Python(releases)
-            })
-            .map_err(|e| Failure::new(4, e.to_string())),
+            }
+            Releases::Python(releases)
+        })
+        .map_err(|e| Failure::new(4, e.to_string())),
         Ecosystem::Npm => npm::parse_releases(name, &body)
             .map(|mut releases| {
                 if feed != "public" {

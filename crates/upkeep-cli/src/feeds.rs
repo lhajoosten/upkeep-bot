@@ -18,6 +18,7 @@ struct Feed {
     ecosystem: String,
     endpoint: String,
     authorization_env: Option<String>,
+    protocol: Option<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +116,13 @@ impl Feeds {
         }
         let mut references = BTreeSet::new();
         for feed in policy.feeds.values() {
+            if !matches!(
+                (feed.ecosystem.as_str(), feed.protocol.as_deref()),
+                ("npm", None | Some("npm"))
+                    | ("python", None | Some("warehouse") | Some("simple-json"))
+            ) {
+                return Err(Failure::new(4, "invalid feed protocol"));
+            }
             if let Some(reference) = &feed.authorization_env
                 && !references.insert(reference)
             {
@@ -151,13 +159,25 @@ impl Feeds {
         }
         Ok(parsed.as_str().trim_end_matches('/').to_owned())
     }
+    pub(super) fn python_simple(&self, alias: &str) -> Result<bool, Failure> {
+        if alias == "public" {
+            return Ok(false);
+        }
+        Ok(self
+            .feeds
+            .get(alias)
+            .filter(|f| f.ecosystem == "python")
+            .is_some_and(|feed| feed.protocol.as_deref() == Some("simple-json")))
+    }
     pub(super) fn fetch(
         &self,
         alias: &str,
         ecosystem: &str,
         name: &str,
     ) -> Result<Vec<u8>, Failure> {
-        let registry = if ecosystem == "npm" {
+        let registry = if ecosystem == "python" && self.python_simple(alias)? {
+            upkeep_registry::fetch::Registry::PythonSimple
+        } else if ecosystem == "npm" {
             upkeep_registry::fetch::Registry::Npm
         } else {
             upkeep_registry::fetch::Registry::Pypi

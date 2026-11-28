@@ -81,4 +81,4 @@ Preview a verified update from the Upkeep container, then opt the repository int
 
 GitHub targets support verified offline preview and read-only repository and pull request inspection. GitHub publication is not yet available. See [GitHub delivery preview](docs/github-delivery.md).
 
-Registry inspection and planning can route npm and Warehouse-compatible Python metadata through runner-approved feeds. See [feed routing](docs/configuration.md#registry-feed-routing) for the trust boundary and current preparation limitations.
+Registry inspection and planning can route npm, Warehouse-compatible Python metadata and Python Simple API JSON metadata through runner-approved feeds. See [feed routing](docs/configuration.md#registry-feed-routing) for the trust boundary and current preparation limitations.

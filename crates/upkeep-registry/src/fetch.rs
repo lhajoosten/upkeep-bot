@@ -56,6 +56,8 @@ pub enum Registry {
     Npm,
     /// PyPI project JSON.
     Pypi,
+    /// Python Simple Repository API JSON.
+    PythonSimple,
     /// crates.io package detail.
     Cargo,
 }
@@ -70,6 +72,10 @@ impl Registry {
             Self::Pypi => {
                 let name: PackageName = name.parse().map_err(|_| FetchError::InvalidName)?;
                 Ok(("https://pypi.org", format!("/pypi/{name}/json")))
+            }
+            Self::PythonSimple => {
+                let name: PackageName = name.parse().map_err(|_| FetchError::InvalidName)?;
+                Ok(("https://pypi.org/simple", format!("/{name}/")))
             }
             Self::Cargo
                 if !name.is_empty()
@@ -91,7 +97,12 @@ impl Registry {
             Some(port) => format!("http://127.0.0.1:{port}{path}"),
             None => format!("{origin}{path}"),
         };
-        get(&url, Duration::from_secs(15), None)
+        get_with_accept(
+            &url,
+            Duration::from_secs(15),
+            None,
+            matches!(self, Self::PythonSimple),
+        )
     }
 }
 
@@ -119,7 +130,12 @@ pub fn from_endpoint(
     }
     let (_, path) = registry.endpoint(name)?;
     let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
-    get(&url, Duration::from_secs(15), authorization)
+    get_with_accept(
+        &url,
+        Duration::from_secs(15),
+        authorization,
+        matches!(registry, Registry::PythonSimple),
+    )
 }
 
 /// Fetch full npm metadata, including its publication-time map.
@@ -154,7 +170,17 @@ fn transport_error(error: ureq::Error) -> FetchError {
     }
 }
 
+#[cfg(test)]
 fn get(url: &str, timeout: Duration, authorization: Option<&str>) -> Result<Vec<u8>, FetchError> {
+    get_with_accept(url, timeout, authorization, false)
+}
+
+fn get_with_accept(
+    url: &str,
+    timeout: Duration,
+    authorization: Option<&str>,
+    simple: bool,
+) -> Result<Vec<u8>, FetchError> {
     let deadline = std::time::Instant::now() + timeout;
     let request = |remaining| {
         let agent = ureq::Agent::config_builder()
@@ -164,10 +190,20 @@ fn get(url: &str, timeout: Duration, authorization: Option<&str>) -> Result<Vec<
             .http_status_as_error(false)
             .build()
             .new_agent();
-        let mut request = agent.get(url).header("Accept", "application/json").header(
-            "User-Agent",
-            "upkeep (https://github.com/lhajoosten/upkeep-bot)",
-        );
+        let mut request = agent
+            .get(url)
+            .header(
+                "Accept",
+                if simple {
+                    "application/vnd.pypi.simple.v1+json"
+                } else {
+                    "application/json"
+                },
+            )
+            .header(
+                "User-Agent",
+                "upkeep (https://github.com/lhajoosten/upkeep-bot)",
+            );
         if let Some(value) = authorization {
             request = request.header("Authorization", value);
         }
@@ -194,6 +230,19 @@ fn get(url: &str, timeout: Duration, authorization: Option<&str>) -> Result<Vec<
         return Err(transport_error(ureq::Error::StatusCode(
             response.status().as_u16(),
         )));
+    }
+    if simple
+        && !response
+            .headers()
+            .get("Content-Type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| {
+                v.trim()
+                    .eq_ignore_ascii_case("application/vnd.pypi.simple.v1+json")
+            })
+    {
+        return Err(FetchError::Request);
     }
     if response
         .headers()
@@ -321,6 +370,45 @@ mod tests {
         )?;
         handle.join().map_err(|_| "fixture server failed")??;
         assert_eq!(data, b"[]");
+        Ok(())
+    }
+
+    #[test]
+    fn simple_fetch_rejects_redirects_and_wrong_content_type()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for response in [
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\n{}",
+        ] {
+            let server = TcpListener::bind(("127.0.0.1", 0))?;
+            let addr = server.local_addr()?;
+            let handle = thread::spawn(move || -> std::io::Result<()> {
+                let (mut stream, _) = server.accept()?;
+                let lines: Vec<_> = BufReader::new(&stream)
+                    .lines()
+                    .take_while(|line| line.as_ref().is_ok_and(|s| !s.is_empty()))
+                    .collect::<Result<_, _>>()?;
+                assert!(lines.iter().any(|line| {
+                    line.eq_ignore_ascii_case("accept: application/vnd.pypi.simple.v1+json")
+                }));
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.eq_ignore_ascii_case("authorization: Bearer fixture"))
+                );
+                stream.write_all(response.as_bytes())
+            });
+            assert!(
+                get_with_accept(
+                    &format!("http://{addr}/simple"),
+                    Duration::from_secs(3),
+                    Some("Bearer fixture"),
+                    true
+                )
+                .is_err()
+            );
+            handle.join().map_err(|_| "fixture server failed")??;
+        }
         Ok(())
     }
 

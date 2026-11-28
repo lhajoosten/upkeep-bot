@@ -1,5 +1,7 @@
 # Implementation progress
 
+For #30, inspection and monitoring replayed a public PyPI Simple API JSON recording. The private feed fixture checked authentication, normalized project paths and absent upload times. Indexed release membership reduced processing of the 40,000-file test case to about 0.3 seconds locally. Private Python preparation and a hosted Azure Artifacts rehearsal remain open.
+
 For #30, private npm preparation now checks the original and resulting lock entries against approved publications and verifies dependency edges before emitting a patch. The Docker rehearsal exercised an offline resolver with loopback feeds, including valid npm v2 development dependencies, conflicting lock representations, wrong origins and altered graph metadata. Private Python resolution and the remaining unsupported npm lock forms are tracked in #30.
 
 For #29, CI now includes an offline mixed nested npm/Python CLI journey on Windows and macOS alongside Linux. Repository paths in JSON use forward slashes across platforms. The Windows and macOS jobs passed on the final PR #65 head; preparation and delivery are outside this portability check.
