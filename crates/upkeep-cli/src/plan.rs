@@ -1,5 +1,5 @@
 //! Compose discovery, registry evidence and constraint selection.
-use super::{Failure, Format, config_snapshot};
+use super::{Failure, Format, advisories, config_snapshot};
 use clap::Args as ClapArgs;
 use jiff::Timestamp;
 use node_semver::{Range, Version as NpmVersion};
@@ -31,6 +31,9 @@ pub(super) struct Args {
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
     #[arg(long)]
     stdin: bool,
+    /// Plan only direct updates to versions explicitly reported fixed by a Trivy filesystem scan.
+    #[arg(long)]
+    trivy_report: Option<PathBuf>,
     /// Include only these manifest groups (repeatable).
     #[arg(long)]
     group: Vec<String>,
@@ -49,6 +52,10 @@ pub(super) struct Args {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Decision {
     UpdateCandidate {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        reported_fix_for: Vec<String>,
+        #[serde(skip)]
+        severity_counts: [usize; 5],
         footprint: Footprint,
         target: String,
         category: UpdateKind,
@@ -148,14 +155,21 @@ fn releases(
 fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     pin: Option<&V>,
     footprint: Footprint,
-    candidates: impl Iterator<Item = (&'a V, &'a str, Option<&'a str>)>,
+    candidates: impl Iterator<
+        Item = (
+            &'a V,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a advisories::AdvisoryIds>,
+        ),
+    >,
     policy: Policy,
     classify: impl Fn(&V, &V) -> Option<UpdateKind>,
 ) -> Vec<Decision> {
     let mut seen = Vec::new();
     let mut results = Vec::new();
     let mut eligible = false;
-    for (version, name, notes) in candidates {
+    for (version, name, notes, advisories) in candidates {
         eligible = true;
         let Some(pin) = pin else {
             return vec![Decision::MissingBaseline {
@@ -165,18 +179,30 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         let Some(category) = classify(pin, version) else {
             continue;
         };
-        if seen.contains(&category) {
+        if advisories.is_none() && seen.contains(&category) {
             continue;
         }
-        seen.push(category);
+        if advisories.is_none() {
+            seen.push(category);
+        }
         let action = match category {
             UpdateKind::Major => policy.major,
             UpdateKind::Minor => policy.minor,
             UpdateKind::Patch => policy.patch,
             _ => policy.other,
         };
+        let mut severity_counts = [0; 5];
+        for severity in advisories.into_iter().flat_map(|ids| ids.values()) {
+            severity_counts[*severity as usize] += 1;
+        }
         results.push(Decision::UpdateCandidate {
+            severity_counts,
             footprint,
+            reported_fix_for: advisories
+                .into_iter()
+                .flat_map(|ids| ids.keys())
+                .cloned()
+                .collect(),
             target: name.to_owned(),
             release_notes: notes.map(str::to_owned),
             baseline: pin.to_string(),
@@ -201,6 +227,7 @@ fn select(
     dep: &Dependency,
     releases: &Releases,
     resolved: Option<&str>,
+    fixes: Option<&advisories::Fixes>,
     args: &Args,
     now: Timestamp,
     policy: Policy,
@@ -223,11 +250,23 @@ fn select(
                 constraint
             })
             .map_err(|_| invalid())?;
-            let best = all.iter().rev().filter(|r| {
-                (args.prereleases || policy.prereleases || !r.version.is_prerelease())
-                    && (pin.is_some() || r.version.satisfies(&range))
-                    && eligible_age(assess([r.published_at.as_deref()], now, args.minimum_days))
-            });
+            let best = all
+                .iter()
+                .rev()
+                .filter_map(|r| {
+                    let ids = match fixes {
+                        Some(fixes) => {
+                            Some(fixes.get(&advisories::Version::Npm(r.version.to_string()))?)
+                        }
+                        None => None,
+                    };
+                    Some((r, ids))
+                })
+                .filter(|(r, _)| {
+                    (args.prereleases || policy.prereleases || !r.version.is_prerelease())
+                        && (pin.is_some() || r.version.satisfies(&range))
+                        && eligible_age(assess([r.published_at.as_deref()], now, args.minimum_days))
+                });
             let installed = resolved
                 .map(str::parse)
                 .transpose()
@@ -239,11 +278,12 @@ fn select(
                 } else {
                     Footprint::ManifestAndLockfile
                 },
-                best.map(|r| {
+                best.map(|(r, ids)| {
                     (
                         &r.version,
                         r.published_version.as_str(),
                         r.release_notes.as_deref(),
+                        ids,
                     )
                 }),
                 policy,
@@ -255,15 +295,27 @@ fn select(
                 .strip_prefix("==")
                 .and_then(|s| s.parse::<PythonVersion>().ok());
             let range: VersionSpecifiers = constraint.parse().map_err(|_| invalid())?;
-            let best = all.iter().rev().filter(|r| {
-                (args.prereleases || policy.prereleases || !r.version.any_prerelease())
-                    && (pin.is_some() || range.contains(&r.version))
-                    && eligible_age(assess(
-                        r.uploads.iter().map(Option::as_deref),
-                        now,
-                        args.minimum_days,
-                    ))
-            });
+            let best = all
+                .iter()
+                .rev()
+                .filter_map(|r| {
+                    let ids = match fixes {
+                        Some(fixes) => {
+                            Some(fixes.get(&advisories::Version::Python(r.version.clone()))?)
+                        }
+                        None => None,
+                    };
+                    Some((r, ids))
+                })
+                .filter(|(r, _)| {
+                    (args.prereleases || policy.prereleases || !r.version.any_prerelease())
+                        && (pin.is_some() || range.contains(&r.version))
+                        && eligible_age(assess(
+                            r.uploads.iter().map(Option::as_deref),
+                            now,
+                            args.minimum_days,
+                        ))
+                });
             let installed = resolved
                 .map(str::parse)
                 .transpose()
@@ -275,11 +327,12 @@ fn select(
                 } else {
                     Footprint::ManifestAndLockfile
                 },
-                best.map(|r| {
+                best.map(|(r, ids)| {
                     (
                         &r.version,
                         r.published_version.as_str(),
                         r.release_notes.as_deref(),
+                        ids,
                     )
                 }),
                 policy,
@@ -337,6 +390,15 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         },
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
+    let assessment = args
+        .trivy_report
+        .as_deref()
+        .map(|path| advisories::assess(path, &inventory))
+        .transpose()?;
+    let targets = assessment
+        .as_ref()
+        .map(advisories::Assessment::direct_fixes)
+        .transpose()?;
     let scan = &inventory.discovery;
     let mut locked = BTreeMap::<&Dependency, Vec<&upkeep_core::ResolvedPackage>>::new();
     for record in &inventory.resolved {
@@ -372,6 +434,12 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 .join("/");
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
             let record = records.first().copied();
+            let fixes = record.and_then(|r| targets.as_ref()?.get(&r.lockfile)?.get(&r.location));
+            if assessment.as_ref().is_some_and(|scan| !scan.complete)
+                || (targets.is_some() && fixes.is_none_or(|v| v.is_empty()))
+            {
+                continue;
+            }
             let owner_error = inventory.diagnostics.iter().find(|d| {
                 d.owner == declaration.manifest
                     && d.diagnostic.code != upkeep_core::DiagnosticCode::MissingLockfile
@@ -398,6 +466,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                         declaration,
                         all,
                         record.map(|r| r.version.as_str()),
+                        fixes,
                         &args,
                         now,
                         policy,
@@ -429,8 +498,19 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             }));
         }
     }
-    entries.sort_by_key(|entry| entry.declaration);
-    let complete = scan.diagnostics.is_empty()
+    entries.sort_by_key(|entry| {
+        let rank = match &entry.decision {
+            Decision::UpdateCandidate {
+                policy,
+                severity_counts,
+                ..
+            } if assessment.is_some() => (*policy == Action::Propose, *severity_counts),
+            _ => (false, [0; 5]),
+        };
+        (std::cmp::Reverse(rank), entry.declaration)
+    });
+    let complete = assessment.as_ref().is_none_or(|a| a.complete)
+        && scan.diagnostics.is_empty()
         && inventory
             .diagnostics
             .iter()
@@ -448,6 +528,8 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         Format::Json => {
             #[derive(Serialize)]
             struct Report<'a> {
+                #[serde(skip_serializing_if = "Option::is_none")]
+                advisory_assessment: Option<&'a advisories::Assessment>,
                 schema_version: u32,
                 config_fingerprint: String,
                 base_revision: Option<String>,
@@ -460,6 +542,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             serde_json::to_writer_pretty(
                 &mut out,
                 &Report {
+                    advisory_assessment: assessment.as_ref(),
                     schema_version: 1,
                     config_fingerprint,
                     base_revision,
@@ -480,6 +563,9 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 if complete { "complete" } else { "incomplete" }
             )
             .map_err(write_error)?;
+            if let Some(scan) = assessment {
+                writeln!(out, "{} scanner findings (report {}). See JSON for all findings and coverage diagnostics.", scan.finding_count(), scan.report_sha256).map_err(write_error)?;
+            }
             for entry in entries {
                 if !entry.matched_groups.is_empty() {
                     let label = if entry.matched_groups.len() == 1 {
@@ -496,8 +582,13 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                         baseline,
                         category,
                         policy,
+                        reported_fix_for,
                         ..
                     } => {
+                        if !reported_fix_for.is_empty() {
+                            writeln!(out, "Reported fix for {}", reported_fix_for.join(", "))
+                                .map_err(write_error)?;
+                        }
                         format!("{baseline} -> {target} ({category:?}, {policy:?}, {footprint:?})")
                     }
                     Decision::NotInstalled => "no active installation for this declaration".into(),
