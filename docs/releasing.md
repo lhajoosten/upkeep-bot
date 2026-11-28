@@ -2,7 +2,7 @@
 
 ## Rolling Release pilot
 
-The caller pins the release cycle and release proposal verifier to Rolling Release v0.10.0. Ordinary PRs retain the existing Rust, Windows, macOS and container gates. The existing required `quality` check also requires the provider verifier for a same-repository `release/next` PR targeting `main`. [Rolling Release consumer setup](https://github.com/lhajoosten/rolling-release/blob/v0.10.0/docs/consumer-setup.md)
+The caller pins the release cycle and release proposal verifier to Rolling Release v0.10.1. Ordinary PRs retain the existing Rust, Windows, macOS and container gates. The existing required `quality` check also requires the provider verifier for a same-repository `release/next` PR targeting `main`. [Rolling Release consumer setup](https://github.com/lhajoosten/rolling-release/blob/v0.10.1/docs/consumer-setup.md)
 
 The stable release boundary is `v0.1.0` at `34a6d49ef01840de33da11c40cc91bc7656d971c`. The legacy bootstrap commits, old release landings and both commit-message repairs are ancestors of that tag. The existing changelog and legacy capture remain in Git. Leave `ROLLING_RELEASE_START_SHA` unset so the provider uses the stable tag.
 
