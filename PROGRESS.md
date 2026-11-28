@@ -1,6 +1,8 @@
 # Implementation progress
 
-For #29, CI now includes an offline mixed nested npm/Python CLI journey on Windows and macOS alongside Linux. Repository paths in JSON use forward slashes across platforms. Native runner results await CI; preparation and delivery are outside this portability check.
+For #29, CI now includes an offline mixed nested npm/Python CLI journey on Windows and macOS alongside Linux. Repository paths in JSON use forward slashes across platforms. The Windows and macOS jobs passed on the final PR #65 head; preparation and delivery are outside this portability check.
+
+For #33, the read-only Azure preview can report statuses tied to the observed PR source commit. Loopback replays exercised forked PRs, missing or mismatched iteration IDs, changing source heads and pagination. Changed-candidate reconciliation and live Azure verification remain open.
 
 Issue #19 closed after PRs #46 and #47 merged. Public npm, PyPI and crates.io inspection passed CLI HTTP fixture replays, workspace gates and container CI. The final registry merge is c0478cf.
 

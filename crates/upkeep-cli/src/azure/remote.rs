@@ -35,6 +35,7 @@ struct Pull {
     source_ref_name: String,
     target_ref_name: String,
     status: String,
+    fork_source: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -42,6 +43,50 @@ pub(super) struct Observation {
     base_head: String,
     source_head: Option<String>,
     active_pull_request: Option<u64>,
+    iteration_statuses: Option<IterationStatuses>,
+}
+
+#[derive(Serialize)]
+struct IterationStatuses {
+    iteration: u64,
+    source_commit: String,
+    statuses: Vec<StatusObservation>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Iteration {
+    id: u64,
+    source_ref_commit: Option<Commit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    commit_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    id: u64,
+    iteration_id: Option<u64>,
+    context: StatusContext,
+    state: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StatusContext {
+    name: String,
+    #[serde(default)]
+    genre: String,
+}
+
+#[derive(Serialize)]
+struct StatusObservation {
+    id: u64,
+    context: StatusContext,
+    state: String,
 }
 
 impl Remote {
@@ -283,7 +328,122 @@ impl Remote {
             base_head,
             source_head,
             active_pull_request,
+            iteration_statuses: None,
         })
+    }
+
+    pub(super) fn inspect(
+        &self,
+        base: &str,
+        source: &str,
+        expected: &str,
+    ) -> Result<Observation, Failure> {
+        let mut observation = self.observe(base, source, expected)?;
+        observation.iteration_statuses = match (
+            observation.active_pull_request,
+            observation.source_head.as_deref(),
+        ) {
+            (Some(id), Some(head)) => self.iteration_statuses(id, source, base, head)?,
+            _ => None,
+        };
+        Ok(observation)
+    }
+
+    fn iteration_statuses(
+        &self,
+        id: u64,
+        source: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<IterationStatuses>, Failure> {
+        let path = format!("pullrequests/{id}");
+        let current = |pr: &Pull| {
+            pr.pull_request_id == id
+                && pr.source_ref_name == source
+                && pr.target_ref_name == base
+                && pr.status == "active"
+                && pr.fork_source.is_none()
+        };
+        let detail: Pull = self.get(&path, &[])?;
+        if !current(&detail) || self.head(source)?.as_deref() != Some(head) {
+            return Ok(None);
+        }
+        let iterations: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
+        if iterations.value.len() > 1000 {
+            return Err(Failure::new(5, "Azure iteration limit exceeded"));
+        }
+        let Some(latest) = iterations.value.iter().max_by_key(|i| i.id) else {
+            return Ok(None);
+        };
+        if latest.id == 0
+            || iterations
+                .value
+                .iter()
+                .filter(|i| i.id == latest.id)
+                .count()
+                != 1
+            || !latest
+                .source_ref_commit
+                .as_ref()
+                .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
+        {
+            return Ok(None);
+        }
+        let statuses: Page<Status> =
+            self.get(&format!("{path}/iterations/{}/statuses", latest.id), &[])?;
+        if statuses.value.len() > 1000 {
+            return Err(Failure::new(5, "Azure iteration status limit exceeded"));
+        }
+        let mut observations = Vec::with_capacity(statuses.value.len());
+        for status in statuses.value {
+            if status.id == 0
+                || status.iteration_id != Some(latest.id)
+                || status.context.name.is_empty()
+                || status.context.name.len() > 1024
+                || status.context.genre.len() > 1024
+            {
+                return Err(Failure::new(5, "invalid Azure iteration status"));
+            }
+            let state = match status.state.as_deref() {
+                Some("pending") => "pending",
+                Some("succeeded") => "succeeded",
+                Some("failed") => "failed",
+                Some("error") => "error",
+                Some("notApplicable") => "not_applicable",
+                _ => "unknown",
+            }
+            .to_owned();
+            observations.push(StatusObservation {
+                id: status.id,
+                context: status.context,
+                state,
+            });
+        }
+        observations.sort_by_key(|s| s.id);
+        let again: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
+        if again.value.len() > 1000 {
+            return Err(Failure::new(5, "Azure iteration limit exceeded"));
+        }
+        if again.value.iter().filter(|i| i.id == latest.id).count() != 1
+            || again.value.iter().any(|i| i.id > latest.id)
+            || !again.value.iter().any(|i| {
+                i.id == latest.id
+                    && i.source_ref_commit
+                        .as_ref()
+                        .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
+            })
+        {
+            return Ok(None);
+        }
+        let detail: Pull = self.get(&path, &[])?;
+        if !current(&detail) || self.head(source)?.as_deref() != Some(head) {
+            return Ok(None);
+        }
+        Ok(Some(IterationStatuses {
+            iteration: latest.id,
+            source_commit: head.to_owned(),
+            statuses: observations,
+        }))
     }
 }
 
