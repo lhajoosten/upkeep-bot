@@ -61,9 +61,9 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
             .ok_or_else(|| fail("expected artifact directory name"))?,
     );
     let staging = tempfile::tempdir_in(&parent).map_err(|_| fail("cannot stage run"))?;
-    let raw = pr_context::read(&args.plan, 32 * 1024 * 1024)?;
+    let plan_bytes = pr_context::read(&args.plan, 32 * 1024 * 1024)?;
     let mut value: serde_json::Value =
-        serde_json::from_slice(&raw).map_err(|_| fail("invalid update plan"))?;
+        serde_json::from_slice(&plan_bytes).map_err(|_| fail("invalid update plan"))?;
     if let Some(plan) = value.get_mut("plan") {
         value = plan.take();
     }
