@@ -286,6 +286,8 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
         "complete": complete, "inventory_complete": inventory.complete(),
         "scanner_version": scanner_version, "report_sha256": digest_bytes(&bytes),
         "inputs": inventory.input_sha256, "findings": findings, "diagnostics": diagnostics,
+        "discovery_diagnostics": inventory.discovery.diagnostics,
+        "inventory_diagnostics": inventory.diagnostics,
     });
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &result)
@@ -296,7 +298,7 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
     } else {
         Err(Failure::new(
             4,
-            "advisory inventory is incomplete; see diagnostics",
+            "advisory inventory is incomplete; see scanner, discovery and inventory diagnostics in JSON",
         ))
     }
 }

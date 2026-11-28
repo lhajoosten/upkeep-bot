@@ -49,6 +49,32 @@ fn matches_direct_and_transitive_findings_and_reports_stale_coverage() {
         inspect(dir.path(), result.clone(), 0)["findings"],
         json!([])
     );
+    let nested = dir.path().join("extra");
+    fs::create_dir(&nested).unwrap();
+    fs::write(
+        nested.join("package.json"),
+        r#"{"dependencies":{"dep":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let incomplete_inventory = inspect(dir.path(), result.clone(), 4);
+    assert_eq!(
+        incomplete_inventory["inventory_diagnostics"][0]["owner"],
+        "extra/package.json"
+    );
+    assert_eq!(
+        incomplete_inventory["inventory_diagnostics"][0]["code"],
+        "missing_lockfile"
+    );
+    fs::write(nested.join("package.json"), "{").unwrap();
+    let malformed_manifest = inspect(dir.path(), result.clone(), 4);
+    assert_eq!(
+        malformed_manifest["discovery_diagnostics"][0]["manifest"],
+        "extra/package.json"
+    );
+    assert_eq!(
+        malformed_manifest["discovery_diagnostics"][0]["code"],
+        "invalid_manifest"
+    );
     result["Packages"] = json!([]);
     let stale = inspect(dir.path(), result.clone(), 4);
     assert_eq!(
