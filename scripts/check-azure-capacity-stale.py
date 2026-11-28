@@ -204,6 +204,51 @@ with tempfile.TemporaryDirectory() as tmp:
             return result.returncode, json.loads(result.stdout) if result.stdout else result.stderr.strip()
 
         try:
+            # A revalidated candidate sees the existing bot PR without changing it,
+            # whether the old candidate had a different base or only a different patch.
+            for prior_base in (old_base, base):
+                for limit in (None, 0):
+                    set_limit(limit)
+                    prior_digest = '2' * 64
+                    marker = f'Upkeep dependency update\n\nBase: {prior_base}\nPatch-SHA256: {prior_digest}'
+                    state['refs'][source] = old_source
+                    state['commits'][old_source] = {'commitId': old_source, 'parents': [prior_base], 'comment': marker}
+                    state['pushes'][source] = {'pushedBy': {'id': bot}, 'refUpdates': [{'name': source, 'newObjectId': old_source}]}
+                    state['prs'] = [pr_row(source, 17, lastMergeSourceCommit={'commitId': old_source})]
+                    result = publish()
+                    assert result[0] == 0 and result[1]['reason'] == 'changed_candidate', result
+                    assert (result[1]['source_head'], result[1]['previous_base'], result[1]['previous_patch_sha256']) == (old_source, prior_base, prior_digest), result
+                    assert not any(kind != 'coord' for kind, _ in state['posts'])
+                    if limit is not None:
+                        ledger = json.loads(state['commits'][state['refs'][coord]]['coord_file'])
+                        assert ledger['held'] is None and ledger['slots'][source] == 17, ledger
+                    state.clear(); state.update(reset())
+
+            # Foreign source pushes and abandoned proposals are never treated as
+            # evidence for replacement, and do not cause source or PR writes.
+            set_limit(None)
+            state['refs'][source] = old_source
+            state['commits'][old_source] = {'commitId': old_source, 'parents': [old_base], 'comment': f'Upkeep dependency update\n\nBase: {old_base}\nPatch-SHA256: {"2" * 64}'}
+            state['pushes'][source] = {'pushedBy': {'id': 'foreign'}, 'refUpdates': [{'name': source, 'newObjectId': old_source}]}
+            state['prs'] = [pr_row(source, 17, lastMergeSourceCommit={'commitId': old_source})]
+            foreign = publish()
+            assert foreign[0] == 5 and not state['posts'], foreign
+            state['pushes'][source]['pushedBy']['id'] = bot
+            for field, value in [('createdBy', {'id': 'foreign'}), ('forkSource', {'repository': {'id': 'foreign'}}),
+                                 ('lastMergeSourceCommit', {'commitId': 'f' * 40})]:
+                original = state['prs'][0].get(field)
+                state['prs'][0][field] = value
+                refused = publish()
+                assert refused[0] == 5 and not state['posts'], (field, refused)
+                if original is None:
+                    del state['prs'][0][field]
+                else:
+                    state['prs'][0][field] = original
+            state['prs'][0]['status'] = 'abandoned'
+            abandoned = publish()
+            assert abandoned[0] == 5 and 'abandoned' in abandoned[1] and not state['posts'], abandoned
+            state.clear(); state.update(reset())
+
             # The file can hold 100 entries while the commit comment stays short.
             set_limit(100)
             slots = {'refs/heads/upkeep/' + f'{i:032x}': i for i in range(1, 101)}
