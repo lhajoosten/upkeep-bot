@@ -1,0 +1,70 @@
+# Pin this template and entrypoint to the same reviewed provider commit.
+parameters:
+  - name: repositoryId
+    type: string
+  - name: creationBudget
+    type: number
+  - name: registryConnection
+    type: string
+    default: ''
+jobs:
+  - job: UpkeepPrepare
+    timeoutInMinutes: 60
+    pool:
+      vmImage: ubuntu-24.04
+    steps:
+      - checkout: self
+        path: s/target
+        clean: true
+        fetchDepth: 0
+        persistCredentials: false
+      - checkout: upkeep
+        path: s/provider
+        persistCredentials: false
+      - download: cache
+        artifact: upkeep-cache
+      - bash: |
+          mkdir -p "$REPORT_DIR"
+          echo '##vso[task.setvariable variable=UpkeepPrepareStarted]true'
+        displayName: Start preparation evidence
+        env:
+          REPORT_DIR: $(Build.ArtifactStagingDirectory)/upkeep-prepare-$(System.JobAttempt)
+      - ${{ if ne(parameters.registryConnection, '') }}:
+          - task: Docker@2
+            displayName: Authenticate to image registry
+            inputs:
+              command: login
+              containerRegistry: ${{ parameters.registryConnection }}
+      - bash: bash "$PROVIDER/examples/azure-pipelines/prepare-entrypoint.sh"
+        displayName: Monitor and prepare fixed run
+        env:
+          EXPECTED_ID: ${{ parameters.repositoryId }}
+          CREATION_BUDGET: ${{ parameters.creationBudget }}
+          REPOSITORY_ID: $(Build.Repository.ID)
+          SOURCE_BRANCH: $(Build.SourceBranch)
+          SOURCE_SHA: $(Build.SourceVersion)
+          CACHE_BRANCH: $(resources.pipeline.cache.sourceBranch)
+          CACHE_SHA: $(resources.pipeline.cache.sourceCommit)
+          CACHE_RUN: $(resources.pipeline.cache.runID)
+          CHECKOUT: $(Pipeline.Workspace)/s/target
+          PROVIDER: $(Pipeline.Workspace)/s/provider
+          CACHE: $(Pipeline.Workspace)/cache/upkeep-cache
+          ARTIFACT: $(Build.ArtifactStagingDirectory)/upkeep-run
+          REPORT_DIR: $(Build.ArtifactStagingDirectory)/upkeep-prepare-$(System.JobAttempt)
+          UPKEEP_IMAGE: $(UpkeepImage)
+          RESOLVER_IMAGE: $(UpkeepResolverImage)
+      - publish: $(Build.ArtifactStagingDirectory)/upkeep-run
+        artifact: upkeep-run
+        condition: succeeded()
+      - bash: |
+          if [[ ! -f "$REPORT_DIR/summary.json" ]]; then
+            jq -n '{status:"failed",stage:"pipeline",exit_code:1}' > "$REPORT_DIR/summary.json"
+            exit 1
+          fi
+        displayName: Ensure failure evidence
+        condition: and(succeededOrFailed(), eq(variables['UpkeepPrepareStarted'], 'true'))
+        env:
+          REPORT_DIR: $(Build.ArtifactStagingDirectory)/upkeep-prepare-$(System.JobAttempt)
+      - publish: $(Build.ArtifactStagingDirectory)/upkeep-prepare-$(System.JobAttempt)
+        artifact: upkeep-prepare-result-$(System.JobAttempt)
+        condition: and(succeededOrFailed(), eq(variables['UpkeepPrepareStarted'], 'true'))

@@ -103,6 +103,7 @@ jobs:
           python3 scripts/rehearse_azure_publish.py upkeep-candidate:release
           bash scripts/rehearse-monitor.sh upkeep-candidate:release
           python3 scripts/rehearse-azure-run.py upkeep-candidate:release
+          python3 -B scripts/check-azure-scheduled-preparation.py --local-image upkeep-candidate:release
 
   quality:
     needs: [release-proposal, rust, portable-windows, portable-macos, container]

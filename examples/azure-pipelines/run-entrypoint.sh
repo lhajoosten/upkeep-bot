@@ -49,7 +49,10 @@ jq -n --arg repository "$REPOSITORY_ID" --arg revision "$SOURCE_SHA" --arg branc
 stage=pull
 docker pull "$UPKEEP_IMAGE"
 stage=run
-args=(run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --memory 768m --cpus 2 --pids-limit 64 --tmpfs /tmp:rw,noexec,nosuid,size=128m --mount "type=bind,src=$CHECKOUT,dst=/workspace,readonly" --mount "type=bind,src=$ARTIFACT,dst=/evidence,readonly")
+runner_uid="$(id -u)"
+[[ "$runner_uid" != 0 ]]
+# Keep owner-only prepared evidence readable without changing its permissions.
+args=(run --rm --user "$runner_uid:$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges --memory 768m --cpus 2 --pids-limit 64 --tmpfs /tmp:rw,noexec,nosuid,size=128m --mount "type=bind,src=$CHECKOUT,dst=/workspace,readonly" --mount "type=bind,src=$ARTIFACT,dst=/evidence,readonly")
 command=(azure-run --run /evidence/run.json)
 if [[ "$OPERATION" == publish ]]; then
   : "${UPKEEP_AZURE_TOKEN:?token required for publication}"

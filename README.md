@@ -84,3 +84,5 @@ GitHub targets support verified preview, read-only inspection, and explicitly op
 GitLab.com targets support verified offline preview, read-only inspection, and explicitly authorized create-only draft merge requests. See [GitLab delivery](docs/gitlab-delivery.md).
 
 Registry inspection and planning can route npm, Warehouse-compatible Python metadata and Python Simple API JSON metadata through runner-approved feeds. See [feed routing](docs/configuration.md#registry-feed-routing) for the trust boundary and current preparation limitations.
+
+For scheduled Azure fixed-run preparation, see [the producer setup](docs/preparation.md#scheduled-azure-producer) and [delivery](docs/azure-delivery.md).
