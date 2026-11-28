@@ -549,6 +549,7 @@ impl Remote {
         for pr in page.value {
             if pr["sourceRefName"] != source
                 || pr["targetRefName"] != base
+                || pr.get("forkSource").is_some_and(|fork| !fork.is_null())
                 || !pr
                     .pointer("/createdBy/id")
                     .and_then(|v| v.as_str())
@@ -556,7 +557,7 @@ impl Remote {
             {
                 return Err(Failure::new(
                     5,
-                    "existing Azure pull request belongs to another identity or target",
+                    "existing Azure pull request belongs to another identity, repository or target",
                 ));
             }
             let id = pr["pullRequestId"]

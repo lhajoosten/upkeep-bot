@@ -329,6 +329,14 @@ with tempfile.TemporaryDirectory() as tmp:
             first_result = publish()
             assert first_result[0] == 0 and first_result[1]['result'] == 'created', first_result
             assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
+            # The same author, source ref, and commit do not prove a same-repository PR.
+            state['prs'][0]['forkSource'] = {'repository': {'id': 'foreign'}}
+            prior_writes = list(state['posts'])
+            set_limit(None)
+            forked_retry = publish()
+            assert forked_retry[0] == 5 and state['posts'] == prior_writes, forked_retry
+            del state['prs'][0]['forkSource']
+            set_limit(1)
             state['count_visibility'] = []
             second_result = publish(False)
             active = len([row for row in state['prs'] if row['status'] == 'active'])
