@@ -73,17 +73,17 @@ pub(super) struct Member {
     pub lockfile_only: bool,
 }
 
-#[derive(ClapArgs)]
+#[derive(Clone, ClapArgs)]
 pub(super) struct Args {
     /// JSON evidence produced by prepare --report.
     #[arg(long)]
-    report: PathBuf,
+    pub(super) report: PathBuf,
     /// Verified Git patch emitted by the same run.
     #[arg(long)]
     pub(super) patch: PathBuf,
     /// Optional repository JSON template containing title and body strings.
     #[arg(long)]
-    template: Option<PathBuf>,
+    pub(super) template: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
