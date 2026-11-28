@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Replay the template job locally. Substitute the candidate image for its unpublished registry ref.
+set -euo pipefail
+export LOCAL_IMAGE
+LOCAL_IMAGE=$(docker image inspect --format '{{.Id}}' "${1:?supply the locally built distribution image}")
+export UPKEEP_IMAGE="ghcr.io/lhajoosten/upkeep-bot@$LOCAL_IMAGE"
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+job="$fixture/monitor.sh"
+yq -r '.jobs[0].steps[] | select(.bash) | .bash' examples/azure-pipelines/templates/monitor.yml > "$job"
+export CHECKOUT="$fixture/repo" REPORT_DIR SOURCE_SHA
+export REPOSITORY_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee EXPECTED_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee SOURCE_BRANCH=refs/heads/main
+git init --quiet -b main "$CHECKOUT"
+commit_fixture() {
+    git -C "$CHECKOUT" add .
+    git -C "$CHECKOUT" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty --quiet -m fixture
+    SOURCE_SHA=$(git -C "$CHECKOUT" rev-parse HEAD)
+}
+
+docker() {
+    local -a args=()
+    case "$1" in
+        pull)
+            [[ "$2" == "$UPKEEP_IMAGE" ]] && command docker image inspect "$LOCAL_IMAGE" >/dev/null
+            ;;
+        run)
+            for arg in "$@"; do
+                if [[ "$arg" == "$UPKEEP_IMAGE" ]]; then arg=$LOCAL_IMAGE; fi
+                args+=("$arg")
+            done
+            command docker "${args[@]}"
+            ;;
+        *) return 2 ;;
+    esac
+}
+export -f docker
+
+check_run() {
+    local label=$1 expected_code=$2 status=$3 code=0
+    REPORT_DIR="$fixture/$label"
+    bash "$job" || code=$?
+    [[ "$code" == "$expected_code" ]]
+    jq -e --arg status "$status" '.status == $status' "$REPORT_DIR/summary.json" >/dev/null
+    [[ -z "$(git -C "$CHECKOUT" status --porcelain)" ]]
+}
+
+commit_fixture
+check_run healthy 0 no_updates
+jq -e --arg sha "$SOURCE_SHA" --arg image "$UPKEEP_IMAGE" '.revision == $sha and .image == $image' "$REPORT_DIR/runtime.json" >/dev/null
+check_run repeat 0 no_updates
+echo '{}' > "$CHECKOUT/package.json"
+commit_fixture
+check_run missing-lock 4 partial
+jq -e '.plan.inventory_diagnostics[0].code == "missing_lockfile"' "$REPORT_DIR/summary.json" >/dev/null
+echo 'broken' > "$CHECKOUT/upkeep.yaml"
+commit_fixture
+check_run config 3 failed
+SOURCE_SHA=0000000000000000000000000000000000000000
+check_run wrong-revision 1 failed
+jq -e '.stage == "checkout"' "$REPORT_DIR/summary.json" >/dev/null
+EXPECTED_ID=bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee
+check_run wrong-target 1 failed
+jq -e '.stage == "target"' "$REPORT_DIR/summary.json" >/dev/null
+echo 'Monitoring pipeline template replay passed.'
