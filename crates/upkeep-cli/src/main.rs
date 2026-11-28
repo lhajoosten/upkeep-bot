@@ -139,7 +139,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AzurePreview(args) => azure::run(
             args.delivery,
-            if args.inspect {
+            if let Some(id) = args.verify_active {
+                azure::Operation::VerifyActive(id)
+            } else if args.inspect {
                 azure::Operation::Inspect
             } else {
                 azure::Operation::OfflinePreview
