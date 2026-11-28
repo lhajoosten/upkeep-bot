@@ -36,9 +36,14 @@ with tempfile.TemporaryDirectory() as tmp:
     args = ['--target',str(root/'target.json'),'--path',str(root),'--report',str(root/'prepared.json'),'--patch',str(root/'update.patch')]
     draft = json.loads(subprocess.check_output([binary, 'azure-preview', *args], text=True))
     source = draft['pull_request']['sourceRefName']
+    report2 = {**report, 'update_group':'second'}
+    (root / 'prepared2.json').write_text(json.dumps(report2))
+    args2 = ['--target',str(root/'target.json'),'--path',str(root),'--report',str(root/'prepared2.json'),'--patch',str(root/'update.patch')]
+    draft2 = json.loads(subprocess.check_output([binary, 'azure-preview', *args2], text=True))
+    assert draft2['pull_request']['sourceRefName'] != source
     coord = 'refs/heads/upkeep/coordination/' + digest('refs/heads/main')[:32]
     init = 'a'*40
-    state = {'refs': {coord:init, 'refs/heads/main':base}, 'commits': {init: {'commitId':init,'parents':[base],'comment':'Upkeep coordination v1: free'}}, 'pushes': {coord: {'pushedBy':{'id':bot},'refUpdates':[{'name':coord,'newObjectId':init}]}}, 'pr':None, 'counter':0, 'barrier':None, 'pushes_attempted':0, 'ambiguous':False}
+    state = {'refs': {coord:init, 'refs/heads/main':base}, 'commits': {init: {'commitId':init,'parents':[base],'comment':'Upkeep coordination v1: free'}}, 'pushes': {coord: {'pushedBy':{'id':bot},'refUpdates':[{'name':coord,'oldObjectId':base,'newObjectId':init}]}}, 'pr':None, 'extra':None, 'counter':0, 'barrier':None, 'pushes_attempted':0, 'ambiguous':False}
     mutex = threading.Lock()
     class Handler(http.server.BaseHTTPRequestHandler):
         def reply(self, value, status=200):
@@ -50,16 +55,22 @@ with tempfile.TemporaryDirectory() as tmp:
                 name='refs/'+q['filter'][0]; oid=state['refs'].get(name)
                 return self.reply({'value':[{'name':name,'objectId':oid,'creator':{'id':bot}}] if oid else []})
             if path.endswith('/items'):
-                name=q['path'][0]; return self.reply({'path':name,'gitObjectType':'blob','content':before if name == '/package.json' else lock_before})
-            if path.endswith('/pullrequests'): return self.reply({'value':[state['pr']] if state['pr'] else []})
+                name=q['path'][0]; merged=q['versionDescriptor.version'][0]=='9'*40
+                content=(after if name == '/package.json' else lock_after) if merged else (before if name == '/package.json' else lock_before)
+                return self.reply({'path':name,'gitObjectType':'blob','content':content})
+            if path.endswith('/pullrequests'):
+                requested=q.get('searchCriteria.sourceRefName'); status=q['searchCriteria.status'][0]
+                rows=[pr for pr in [state['pr'],state['extra']] if pr and (not requested or requested[0] == pr['sourceRefName']) and (status == 'all' or pr['status'] == status)]
+                return self.reply({'value':rows})
             if path.endswith('/pushes'): return self.reply({'value':[state['pushes'][q['searchCriteria.refName'][0]]]})
             if '/commits/' in path: return self.reply(state['commits'][path.rsplit('/',1)[1]])
             return self.reply({},404)
         def do_POST(self):
             body=json.loads(self.rfile.read(int(self.headers['Content-Length']))); path=urllib.parse.urlsplit(self.path).path
             if path.endswith('/refs'):
-                with mutex: state['refs'][source]=base
-                return self.reply({'value':[{'name':source,'newObjectId':base,'success':True}]})
+                name=body[0]['name']
+                with mutex: state['refs'][name]=base
+                return self.reply({'value':[{'name':name,'newObjectId':base,'success':True}]})
             if path.endswith('/pushes'):
                 update=body['refUpdates'][0]; name=update['name']; old=update['oldObjectId']
                 if name == coord and state['barrier'] and body['commits'][0]['comment'].startswith('Upkeep coordination v1: held'):
@@ -69,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     if state['refs'].get(name) != old: return self.reply({},409)
                     state['counter']+=1; new=f"{state['counter']:040x}"
                     state['refs'][name]=new
-                    state['commits'][new]={'commitId':new,'parents':[old],'comment':body['commits'][0]['comment']}
+                    state['commits'][new]={'commitId':new,'parents':[old],'comment':body['commits'][0]['comment'],'push':{'pushedBy':{'id':bot}}}
                     update={**update,'newObjectId':new}
                     state['pushes'][name]={'pushedBy':{'id':bot},'refUpdates':[update]}
                 if name == coord and state['ambiguous']:
@@ -104,6 +115,41 @@ with tempfile.TemporaryDirectory() as tmp:
             state['ambiguous']=False
             frozen=subprocess.run(cmd,env=env,capture_output=True,text=True)
             assert frozen.returncode==5 and 'coordination ref held' in frozen.stderr, frozen.stderr
-            print('coordination acquire/release, CAS contention, and ambiguous-write freeze passed')
+            # Reset the fixture, then race distinct candidates under an automatic cap.
+            state['refs']={coord:init,'refs/heads/main':base}
+            state['commits']={init:{'commitId':init,'parents':[base],'comment':'Upkeep coordination v1: free'}}
+            state['pushes']={coord:{'pushedBy':{'id':bot},'refUpdates':[{'name':coord,'oldObjectId':base,'newObjectId':init}]}}
+            state['pr']=None
+            target=json.loads((root/'target.json').read_text()); target['rollout']['max_active_prs']=1
+            (root/'target.json').write_text(json.dumps(target))
+            cmd1=[binary,'azure-publish',*args,'--replay-port',str(server.server_port)]
+            cmd2=[binary,'azure-publish',*args2,'--replay-port',str(server.server_port)]
+            state['barrier']=threading.Barrier(2)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                race=list(pool.map(lambda c: subprocess.run(c,env=env,capture_output=True,text=True), [cmd1,cmd2]))
+            assert sorted(r.returncode for r in race)==[0,5], [(r.returncode,r.stderr) for r in race]
+            state['barrier']=None
+            winner = cmd1 if race[0].returncode == 0 else cmd2
+            loser = cmd2 if winner is cmd1 else cmd1
+            retry=subprocess.run(loser,env=env,capture_output=True,text=True)
+            assert retry.returncode==0 and json.loads(retry.stdout)['reason']=='max_active_prs', retry.stderr
+            again=subprocess.run(winner,env=env,capture_output=True,text=True)
+            assert again.returncode==0 and json.loads(again.stdout)['result']=='unchanged', again.stderr
+            target['rollout']['max_active_prs']=0
+            (root/'target.json').write_text(json.dumps(target))
+            paused=subprocess.run(loser,env=env,capture_output=True,text=True)
+            assert paused.returncode==0 and json.loads(paused.stdout)['reason']=='max_active_prs', paused.stderr
+            again=subprocess.run(winner,env=env,capture_output=True,text=True)
+            assert again.returncode==0 and json.loads(again.stdout)['result']=='unchanged', again.stderr
+            # A completed candidate still returns its receipt when another PR fills the cap.
+            completed=state['pr']; completed_head=state['refs'][completed['sourceRefName']]
+            completed.update(status='completed',mergeStatus='succeeded',lastMergeSourceCommit={'commitId':completed_head},lastMergeCommit={'commitId':'9'*40})
+            other_source = draft2['pull_request']['sourceRefName'] if completed['sourceRefName']==source else source
+            state['extra']={**completed,'sourceRefName':other_source,'status':'active','pullRequestId':18}
+            target['rollout']['max_active_prs']=1
+            (root/'target.json').write_text(json.dumps(target))
+            receipt=subprocess.run(winner,env=env,capture_output=True,text=True)
+            assert receipt.returncode==0 and json.loads(receipt.stdout)['result']=='completed', receipt.stderr
+            print('coordination, ambiguous-write freeze, concurrent capacity, zero-limit and completed retries passed')
         finally:
             server.shutdown(); thread.join()

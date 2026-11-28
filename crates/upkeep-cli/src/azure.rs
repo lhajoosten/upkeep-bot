@@ -202,8 +202,15 @@ pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
         let remote = remote
             .as_ref()
             .ok_or_else(|| Failure::new(5, "missing Azure connection"))?;
-        if args.coordinate {
-            remote.publish_coordinated(&bot, &base, &source, &report, &draft, &changes)?
+        if args.coordinate || target.rollout.max_active_prs().is_some() {
+            remote.publish_coordinated(
+                &bot,
+                (&base, target.rollout.max_active_prs()),
+                &source,
+                &report,
+                &draft,
+                &changes,
+            )?
         } else {
             remote.publish(&bot, &base, &source, &report, &draft, &changes)?
         }

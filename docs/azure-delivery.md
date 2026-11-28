@@ -55,6 +55,8 @@ A new or existing target descriptor without a `rollout` section is report-only. 
 
 Omit `groups` to include individual updates and all groups. Omit `ecosystems` to include npm and Python. An empty list matches nothing. When both lists are supplied, the group and every member's ecosystem must match. Set `mode` to `report_only` to pause publication for this target. Preview retains the draft fields and source ref when the policy changes.
 
-A deferred publish returns exit 0, `result: deferred` and a reason of `report_only`, `group_excluded` or `ecosystem_excluded`. It validates the prepared evidence locally and makes no Azure request. Explicit `azure-preview --inspect` still reads remote state. Active PR and per-run creation budgets are tracked separately in issue #34.
+A scope-deferred publish returns exit 0, `result: deferred` and a reason of `report_only`, `group_excluded` or `ecosystem_excluded`. It validates the prepared evidence locally and makes no Azure request. Explicit `azure-preview --inspect` still reads remote state.
+
+Set `rollout.max_active_prs` to a number from 0 to 100 to cap active bot-owned Upkeep PRs against this target. Capacity deferral returns `reason: max_active_prs` after Azure reads and coordination writes. Zero pauses new PRs; retries of existing active and verified completed candidates remain available. Initialize and protect the required ref and ensure all publishers participate before relying on the limit; see [Azure coordination](azure-coordination.md). A per-run creation budget remains tracked in issue #34.
 
 Existing write-enabled callers must opt in and supply both `UPKEEP_AZURE_REPOSITORY_ID` and `UPKEEP_AZURE_TARGET_REF` (for example `refs/heads/main`) from trusted runner configuration. The sample passes the build's repository GUID and ref. Write permission, resource-scoped federation, and branch protection still belong to Azure DevOps.

@@ -773,7 +773,10 @@ impl Remote {
             .and_then(|v| v.as_str())
             .is_some_and(|id| id.eq_ignore_ascii_case(bot))
             || !refs.is_some_and(|r| {
-                r.len() == 1 && r[0]["name"] == name && r[0]["newObjectId"] == head
+                r.len() == 1
+                    && r[0]["name"] == name
+                    && r[0]["newObjectId"] == head
+                    && r[0]["oldObjectId"] == commit["parents"][0]
             })
             || commit["commitId"] != head
             || commit["commentTruncated"] == true
@@ -852,16 +855,68 @@ impl Remote {
         Ok(new)
     }
 
+    fn capacity_available(
+        &self,
+        base: &str,
+        source: &str,
+        bot: &str,
+        limit: u32,
+    ) -> Result<bool, Failure> {
+        let page: Page<serde_json::Value> = self.get(
+            "pullrequests",
+            &[
+                ("searchCriteria.targetRefName", base),
+                ("searchCriteria.status", "active"),
+                ("$top", "101"),
+            ],
+        )?;
+        if page.value.len() > 100 {
+            return Err(Failure::new(
+                5,
+                "Azure active PR count exceeds reconciliation limit",
+            ));
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        let mut sources = std::collections::BTreeSet::new();
+        for pr in &page.value {
+            let name = pr["sourceRefName"]
+                .as_str()
+                .ok_or_else(|| Failure::new(5, "invalid Azure active PR"))?;
+            let creator = pr
+                .pointer("/createdBy/id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| Failure::new(5, "invalid Azure active PR owner"))?;
+            if pr["status"] != "active" || pr["targetRefName"] != base {
+                return Err(Failure::new(5, "invalid Azure active PR target"));
+            }
+            if !name.starts_with("refs/heads/upkeep/") || !creator.eq_ignore_ascii_case(bot) {
+                continue;
+            }
+            let id = pr["pullRequestId"]
+                .as_u64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| Failure::new(5, "invalid Azure active PR identity"))?;
+            if pr.get("forkSource").is_some_and(|v| !v.is_null())
+                || !ids.insert(id)
+                || !sources.insert(name.to_owned())
+            {
+                return Err(Failure::new(5, "ambiguous Azure active PR count"));
+            }
+        }
+        Ok(sources.contains(source) || sources.len() < limit as usize)
+    }
+
     pub(super) fn publish_coordinated(
         &self,
         bot: &str,
-        base: &str,
+        target: (&str, Option<u32>),
         source: &str,
         report: &super::pr_context::Prepared,
         draft: &serde_json::Value,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<serde_json::Value, Failure> {
         use ring::rand::SecureRandom;
+        let (base, limit) = target;
         self.assert_bot(bot)?;
         let coordination = format!(
             "refs/heads/upkeep/coordination/{}",
@@ -882,7 +937,26 @@ impl Remote {
         let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
         let held = format!("Upkeep coordination v1: held {token}");
         let acquired = self.coordination_push(coordination, &old, &held, bot)?;
-        let result = self.publish(bot, base, source, report, draft, changes)?;
+        let marker = format!(
+            "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
+            report.base_revision, report.patch_sha256
+        );
+        let completed = matches!(
+            self.history(source, base, bot, &report.base_revision, &marker)?,
+            Some(PriorPull::Completed { .. })
+        );
+        let available = if completed {
+            None
+        } else {
+            limit
+                .map(|n| self.capacity_available(base, source, bot, n))
+                .transpose()?
+        };
+        let result = if available == Some(false) {
+            serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"})
+        } else {
+            self.publish(bot, base, source, report, draft, changes)?
+        };
         let (current, current_marker) = self.coordination_tip(coordination, bot)?;
         if current != acquired || current_marker != held {
             return Err(Failure::new(
