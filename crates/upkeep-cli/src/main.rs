@@ -1,7 +1,9 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod advisories;
 mod azure;
+mod delivery_files;
 mod feeds;
+mod github;
 mod inspect;
 mod monitor;
 mod plan;
@@ -43,6 +45,8 @@ enum Command {
     AzurePreview(azure::PreviewArgs),
     /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
     AzurePublish(azure::Args),
+    /// Preview and optionally inspect GitHub delivery for a verified patch.
+    GithubPreview(github::Args),
     /// Preview the title and description of a verified dependency update PR.
     RenderPr(pr_context::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
@@ -131,6 +135,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             },
         ),
         Command::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
+        Command::GithubPreview(args) => github::run(args),
         Command::RenderPr(args) => pr_context::run(args),
         Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Monitor(args) => monitor::run(args, cli.config),
