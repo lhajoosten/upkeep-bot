@@ -12,6 +12,9 @@ use std::{
     process::Command,
 };
 use upkeep_core::{Dependency, Ecosystem};
+
+mod azure_run;
+pub(super) use azure_run::{RunArgs, prepare_run};
 use upkeep_edit::{constrain_npm, constrain_python, restore_npm_range, update_pin};
 
 #[derive(ClapArgs)]
@@ -163,6 +166,19 @@ fn read_plan(path: &Path) -> Result<Report, Failure> {
 }
 
 pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
+    if let Some(report) = execute(args, config)? {
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer_pretty(&mut stdout, &report)
+            .map_err(|_| fail("cannot write preparation evidence"))?;
+        writeln!(stdout).map_err(|_| fail("cannot write preparation evidence"))?;
+    }
+    Ok(())
+}
+
+fn execute(
+    args: Args,
+    config: Option<PathBuf>,
+) -> Result<Option<super::pr_context::Prepared>, Failure> {
     let plan = read_plan(&args.plan)?;
     let checkout = args
         .path
@@ -381,12 +397,9 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             update_group: args.update_group,
             updates,
         };
-        let mut stdout = std::io::stdout().lock();
-        serde_json::to_writer_pretty(&mut stdout, &report)
-            .map_err(|_| fail("cannot write preparation evidence"))?;
-        writeln!(stdout).map_err(|_| fail("cannot write preparation evidence"))?;
+        return Ok(Some(report));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn verify_security(

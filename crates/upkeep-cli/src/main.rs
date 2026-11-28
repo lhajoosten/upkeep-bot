@@ -48,6 +48,8 @@ enum Command {
     AzurePublish(azure::Args),
     /// Deliver a fixed, budgeted set of prepared Azure candidates.
     AzureRun(azure::RunArgs),
+    /// Prepare a bounded fixed Azure run from a trusted plan.
+    AzurePrepareRun(prepare::RunArgs),
     /// Preview and optionally inspect GitHub delivery for a verified patch.
     GithubPreview(github::Args),
     /// Create a verified GitHub draft pull request.
@@ -145,6 +147,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         ),
         Command::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
         Command::AzureRun(args) => azure::run_once(args),
+        Command::AzurePrepareRun(args) => prepare::prepare_run(args, cli.config),
         Command::GithubPreview(args) => github::run(args, false),
         Command::GithubPublish(args) => github::run(args, true),
         Command::GitlabPreview(args) => gitlab::run(args, false),

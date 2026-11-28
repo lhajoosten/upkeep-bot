@@ -1,5 +1,7 @@
 # Implementation progress
 
+For #27, `azure-prepare-run` converts a complete trusted plan into the fixed-run artifact. It prepares up to ten ordinary candidate identities, verifies each with the offline Azure preflight, and publishes the manifest after all candidates pass. A local replay used an immutable Node image and a preseeded npm cache, then previewed the resulting candidate. A second-candidate resolver failure left no deliverable manifest. The scheduled producer wrapper, advisory-plan automation and hosted Azure rehearsal remain open.
+
 For #27, the Azure fixed-run example consumes a protected-main preparation artifact and defaults to an offline, token-free preview. A production Dockerfile build previewed embedded candidate evidence locally. The entrypoint rejected stale producer and report revisions and unsafe paths, and preserved a simulated partial publication summary and failure exit. Protected-main triggers, GHCR service-connection login and Entra federation still need a hosted Azure rehearsal. Automatic candidate preparation remains open.
 
 For #30, inspection and monitoring replayed a public PyPI Simple API JSON recording. The private feed fixture checked authentication, normalized project paths and absent upload times. Indexed release membership reduced processing of the 40,000-file test case to about 0.3 seconds locally. Private Python preparation and a hosted Azure Artifacts rehearsal remain open.
