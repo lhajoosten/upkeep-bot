@@ -559,6 +559,12 @@ impl Remote {
                     "existing Azure pull request belongs to another identity or target",
                 ));
             }
+            if pr.get("forkSource").is_some_and(|fork| !fork.is_null()) {
+                return Err(Failure::new(
+                    5,
+                    "Azure pull request history includes a fork",
+                ));
+            }
             let id = pr["pullRequestId"]
                 .as_u64()
                 .filter(|id| *id > 0)
@@ -590,11 +596,12 @@ impl Remote {
             }
         }
         if let (Some((_, pr)), Some(_)) = (&active, &completed) {
-            self.verify_distinct_active(source, base, bot, revision, marker, pr)?;
+            self.verify_distinct_active(source, base, bot, revision, marker, pr, true)?;
         }
         Ok(completed.or_else(|| active.map(|(id, _)| PriorPull::Active(id))))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn verify_distinct_active(
         &self,
         source: &str,
@@ -603,7 +610,8 @@ impl Remote {
         revision: &str,
         marker: &str,
         pr: &serde_json::Value,
-    ) -> Result<(), Failure> {
+        require_distinct_parent: bool,
+    ) -> Result<(String, String, String), Failure> {
         let id = pr["pullRequestId"]
             .as_u64()
             .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
@@ -630,7 +638,10 @@ impl Remote {
                         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
             })
             .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
-        if parent.eq_ignore_ascii_case(revision) || comment == marker || digest.is_empty() {
+        if (require_distinct_parent && parent.eq_ignore_ascii_case(revision))
+            || comment == marker
+            || digest.is_empty()
+        {
             return Err(Failure::new(5, "ambiguous Azure PR history"));
         }
         self.verify_tip(source, &head, comment, bot, parent)?;
@@ -648,7 +659,7 @@ impl Remote {
         {
             return Err(Failure::new(5, "ambiguous Azure active source evidence"));
         }
-        Ok(())
+        Ok((head, parent.to_owned(), digest.to_owned()))
     }
 
     fn completed_candidate(
@@ -1219,6 +1230,49 @@ impl Remote {
             );
         }
         let state = self.observe(base, source, &report.base_revision)?;
+        if let (Some(PriorPull::Active(id)), Some(head)) = (&pr, &state.source_head) {
+            let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+            if commit["parents"] != serde_json::json!([report.base_revision])
+                || commit["comment"].as_str().map(str::trim_end) != Some(marker.as_str())
+            {
+                let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+                if detail["pullRequestId"].as_u64() != Some(*id)
+                    || detail["sourceRefName"] != source
+                    || detail["targetRefName"] != base
+                    || detail["status"] != "active"
+                    || detail.get("forkSource").is_some_and(|v| !v.is_null())
+                    || !detail
+                        .pointer("/createdBy/id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
+                    || state.active_pull_request != Some(*id)
+                {
+                    return Err(Failure::new(5, "Azure active PR identity changed"));
+                }
+                let (prior_head, prior_base, prior_patch) = self.verify_distinct_active(
+                    source,
+                    base,
+                    bot,
+                    &report.base_revision,
+                    &marker,
+                    &detail,
+                    false,
+                )?;
+                if &prior_head != head || self.head(base)?.as_deref() != Some(&report.base_revision)
+                {
+                    return Err(Failure::new(
+                        5,
+                        "Azure base or source changed during candidate inspection",
+                    ));
+                }
+                return Ok(serde_json::json!({
+                    "mode":"publish", "result":"deferred", "reason":"changed_candidate",
+                    "pull_request_id":id, "source_ref":source, "source_head":prior_head,
+                    "previous_base":prior_base, "previous_patch_sha256":prior_patch,
+                    "base":report.base_revision, "patch_sha256":report.patch_sha256
+                }));
+            }
+        }
         let initial_head = match state.source_head {
             Some(head) if head != report.base_revision => head,
             _ if pr.is_some() => return Err(Failure::new(5, "active PR lost its source branch")),
