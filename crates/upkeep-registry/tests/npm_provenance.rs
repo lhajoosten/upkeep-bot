@@ -268,3 +268,51 @@ fn private_graph_rejects_root_bundle_declarations() -> Result<(), Box<dyn std::e
     }
     Ok(())
 }
+
+#[test]
+fn dev_classification_matches_both_v2_views_and_dependency_reachability()
+-> Result<(), Box<dyn std::error::Error>> {
+    use upkeep_registry::npm_provenance::verify_dependency_graph;
+    let mut lock = json!({"lockfileVersion":2,"packages":{
+        "":{"dependencies":{"prod":"1.0.0"},"devDependencies":{"tool":"1.0.0"}},
+        "node_modules/prod":{"version":"1.0.0","resolved":"https://feed.test/p.tgz","integrity":integrity('P'),"dependencies":{"shared":"1.0.0"}},
+        "node_modules/tool":{"version":"1.0.0","resolved":"https://feed.test/t.tgz","integrity":integrity('T'),"dev":true,"dependencies":{"shared":"1.0.0","devchild":"1.0.0"}},
+        "node_modules/shared":{"version":"1.0.0","resolved":"https://feed.test/s.tgz","integrity":integrity('S')},
+        "node_modules/devchild":{"version":"1.0.0","resolved":"https://feed.test/d.tgz","integrity":integrity('D'),"dev":true}
+    },"dependencies":{
+        "prod":{"version":"1.0.0","resolved":"https://feed.test/p.tgz","integrity":integrity('P'),"requires":{"shared":"1.0.0"}},
+        "tool":{"version":"1.0.0","resolved":"https://feed.test/t.tgz","integrity":integrity('T'),"dev":true,"requires":{"shared":"1.0.0","devchild":"1.0.0"}},
+        "shared":{"version":"1.0.0","resolved":"https://feed.test/s.tgz","integrity":integrity('S')},
+        "devchild":{"version":"1.0.0","resolved":"https://feed.test/d.tgz","integrity":integrity('D'),"dev":true}
+    }});
+    let manifest =
+        json!({"dependencies":{"prod":"1.0.0"},"devDependencies":{"tool":"1.0.0"}}).to_string();
+    let encoded = lock.to_string();
+    let records = locked_publications(encoded.as_bytes())?;
+    assert!(verify_dependency_graph(&records, manifest.as_bytes(), encoded.as_bytes()).is_ok());
+    lock["dependencies"]["tool"]["dev"] = json!(false);
+    assert!(locked_publications(lock.to_string().as_bytes()).is_err());
+    lock["packages"]["node_modules/tool"]["dev"] = json!(false);
+    let encoded = lock.to_string();
+    assert!(
+        verify_dependency_graph(
+            &locked_publications(encoded.as_bytes())?,
+            manifest.as_bytes(),
+            encoded.as_bytes()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn unsupported_flag_only_packages_and_legacy_records_fail_closed() {
+    for flag in ["optional", "peer", "devOptional", "extraneous", "bundled"] {
+        let mut entry = json!({"version":"1.0.0","resolved":"https://feed.test/pkg.tgz","integrity":integrity('A')});
+        entry[flag] = json!(true);
+        let lock = json!({"lockfileVersion":3,"packages":{"node_modules/pkg":entry}}).to_string();
+        assert!(locked_publications(lock.as_bytes()).is_err(), "{flag}");
+        let legacy = json!({"lockfileVersion":2,"packages":{"node_modules/pkg":{"version":"1.0.0","resolved":"https://feed.test/pkg.tgz","integrity":integrity('A')}},"dependencies":{"pkg":entry}}).to_string();
+        assert!(locked_publications(legacy.as_bytes()).is_err(), "{flag}");
+    }
+}

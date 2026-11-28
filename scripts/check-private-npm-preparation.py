@@ -223,7 +223,7 @@ try:
     plan = root / "plan.json"
     plan.write_text(p.stdout)
 
-    def prepare(cache, out):
+    def prepare(cache, out, group="dependencies"):
         return run(
             [
                 exe,
@@ -233,7 +233,7 @@ try:
                 "--manifest",
                 "package.json",
                 "--group",
-                "dependencies",
+                group,
                 "--package",
                 "widget",
                 "--target",
@@ -347,6 +347,11 @@ try:
         "inBundle",
         "rootDrift",
         "orphan",
+        "optional",
+        "peer",
+        "devOptional",
+        "extraneous",
+        "bundled",
     ]:
         lock = json.loads((root / "seed-b/package-lock.json").read_text())
         if field == "rootDrift":
@@ -357,7 +362,9 @@ try:
             ].copy()
         else:
             lock["packages"]["node_modules/widget"][field] = (
-                True if field == "inBundle" else {"child": "1.0.0"}
+                {"child": "1.0.0"}
+                if field in ["optionalDependencies", "peerDependencies"]
+                else True
             )
         (repo / "package-lock.json").write_text(json.dumps(lock))
         run(["git", "add", "package-lock.json"], repo)
@@ -534,6 +541,111 @@ try:
     v2_bad = prepare(root / "cache-b", root / "v2-bad.patch")
     print("v2 mismatching representations", v2_bad.returncode, v2_bad.stderr.strip())
     assert v2_bad.returncode != 0 and not (root / "v2-bad.patch").exists()
+
+    # npm's dev-only classification must agree in both v2 views and with reachability.
+    dev_repo = root / "dev-repo"
+    dev_repo.mkdir()
+    (dev_repo / "package.json").write_text(
+        json.dumps(
+            {"name": "app", "version": "1.0.0", "devDependencies": {"widget": "1.0.0"}}
+        )
+    )
+    (dev_repo / "upkeep.yaml").write_text(
+        "version: 1\nfeeds:\n  npm:\n    default: internal\n"
+    )
+    run(
+        [
+            "npm",
+            "install",
+            "--package-lock-only",
+            "--lockfile-version=2",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--cache",
+            str(root / "cache-b"),
+            "--registry",
+            b.url,
+        ],
+        dev_repo,
+        {"npm_config_userconfig": str(root / "empty")},
+    )
+    dev_lock = json.loads((dev_repo / "package-lock.json").read_text())
+    assert (
+        dev_lock["packages"]["node_modules/widget"]["dev"]
+        and dev_lock["dependencies"]["widget"]["dev"]
+    )
+    repo = dev_repo
+    for cmd in [
+        ["git", "init", "-q"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "dev fixture",
+        ],
+    ]:
+        run(cmd, repo)
+    p = run([exe, "plan", "--format", "json", "--feed-policy", str(policy)], repo, env)
+    plan.write_text(p.stdout)
+    dev_good = prepare(root / "cache-b", root / "dev-good.patch", "devDependencies")
+    print("v2 dev dependency", dev_good.returncode, dev_good.stderr.strip())
+    assert dev_good.returncode == 0
+    for variant in [
+        "legacyDevMismatch",
+        "bothDevWrong",
+        "optional",
+        "peer",
+        "devOptional",
+        "extraneous",
+    ]:
+        changed = json.loads(json.dumps(dev_lock))
+        if variant == "legacyDevMismatch":
+            changed["dependencies"]["widget"]["dev"] = False
+        elif variant == "bothDevWrong":
+            changed["dependencies"]["widget"]["dev"] = False
+            changed["packages"]["node_modules/widget"]["dev"] = False
+        else:
+            changed["packages"]["node_modules/widget"][variant] = True
+        (repo / "package-lock.json").write_text(json.dumps(changed))
+        run(["git", "add", "package-lock.json"], repo)
+        run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                variant,
+            ],
+            repo,
+        )
+        p = run(
+            [exe, "plan", "--format", "json", "--feed-policy", str(policy)],
+            repo,
+            env,
+            False,
+        )
+        out = root / (variant + "-dev.patch")
+        if p.returncode:
+            assert not json.loads(p.stdout)["complete"] and not out.exists()
+            print(variant, "rejected during planning")
+            continue
+        plan.write_text(p.stdout)
+        denied = prepare(root / "cache-b", out, "devDependencies")
+        print(variant, denied.returncode, denied.stderr.strip())
+        assert denied.returncode != 0 and not out.exists()
 
     # A scope literally named node_modules must be parsed as a scope, not a path separator.
     scope_repo = root / "scope-repo"

@@ -22,6 +22,7 @@ pub struct LockedPublication {
     resolved: String,
     integrity: String,
     dependencies: BTreeMap<String, String>,
+    dev: bool,
 }
 
 impl std::fmt::Debug for LockedPublication {
@@ -112,7 +113,9 @@ struct LegacyEntry {
     requires: BTreeMap<String, String>,
     #[serde(default)]
     dependencies: BTreeMap<String, LegacyEntry>,
+    dev: Option<bool>,
     optional: Option<bool>,
+    extraneous: Option<bool>,
     dev_optional: Option<bool>,
     peer: Option<bool>,
     bundled: Option<bool>,
@@ -127,6 +130,12 @@ struct LockEntry {
     resolved: Option<String>,
     integrity: Option<String>,
     link: Option<bool>,
+    dev: Option<bool>,
+    optional: Option<bool>,
+    dev_optional: Option<bool>,
+    peer: Option<bool>,
+    extraneous: Option<bool>,
+    bundled: Option<bool>,
     #[serde(default)]
     dependencies: BTreeMap<String, String>,
     #[serde(default)]
@@ -193,6 +202,11 @@ pub fn locked_publications(lock: &[u8]) -> Result<Vec<LockedPublication>, Proven
         }
         let name = package_name(&path)?;
         if entry.link.unwrap_or(false)
+            || entry.optional.unwrap_or(false)
+            || entry.dev_optional.unwrap_or(false)
+            || entry.peer.unwrap_or(false)
+            || entry.extraneous.unwrap_or(false)
+            || entry.bundled.unwrap_or(false)
             || entry.in_bundle.unwrap_or(false)
             || !entry.optional_dependencies.is_empty()
             || !entry.peer_dependencies.is_empty()
@@ -233,6 +247,7 @@ pub fn locked_publications(lock: &[u8]) -> Result<Vec<LockedPublication>, Proven
             resolved,
             integrity,
             dependencies: entry.dependencies,
+            dev: entry.dev.unwrap_or(false),
         });
     }
     if lock.lockfile_version == 2 {
@@ -255,7 +270,9 @@ pub fn locked_publications(lock: &[u8]) -> Result<Vec<LockedPublication>, Proven
                 || entry.resolved != record.resolved
                 || entry.integrity != record.integrity
                 || entry.requires != record.dependencies
+                || entry.dev.unwrap_or(false) != record.dev
                 || entry.optional.unwrap_or(false)
+                || entry.extraneous.unwrap_or(false)
                 || entry.dev_optional.unwrap_or(false)
                 || entry.peer.unwrap_or(false)
                 || entry.bundled.unwrap_or(false)
@@ -325,17 +342,28 @@ pub fn verify_dependency_graph(
     let paths: BTreeMap<&str, &LockedPublication> =
         records.iter().map(|r| (r.path.as_str(), r)).collect();
     let mut pending = Vec::new();
-    let mut visited = BTreeSet::new();
-    for (name, requirement) in root.dependencies.iter().chain(&root.dev_dependencies) {
+    let mut production = BTreeSet::new();
+    let mut development = BTreeSet::new();
+    for (name, requirement, dev) in root
+        .dependencies
+        .iter()
+        .map(|(n, r)| (n, r, false))
+        .chain(root.dev_dependencies.iter().map(|(n, r)| (n, r, true)))
+    {
         let path = format!("node_modules/{name}");
         if package_name(&path)? != name {
             return Err(ProvenanceError);
         }
         let record = *paths.get(path.as_str()).ok_or(ProvenanceError)?;
         check_requirement(record, requirement)?;
-        pending.push(record);
+        pending.push((record, dev));
     }
-    while let Some(record) = pending.pop() {
+    while let Some((record, dev)) = pending.pop() {
+        let visited = if dev {
+            &mut development
+        } else {
+            &mut production
+        };
         if !visited.insert(record.path.as_str()) {
             continue;
         }
@@ -358,11 +386,15 @@ pub fn verify_dependency_graph(
                 }
             };
             check_requirement(resolved, requirement)?;
-            pending.push(resolved);
+            pending.push((resolved, dev));
         }
     }
-    if visited.len() != records.len() {
-        return Err(ProvenanceError);
+    for record in records {
+        let in_production = production.contains(record.path.as_str());
+        let in_development = development.contains(record.path.as_str());
+        if (!in_production && !in_development) || record.dev != (!in_production && in_development) {
+            return Err(ProvenanceError);
+        }
     }
     Ok(())
 }
