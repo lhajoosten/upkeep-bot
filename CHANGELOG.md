@@ -2,6 +2,14 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.3.0
+
+### ✨ Features
+
+- report existing proposal evidence for changed candidates ([#79](https://github.com/lhajoosten/upkeep-bot/pull/79)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.2.0...v0.3.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.2.0...v0.3.0)
+
 ## v0.2.0
 
 ### ✨ Features
