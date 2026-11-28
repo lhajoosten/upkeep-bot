@@ -169,6 +169,12 @@ pub(crate) fn apply(
     }
     fs::write(scratch.path().join("input.patch"), bytes)
         .map_err(|_| Failure::new(5, "cannot stage patch"))?;
+    if !git(&work, &["apply", "--summary", "../input.patch"])?.is_empty() {
+        return Err(Failure::new(
+            5,
+            "delivery patch contains file creation, deletion, rename or mode changes",
+        ));
+    }
     git(
         &work,
         &["apply", "--index", "--whitespace=nowarn", "../input.patch"],
