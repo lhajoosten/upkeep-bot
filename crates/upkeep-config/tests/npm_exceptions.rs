@@ -66,6 +66,11 @@ fn rejects_ambiguous_left_hyphens_invalid_branches_and_oversized_ranges() {
 #[test]
 fn rejects_invalid_tilde_operators_and_unicode_hyphen_bypasses() {
     for range in [
+        "~= >1.2.3",
+        "~= >>1.2.3",
+        "~= =>1.2.3",
+        "~ +foo >>1.2.3",
+        "~> +foo =>1.2.3",
         "~=>1.2.3",
         "~>>1.2.3",
         "~==>1.2.3",
@@ -81,6 +86,9 @@ fn rejects_invalid_tilde_operators_and_unicode_hyphen_bypasses() {
         assert!(Config::parse(&config).is_err(), "{range:?}");
     }
     for range in [
+        "~+foo 1.2.3",
+        "~>= 1.2.3",
+        "~ +foo 1.2.3",
         "~>=1.2.3",
         "~=1.2.3",
         "~>1.2.3",
@@ -93,4 +101,44 @@ fn rejects_invalid_tilde_operators_and_unicode_hyphen_bypasses() {
         );
         assert!(Config::parse(&config).is_ok(), "{range:?}");
     }
+}
+
+#[test]
+fn npm_tilde_operator_and_metadata_permutations_match_reference() {
+    let mut mismatches = Vec::new();
+    let versions = [
+        "0.0.0",
+        "1.0.0",
+        "1.2.2",
+        "1.2.3-alpha",
+        "1.2.3",
+        "1.2.9",
+        "1.3.0",
+        "2.0.0",
+    ];
+    for line in include_str!("fixtures/npm-tilde-matrix.tsv").lines() {
+        let (encoded, expected) = line.split_once('\t').unwrap();
+        let range: String = serde_json::from_str(encoded).unwrap();
+        let config = format!(
+            "version: 1\nexceptions:\n  r:\n    ecosystem: npm\n    package: JSONStream\n    reason: Test\n    block: {}\n",
+            serde_json::to_string(&range).unwrap()
+        );
+        match Config::parse(&config) {
+            Ok(config) if expected != "invalid" => {
+                let rules = config.package_exceptions("npm", "JSONStream", "package.json");
+                for (version, expected) in versions.iter().zip(expected.bytes()) {
+                    let parsed = node_semver::Version::parse(version).unwrap();
+                    if rules[0].restricts_npm(&parsed, version) != (expected == b'1') {
+                        mismatches.push(format!("{range:?} / {version}: npm={}", expected as char));
+                    }
+                }
+            }
+            Err(_) if expected == "invalid" => {}
+            result => mismatches.push(format!(
+                "{range:?}: npm={expected}, accepted={}",
+                result.is_ok()
+            )),
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }

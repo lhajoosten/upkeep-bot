@@ -33,33 +33,122 @@ enum Constraint {
 #[derive(Debug)]
 struct NpmRange(js_semver::Range);
 
+// npm removes build identifiers after collapsing ECMAScript whitespace. Keep the
+// resulting spaces: they affect its subsequent comparator and tilde trimming.
+fn npm_without_build(input: &str) -> String {
+    let normalized = input
+        .split(|ch: char| (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let bytes = normalized.as_bytes();
+    let mut out = String::with_capacity(normalized.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'-'
+                    || (bytes[i] == b'.'
+                        && bytes
+                            .get(i + 1)
+                            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-'))
+                {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            let Some(ch) = normalized[i..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+// Reproduce npm's comparator-then-tilde whitespace trimming for operator-only
+// tokens. All remaining version syntax is validated by js-semver.
+fn normalize_tildes(input: &str) -> Option<String> {
+    let cleaned = npm_without_build(input);
+    let tokens: Vec<_> = cleaned.split(' ').collect();
+    let mut result = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i];
+        if token.is_empty() {
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = token.strip_prefix('~') {
+            let after_gt = rest.strip_prefix('>').unwrap_or(rest);
+            let after_eq = after_gt.trim_start_matches('=');
+            if after_eq.starts_with('>') {
+                return None;
+            }
+            if after_eq.is_empty() {
+                let mut j = i + 1;
+                while j < tokens.len() && tokens[j].is_empty() {
+                    j += 1;
+                }
+                if j < tokens.len() {
+                    let next = tokens[j];
+                    let is_version = next.starts_with(|c: char| {
+                        c.is_ascii_digit() || matches!(c, 'v' | '=' | 'x' | 'X' | '*')
+                    });
+                    let has_equals = after_gt.starts_with('=');
+                    let max_gap = if has_equals || !is_version { 1 } else { 2 };
+                    if j - i > max_gap || (has_equals && (!is_version || after_gt.len() > 1)) {
+                        return None;
+                    }
+                    let merged = if has_equals {
+                        format!("{token}{next}")
+                    } else {
+                        format!("~{next}")
+                    };
+                    let prefix = merged
+                        .strip_prefix('~')?
+                        .strip_prefix('>')
+                        .unwrap_or(&merged[1..]);
+                    if prefix.trim_start_matches('=').starts_with('>') {
+                        return None;
+                    }
+                    result.push(merged);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        result.push(token.to_owned());
+        i += 1;
+    }
+    Some(result.join(" "))
+}
+
 impl NpmRange {
     fn parse(input: &str) -> Option<Self> {
         if input.len() > 256 {
             return None;
         }
-        for branch in input.split("||") {
-            // Match js-semver's ECMAScript whitespace normalization, including BOM.
+        // Apply npm's metadata and whitespace steps only to branches with tildes.
+        let normalized = if input.contains('~') {
+            normalize_tildes(input)?
+        } else {
+            input.to_owned()
+        };
+        for branch in normalized.split("||") {
             let tokens: Vec<_> = branch
                 .split(|ch: char| (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}')
                 .filter(|token| !token.is_empty())
                 .collect();
-            for (index, token) in tokens.iter().enumerate() {
-                if let Some(operand) = token.strip_prefix('~') {
-                    // npm allows at most one `>` before any `=` in each token.
-                    let invalid = |s: &str| {
-                        let prefix = s.trim_start_matches('>');
-                        s.len() - prefix.len() > 1
-                            || prefix.trim_start_matches('=').starts_with('>')
-                    };
-                    if invalid(operand)
-                        || (matches!(*token, "~" | "~>")
-                            && tokens.get(index + 1).is_some_and(|next| invalid(next)))
-                    {
-                        return None;
-                    }
-                }
-            }
             for pair in tokens.windows(2) {
                 if pair[1] != "-" {
                     continue;
@@ -79,7 +168,7 @@ impl NpmRange {
                 }
             }
         }
-        js_semver::Range::parse(input).ok().map(Self)
+        js_semver::Range::parse(&normalized).ok().map(Self)
     }
 
     fn matches(&self, published: &str) -> bool {
