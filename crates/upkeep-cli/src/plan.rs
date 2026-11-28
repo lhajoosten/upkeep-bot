@@ -22,12 +22,18 @@ use upkeep_registry::{
 
 #[derive(ClapArgs)]
 pub(super) struct Args {
-    /// Repository root to scan.
-    #[arg(long, default_value = ".")]
-    path: PathBuf,
+    #[command(flatten)]
+    options: Options,
     /// Render for interactive review or machine consumption.
     #[arg(long, value_enum, default_value = "human")]
     format: Format,
+}
+
+#[derive(ClapArgs)]
+pub(super) struct Options {
+    /// Repository root to scan.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
     #[arg(long)]
     stdin: bool,
@@ -228,7 +234,7 @@ fn select(
     releases: &Releases,
     resolved: Option<&str>,
     fixes: Option<&advisories::Fixes>,
-    args: &Args,
+    args: &Options,
     now: Timestamp,
     policy: Policy,
 ) -> Result<Vec<Decision>, Failure> {
@@ -376,6 +382,23 @@ pub(super) fn revision(root: &std::path::Path) -> Option<String> {
 }
 
 pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
+    finish(execute(args.options, config_path, args.format, None)?)
+}
+
+pub(super) fn finish(complete: bool) -> Result<(), Failure> {
+    if complete {
+        Ok(())
+    } else {
+        Err(Failure::new(4, "update plan is incomplete; see report"))
+    }
+}
+
+pub(super) fn execute(
+    args: Options,
+    config_path: Option<PathBuf>,
+    format: Format,
+    monitor: Option<(&str, u16)>,
+) -> Result<bool, Failure> {
     let optional = config_path.is_none();
     let (config, config_fingerprint) = config_snapshot(
         &config_path.unwrap_or_else(|| args.path.join("upkeep.yaml")),
@@ -418,6 +441,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         }
     }
     let mut entries = Vec::new();
+    let mut registry_packages = 0usize;
     for ((ecosystem, name), deps) in grouped {
         let mut releases_for_package = None;
         for declaration in deps {
@@ -465,9 +489,13 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 {
                     vec![Decision::NotInstalled]
                 }
-                _ => match releases_for_package
-                    .get_or_insert_with(|| releases(ecosystem, name, catalog.as_ref()))
-                {
+                _ => match releases_for_package.get_or_insert_with(|| {
+                    if monitor.is_some_and(|(_, limit)| registry_packages >= usize::from(limit)) {
+                        return Err(Failure::new(4, "monitoring registry package limit reached"));
+                    }
+                    registry_packages += 1;
+                    releases(ecosystem, name, catalog.as_ref())
+                }) {
                     Ok(all) => select(
                         declaration,
                         all,
@@ -530,7 +558,8 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         });
     let mut out = io::stdout().lock();
     let write_error = |_| Failure::new(1, "cannot write plan");
-    match args.format {
+    let complete = complete && (monitor.is_none() || inventory.complete());
+    match format {
         Format::Json => {
             #[derive(Serialize)]
             struct Report<'a> {
@@ -545,20 +574,56 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 diagnostics: &'a [upkeep_core::Diagnostic],
                 inventory_diagnostics: &'a [upkeep_core::InventoryDiagnostic],
             }
-            serde_json::to_writer_pretty(
-                &mut out,
-                &Report {
-                    advisory_assessment: assessment.as_ref(),
-                    schema_version: 1,
-                    config_fingerprint,
-                    base_revision,
-                    input_sha256: &inventory.input_sha256,
-                    complete,
-                    entries: &entries,
-                    diagnostics: &scan.diagnostics,
-                    inventory_diagnostics: &inventory.diagnostics,
-                },
-            )
+            let report = Report {
+                advisory_assessment: assessment.as_ref(),
+                schema_version: 1,
+                config_fingerprint,
+                base_revision,
+                input_sha256: &inventory.input_sha256,
+                complete,
+                entries: &entries,
+                diagnostics: &scan.diagnostics,
+                inventory_diagnostics: &inventory.diagnostics,
+            };
+            if let Some((target, limit)) = monitor {
+                let candidates = entries
+                    .iter()
+                    .filter(|e| matches!(e.decision, Decision::UpdateCandidate { .. }))
+                    .count();
+                let proposals = entries
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e.decision,
+                            Decision::UpdateCandidate {
+                                policy: Action::Propose,
+                                ..
+                            }
+                        )
+                    })
+                    .count();
+                let status = super::monitor::status(complete, candidates);
+                serde_json::to_writer_pretty(
+                    &mut out,
+                    &super::monitor::Summary {
+                        schema_version: 1,
+                        mode: "report_only",
+                        target,
+                        status,
+                        evaluated_at: now.to_string(),
+                        registry_packages,
+                        max_registry_packages: limit,
+                        manifests: scan.manifests.len(),
+                        lockfiles: inventory.lockfiles.len(),
+                        excluded_ecosystems: &inventory.excluded_ecosystems,
+                        candidates,
+                        proposals,
+                        plan: report,
+                    },
+                )
+            } else {
+                serde_json::to_writer_pretty(&mut out, &report)
+            }
             .map_err(|_| Failure::new(1, "cannot write plan"))?;
             writeln!(out).map_err(write_error)?;
         }
@@ -626,9 +691,5 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             }
         }
     }
-    if complete {
-        Ok(())
-    } else {
-        Err(Failure::new(4, "update plan is incomplete; see report"))
-    }
+    Ok(complete)
 }
