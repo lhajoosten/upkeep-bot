@@ -479,3 +479,138 @@ fn policy_symlink_parent_traversal_is_rejected_before_lookup() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn simple_python_feed_fetch_inspect_and_catalog_replay() {
+    let repo = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("pyproject.toml"),
+        "[project]\nname='demo'\nversion='1.0'\ndependencies=['my-pkg==1.0']\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  python:\n    default: internal\n",
+    )
+    .unwrap();
+    let body = r#"{"meta":{"api-version":"1.1"},"name":"my-pkg","files":[{"filename":"my_pkg-1.1-py3-none-any.whl","url":"https://example.invalid/file","hashes":{},"upload-time":"2020-01-01T00:00:00Z"}]}"#;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let policy = operator.path().join("feeds.json");
+    fs::write(&policy, json!({"feeds":{"internal":{"ecosystem":"python","protocol":"simple-json","endpoint":format!("http://127.0.0.1:{port}/simple"),"authorization_env":"FIXTURE_TOKEN"}}}).to_string()).unwrap();
+    let handle = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let lines: Vec<_> = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|s| !s.is_empty())
+                .collect();
+            assert_eq!(lines[0], "GET /simple/my-pkg/ HTTP/1.1");
+            assert!(
+                lines
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("accept: application/vnd.pypi.simple.v1+json"))
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("authorization: Bearer secret"))
+            );
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.pypi.simple.v1+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let inspect = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .env("FIXTURE_TOKEN", "Bearer secret")
+        .args(["inspect", "pypi", "My_Pkg", "--feed-policy"])
+        .arg(&policy)
+        .assert()
+        .success();
+    let rows: Value = serde_json::from_slice(&inspect.get_output().stdout).unwrap();
+    assert_eq!(rows[0]["version"], "1.1");
+    let plan = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .env("FIXTURE_TOKEN", "Bearer secret")
+        .args(["plan", "--format", "json", "--feed-policy"])
+        .arg(&policy)
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&plan.get_output().stdout).unwrap();
+    assert_eq!(report["entries"][0]["target"], "1.1");
+    handle.join().unwrap();
+    let replay = json!({"internal:pypi":{"my-pkg":serde_json::from_str::<Value>(body).unwrap()}})
+        .to_string();
+    let replayed = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["plan", "--format", "json", "--stdin", "--feed-policy"])
+        .arg(&policy)
+        .write_stdin(replay)
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&replayed.get_output().stdout).unwrap();
+    assert_eq!(report["entries"][0]["target"], "1.1");
+}
+
+#[test]
+fn actual_simple_recording_replays_through_inspect_and_monitor() {
+    // Anonymous PyPI sampleproject Simple JSON response captured 2026-11-28.
+    let repo = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("pyproject.toml"),
+        "[project]\nname='demo'\nversion='1.0'\ndependencies=['sampleproject==1.2.0']\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  python:\n    default: internal\n",
+    )
+    .unwrap();
+    let policy = operator.path().join("feeds.json");
+    fs::write(&policy, r#"{"feeds":{"internal":{"ecosystem":"python","protocol":"simple-json","endpoint":"https://example.invalid/simple"}}}"#).unwrap();
+    let body = include_str!("../../../tests/fixtures/registry/pypi/sampleproject-simple.json");
+    let inspected = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args([
+            "inspect",
+            "pypi",
+            "sampleproject",
+            "--stdin",
+            "--feed-policy",
+        ])
+        .arg(&policy)
+        .write_stdin(body)
+        .assert()
+        .success();
+    let rows: Value = serde_json::from_slice(&inspected.get_output().stdout).unwrap();
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["version"] == "4.0.0")
+    );
+    let catalog =
+        json!({"internal:pypi":{"sampleproject":serde_json::from_str::<Value>(body).unwrap()}})
+            .to_string();
+    let monitored = cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args([
+            "monitor",
+            "--target",
+            "test",
+            "--stdin",
+            "--as-of",
+            "2025-01-01T00:00:00Z",
+            "--feed-policy",
+        ])
+        .arg(&policy)
+        .write_stdin(catalog)
+        .assert()
+        .code(4);
+    let report: Value = serde_json::from_slice(&monitored.get_output().stdout).unwrap();
+    assert_eq!(report["registry_packages"], 1);
+    assert_eq!(report["plan"]["entries"][0]["target"], "4.0.0");
+    assert_eq!(report["status"], "partial"); // No lockfile in this fixture.
+}

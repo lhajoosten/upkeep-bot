@@ -1,4 +1,5 @@
 //! PyPI project JSON decoding through the public adapter.
+#![allow(clippy::unwrap_used)]
 use upkeep_registry::{
     MAX_METADATA_BYTES,
     pypi::{MetadataError, parse_releases},
@@ -71,4 +72,61 @@ fn unavailable_legacy_version_keys_do_not_block_candidates() -> Result<(), Metad
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].published_version, "1.0");
     Ok(())
+}
+
+#[test]
+fn simple_json_aggregates_files_and_preserves_unknowns() {
+    use upkeep_registry::pypi::parse_simple_releases;
+    let body = br#"{"meta":{"api-version":"1.2"},"name":"My_Pkg","files":[
+      {"filename":"my_pkg-1.1-py3-none-any.whl","url":"https://example.invalid/a","hashes":{},"upload-time":"2020-01-01T00:00:00Z"},
+      {"filename":"my_pkg-1.1.tar.gz","url":"https://example.invalid/b","hashes":{}},
+      {"filename":"my_pkg-1.1-1-py3-none-any.whl","url":"https://example.invalid/c","hashes":{},"yanked":"broken"},
+      {"filename":"my_pkg-2.0.tar.gz","url":"https://example.invalid/d","hashes":{},"yanked":true}]}"#;
+    let releases = parse_simple_releases("my-pkg", body, true).unwrap();
+    assert_eq!(releases.len(), 2);
+    assert_eq!(releases[0].uploads.len(), 2);
+    assert!(releases[0].uploads.contains(&None));
+    assert!(releases[1].yanked);
+    assert_eq!(
+        parse_simple_releases("my-pkg", body, false).unwrap().len(),
+        1
+    );
+    assert!(parse_simple_releases("other", body, false).is_err());
+    assert!(parse_simple_releases("my-pkg", &body.replace_bytes(b"1.2", b"2.0"), false).is_err());
+    assert!(
+        parse_simple_releases(
+            "my-pkg",
+            &body.replace_bytes(b"my_pkg-2.0.tar.gz", b"other-2.0.tar.gz"),
+            false
+        )
+        .is_err()
+    );
+}
+
+trait ReplaceBytes {
+    fn replace_bytes(&self, from: &[u8], to: &[u8]) -> Vec<u8>;
+}
+impl ReplaceBytes for [u8] {
+    fn replace_bytes(&self, from: &[u8], to: &[u8]) -> Vec<u8> {
+        String::from_utf8_lossy(self)
+            .replace(
+                std::str::from_utf8(from).unwrap(),
+                std::str::from_utf8(to).unwrap(),
+            )
+            .into_bytes()
+    }
+}
+
+#[test]
+fn simple_defaults_version_and_shows_declared_versions_without_files() {
+    let body = br#"{"name":"pkg","files":[{"filename":"pkg-1.0.tar.gz","url":"/pkg","hashes":{}}],"versions":["1.0","2.0","legacy"]}"#;
+    let inspected = upkeep_registry::pypi::parse_simple_releases("pkg", body, true).unwrap();
+    assert_eq!(inspected.len(), 2);
+    assert!(!inspected[1].has_files);
+    assert_eq!(
+        upkeep_registry::pypi::parse_simple_releases("pkg", body, false)
+            .unwrap()
+            .len(),
+        1
+    );
 }

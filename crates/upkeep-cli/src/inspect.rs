@@ -175,24 +175,28 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 )
             })
             .collect(),
-        Registry::Pypi => pypi::inspect_releases(&args.package, &body)
-            .map_err(|e| Failure::new(4, e.to_string()))?
-            .into_iter()
-            .map(|r| {
-                row(
-                    r.published_version,
-                    r.uploads,
-                    if r.yanked {
-                        "yanked"
-                    } else if !r.has_files {
-                        "no_files"
-                    } else {
-                        "available"
-                    },
-                    r.source,
-                )
-            })
-            .collect(),
+        Registry::Pypi => (if policy.python_simple(feed)? {
+            pypi::parse_simple_releases(&args.package, &body, true)
+        } else {
+            pypi::inspect_releases(&args.package, &body)
+        })
+        .map_err(|e| Failure::new(4, e.to_string()))?
+        .into_iter()
+        .map(|r| {
+            row(
+                r.published_version,
+                r.uploads,
+                if r.yanked {
+                    "yanked"
+                } else if !r.has_files {
+                    "no_files"
+                } else {
+                    "available"
+                },
+                r.source,
+            )
+        })
+        .collect(),
     };
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &rows)
