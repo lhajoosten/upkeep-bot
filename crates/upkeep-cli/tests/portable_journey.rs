@@ -77,6 +77,15 @@ fn nested_mixed_repository_has_stable_relative_paths_and_stays_read_only() {
             ),
             "inventory" => {
                 assert_eq!(
+                    report["project_coverage"],
+                    json!({
+                        "apps/web/package.json": "completed",
+                        "services/api/pyproject.toml": "completed"
+                    })
+                );
+                assert_eq!(report["declaration_only"], json!([]));
+                assert_eq!(report["excluded_manifests_omitted"], 0);
+                assert_eq!(
                     report["lockfiles"],
                     json!(["apps/web/package-lock.json", "services/api/uv.lock"])
                 );
@@ -98,6 +107,76 @@ fn nested_mixed_repository_has_stable_relative_paths_and_stays_read_only() {
     for (path, bytes) in inputs {
         assert_eq!(fs::read(root.path().join(path)).unwrap(), bytes);
     }
+}
+
+#[test]
+fn nested_inventory_and_standalone_advisories_keep_portable_paths() {
+    let root = tempfile::tempdir().unwrap();
+    for directory in ["apps/web", "apps/missing", "apps/broken"] {
+        fs::create_dir_all(root.path().join(directory)).unwrap();
+    }
+    fs::write(
+        root.path().join("apps/web/package.json"),
+        r#"{"dependencies":{"tool":"^1"}}"#,
+    )
+    .unwrap();
+    fs::write(root.path().join("apps/web/package-lock.json"), r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"tool":"^1"}},"node_modules/tool":{"version":"1.2.0"}}}"#).unwrap();
+    fs::write(
+        root.path().join("apps/missing/package.json"),
+        r#"{"dependencies":{"dep":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(root.path().join("apps/broken/package.json"), "{").unwrap();
+    let scanner = json!({"SchemaVersion":2,"ArtifactType":"filesystem","Results":[{
+        "Target":"apps/web/package-lock.json","Class":"lang-pkgs","Type":"npm",
+        "Packages":[{"Name":"tool","Version":"1.2.0"}],
+        "Vulnerabilities":[{"VulnerabilityID":"TEST-1","PkgName":"tool","InstalledVersion":"1.2.0","Severity":"HIGH"}]
+    }]});
+    fs::write(root.path().join("report.json"), scanner.to_string()).unwrap();
+    let inventory = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("inventory")
+        .assert()
+        .code(4);
+    let inventory: Value = serde_json::from_slice(&inventory.get_output().stdout).unwrap();
+    assert_eq!(
+        inventory["project_coverage"]["apps/missing/package.json"],
+        "missing_lockfile"
+    );
+    assert_eq!(
+        inventory["declaration_only"][0]["manifest"],
+        "apps/missing/package.json"
+    );
+    assert_eq!(inventory["excluded_manifests_omitted"], 0);
+    let advisory = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["advisories", "--report", "report.json"])
+        .assert()
+        .code(4);
+    let advisory: Value = serde_json::from_slice(&advisory.get_output().stdout).unwrap();
+    assert_eq!(
+        advisory["findings"][0]["lockfile"],
+        "apps/web/package-lock.json"
+    );
+    assert!(
+        advisory["inputs"]
+            .get("apps/web/package-lock.json")
+            .is_some()
+    );
+    assert_eq!(
+        advisory["discovery_diagnostics"][0]["manifest"],
+        "apps/broken/package.json"
+    );
+    assert!(
+        advisory["inventory_diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |diagnostic| diagnostic["owner"] == "apps/missing/package.json"
+                    && diagnostic["code"] == "missing_lockfile"
+            )
+    );
 }
 
 #[cfg(unix)]
