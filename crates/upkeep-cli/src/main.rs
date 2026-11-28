@@ -4,6 +4,7 @@ mod azure;
 mod delivery_files;
 mod feeds;
 mod github;
+mod gitlab;
 mod inspect;
 mod monitor;
 mod plan;
@@ -51,6 +52,10 @@ enum Command {
     GithubPreview(github::Args),
     /// Create a verified GitHub draft pull request.
     GithubPublish(github::Args),
+    /// Preview and optionally inspect GitLab.com delivery for a verified patch.
+    GitlabPreview(gitlab::Args),
+    /// Publish a verified GitLab.com draft merge request.
+    GitlabPublish(gitlab::Args),
     /// Preview the title and description of a verified dependency update PR.
     RenderPr(pr_context::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
@@ -142,6 +147,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::AzureRun(args) => azure::run_once(args),
         Command::GithubPreview(args) => github::run(args, false),
         Command::GithubPublish(args) => github::run(args, true),
+        Command::GitlabPreview(args) => gitlab::run(args, false),
+        Command::GitlabPublish(args) => gitlab::run(args, true),
         Command::RenderPr(args) => pr_context::run(args),
         Command::Prepare(args) => prepare::run(args, cli.config),
         Command::Monitor(args) => monitor::run(args, cli.config),
