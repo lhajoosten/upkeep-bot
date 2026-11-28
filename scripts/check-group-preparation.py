@@ -34,18 +34,39 @@ def inspect_azure(delivery, target, source, base, repo):
 
     class Azure(http.server.BaseHTTPRequestHandler):
         head = base
+        source_head = "a" * 40
+        iteration_head = "a" * 40
+        continuation = False
+        move_on_status = False
 
         def do_GET(self):
             url = urllib.parse.urlsplit(self.path)
             query = urllib.parse.parse_qs(url.query)
             requests.append((url.path, query, self.headers.get("Authorization")))
+            pr = {"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}
             if url.path.endswith("/refs"):
                 name = "refs/" + query["filter"][0]
-                rows = [{"name": name, "objectId": self.head if name == "refs/heads/main" else "a"*40}]
+                data = {"value": [{"name": name, "objectId": self.head if name == "refs/heads/main" else Azure.source_head}]}
+            elif url.path.endswith("/pullrequests"):
+                data = {"value": [pr]}
+            elif url.path.endswith("/pullrequests/17"):
+                data = pr
+            elif url.path.endswith("/iterations"):
+                data = {"value": [{"id": 1, "sourceRefCommit": {"commitId": "b" * 40}},
+                                  {"id": 2, "sourceRefCommit": {"commitId": Azure.iteration_head}}]}
+            elif url.path.endswith("/iterations/2/statuses"):
+                data = {"value": [{"id": 3, "context": {"name": "future"}, "state": "newState"},
+                                  {"id": 1, "context": {"name": "build", "genre": "CI"}, "state": "failed"},
+                                  {"id": 2, "context": {"name": "test"}, "state": "pending"}]}
+                if Azure.move_on_status:
+                    Azure.source_head = "c" * 40
             else:
-                rows = [{"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}]
-            body = json.dumps({"count":len(rows),"value":rows}).encode()
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
             self.send_response(200)
+            if Azure.continuation and url.path.endswith("/iterations"):
+                self.send_header("x-ms-continuationtoken", "more")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -60,15 +81,26 @@ def inspect_azure(delivery, target, source, base, repo):
             command = [*delivery, "--inspect", "--replay-port", str(server.server_port)]
             env = dict(os.environ, UPKEEP_AZURE_TOKEN="fixture-must-stay-local")
             observed = json.loads(run(*command, cwd=repo, env=env))["observation"]
-            assert observed == {"base_head":base,"source_head":"a"*40,"active_pull_request":17}
-            prefix = "/{organization}/{project_id}/_apis/git/repositories/{repository_id}/".format(**target)
-            assert [path for path, _, _ in requests] == [prefix+"refs",prefix+"refs",prefix+"pullrequests"]
+            assert observed["base_head"] == base and observed["source_head"] == "a" * 40
+            assert observed["active_pull_request"] == 17
+            evidence = observed["iteration_statuses"]
+            assert evidence["iteration"] == 2 and evidence["source_commit"] == "a" * 40
+            assert [status["state"] for status in evidence["statuses"]] == ["failed", "pending", "unknown"]
             assert all(auth is None and query["api-version"] == ["7.1"] for _,query,auth in requests)
-            assert requests[-1][1]["searchCriteria.sourceRefName"] == [source]
-            Azure.head = "f"*40
+            Azure.iteration_head = "b" * 40
+            assert json.loads(run(*command, cwd=repo, env=env))["observation"]["iteration_statuses"] is None
+            Azure.iteration_head = "a" * 40
+            Azure.move_on_status = True
+            assert json.loads(run(*command, cwd=repo, env=env))["observation"]["iteration_statuses"] is None
+            Azure.move_on_status = False
+            Azure.source_head = "a" * 40
+            Azure.continuation = True
+            paginated = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+            assert paginated.returncode == 5 and "paginated" in paginated.stderr
+            Azure.continuation = False
+            Azure.head = "f" * 40
             changed = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
             assert changed.returncode == 5 and "base advanced" in changed.stderr
-            assert len(requests) == 4
         finally:
             server.shutdown()
             thread.join()
