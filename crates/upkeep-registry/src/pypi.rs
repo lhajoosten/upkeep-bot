@@ -249,7 +249,10 @@ pub fn parse_simple_releases(
             .entry(version)
             .or_insert_with(|| (spelling.to_owned(), Vec::new()))
             .1
-            .push((yanked, file.upload_time));
+            .push((
+                yanked,
+                file.upload_time.filter(|time| simple_upload_time(time)),
+            ));
     }
     if include_unavailable {
         for (version, spelling) in declared.into_iter().flatten() {
@@ -282,6 +285,28 @@ pub fn parse_simple_releases(
             })
         })
         .collect())
+}
+
+fn simple_upload_time(time: &str) -> bool {
+    let Some(utc) = time.strip_suffix('Z') else {
+        return false;
+    };
+    let (whole, fraction) = utc
+        .split_once('.')
+        .map_or((utc, None), |(whole, fraction)| (whole, Some(fraction)));
+    let format = b"0000-00-00T00:00:00";
+    whole.len() == format.len()
+        && whole
+            .bytes()
+            .zip(format)
+            .all(|(byte, expected)| match expected {
+                b'0' => byte.is_ascii_digit(),
+                _ => byte == *expected,
+            })
+        && fraction.is_none_or(|digits| {
+            (1..=6).contains(&digits.len()) && digits.bytes().all(|digit| digit.is_ascii_digit())
+        })
+        && time.parse::<jiff::Timestamp>().is_ok()
 }
 
 fn simple_filename(filename: &str) -> Result<(&str, &str), MetadataError> {

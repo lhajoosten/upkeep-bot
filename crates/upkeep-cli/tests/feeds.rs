@@ -614,3 +614,78 @@ fn actual_simple_recording_replays_through_inspect_and_monitor() {
     assert_eq!(report["plan"]["entries"][0]["target"], "4.0.0");
     assert_eq!(report["status"], "partial"); // No lockfile in this fixture.
 }
+
+#[test]
+fn simple_python_plan_requires_a_complete_utc_upload_timestamp() {
+    let repo = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("pyproject.toml"),
+        "[project]\nname='demo'\nversion='1.0'\ndependencies=['my-pkg==1.0']\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  python:\n    default: internal\n",
+    )
+    .unwrap();
+    let policy = operator.path().join("feeds.json");
+    fs::write(&policy, r#"{"feeds":{"internal":{"ecosystem":"python","protocol":"simple-json","endpoint":"https://example.invalid/simple"}}}"#).unwrap();
+    for (timestamp, code) in [
+        ("2025-01-21T00:00:00.123456Z", 0),
+        ("2025-01-22T00:00:00Z", 0),
+        ("2025-01-22T00Z", 4),
+        ("2025-01-22T00:00Z", 4),
+        ("2025-01-22T01:00:00+01:00", 4),
+        ("2025-01-21T00:00:00.123456789Z", 4),
+        ("2025-01-22 00:00:00Z", 4),
+        ("2025-01-22T00:00:00Z[UTC]", 4),
+        ("2025-01-22t00:00:00z", 4),
+        ("2025-01-00T00:00:00Z", 4),
+    ] {
+        let catalog = json!({"internal:pypi":{"my-pkg":{
+            "meta":{"api-version":"1.1"},"name":"my-pkg","versions":["1.1"],
+            "files":[{"filename":"my_pkg-1.1.tar.gz","url":"/pkg","hashes":{},
+                "size":1,"upload-time":timestamp}]
+        }}});
+        let planned = cargo_bin_cmd!("upkeep")
+            .current_dir(repo.path())
+            .args([
+                "plan",
+                "--format",
+                "json",
+                "--stdin",
+                "--as-of",
+                "2025-02-01T00:00:00Z",
+                "--minimum-days",
+                "10",
+                "--feed-policy",
+            ])
+            .arg(&policy)
+            .write_stdin(catalog.to_string())
+            .assert()
+            .code(code);
+        let report: Value = serde_json::from_slice(&planned.get_output().stdout).unwrap();
+        assert_eq!(report["complete"], code == 0, "{timestamp}");
+        if code == 0 {
+            assert_eq!(report["entries"][0]["target"], "1.1", "{timestamp}");
+        } else {
+            assert!(
+                report["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| { entry["action"] == "incomplete" }),
+                "{timestamp}"
+            );
+            assert!(
+                report["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| { entry["action"] != "update_candidate" }),
+                "{timestamp}"
+            );
+        }
+    }
+}
