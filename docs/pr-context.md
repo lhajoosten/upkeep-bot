@@ -20,6 +20,22 @@ The Markdown body lists each declaration separately, including its ecosystem, ma
 
 Rendering runs offline. The preparation section reports the patch digest match and base revision. It calls out absent scan evidence. The preview does not run CI, resolve packages, fetch links or independently repeat a scan. If the receipt has [advisory evidence](advisories.md), Upkeep appends the reported cleared and remaining IDs, scanner details and unresolved findings even with a custom template. Older receipts may omit the complete findings inventory.
 
+## Match public npm releases offline
+
+If npm supplies a repository but no usable changelog, pass a trusted GitHub Releases snapshot to `plan` or `monitor`. For example, collect recent published releases for an approved repository on a trusted runner with the GitHub CLI. Keep this file outside the target checkout.
+
+```sh
+evidence=$(mktemp -d)
+gh api 'repos/npm/node-semver/releases?per_page=100' \
+  --jq '[.[] | select(.draft == false) | {tag_name, html_url, draft, prerelease}]' \
+  > "$evidence/releases.json"
+upkeep plan --github-releases "$evidence/releases.json" --format json > "$evidence/plan.json"
+```
+
+Combine multiple approved responses with `jq -s 'add' first.json second.json`. Cache snapshots, stop collecting on rate limits and retain the original input with the plan. Avoid passing repository-controlled strings to an authenticated client. The example covers one page. Older or missing releases can leave links absent. An invalid snapshot or a file over 8 MiB stops planning. Omit the option to skip matching. Matching adds no network requests and also works with `--stdin`.
+
+Upkeep checks the target version's HTTPS GitHub repository against the exact release URL and tag in the snapshot. It accepts a single published, non-prerelease match for `1.2.3`, `v1.2.3` or `package@1.2.3`. With a repository directory, only the package-qualified form qualifies. Explicit valid changelogs take precedence. Private feeds never use these links. A match verifies the release reference within the supplied evidence. It cannot authenticate the snapshot, establish package ownership or guarantee that release text is present.
+
 ## Large Azure groups
 
 Use `azure-preview` to see the exact Azure description. When the default group body exceeds 4,000 UTF-16 units, Azure groups entries by ecosystem, manifest, lockfile, declaration group and edit scope. Each package keeps its baseline, target and category. The renderer reserves space for the patch digest and advisory evidence before adding complete release links. It counts updates with no supplied link, rejected links and links omitted for length separately. If 28 of 30 updates have no link in the report, only the two supplied links can appear, regardless of available space. The [advisory findings limit](advisories.md) still applies.

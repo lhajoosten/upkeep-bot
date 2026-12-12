@@ -17,7 +17,7 @@ pub struct NpmRelease {
     pub version: Version,
     /// Original registry timestamp when present. Callers must parse it before comparing ages.
     pub published_at: Option<String>,
-    /// Explicit changelog URL when the package author supplied one in this release.
+    /// Explicit changelog URL or matching release from a trusted snapshot.
     pub release_notes: Option<String>,
     /// Validated upstream repository URL from the release metadata.
     pub source: Option<String>,
@@ -58,6 +58,15 @@ struct VersionRecord {
 /// Only keys present in `versions` become releases. Missing per-version
 /// timestamps are retained as `None`. Raw response values are excluded from errors.
 pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<NpmRelease>, MetadataError> {
+    parse_with_releases(package, body, &crate::github::Releases::default())
+}
+
+/// As [parse_releases], with optional offline GitHub release evidence for public npm.
+pub fn parse_with_releases(
+    package: &str,
+    body: &[u8],
+    github: &crate::github::Releases,
+) -> Result<Vec<NpmRelease>, MetadataError> {
     if body.len() > MAX_METADATA_BYTES {
         return Err(MetadataError::TooLarge);
     }
@@ -73,15 +82,22 @@ pub fn parse_releases(package: &str, body: &[u8]) -> Result<Vec<NpmRelease>, Met
     for (published_version, record) in metadata.versions {
         let version =
             Version::parse(&published_version).map_err(|_| MetadataError::InvalidVersion)?;
+        let source = record
+            .repository
+            .as_ref()
+            .and_then(|r| crate::source_link(r.as_str().or_else(|| r.get("url")?.as_str())));
+        let member = record
+            .repository
+            .as_ref()
+            .is_some_and(|r| r.get("directory").is_some());
+        let release_notes = record
+            .changelog
+            .as_ref()
+            .and_then(|v| crate::source_link(v.as_str()))
+            .or_else(|| github.lookup(source.as_deref()?, package, &published_version, member));
         releases.push(NpmRelease {
-            release_notes: record
-                .changelog
-                .as_ref()
-                .and_then(|v| crate::source_link(v.as_str())),
-            source: record
-                .repository
-                .as_ref()
-                .and_then(|r| crate::source_link(r.as_str().or_else(|| r.get("url")?.as_str()))),
+            source,
+            release_notes,
             published_at: times.remove(&published_version),
             published_version,
             version,

@@ -1,6 +1,7 @@
 //! Registry metadata decoding for dependency inspection.
 
 pub mod age;
+pub mod github;
 pub mod npm;
 pub mod npm_provenance;
 pub mod pypi;
