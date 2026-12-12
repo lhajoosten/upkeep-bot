@@ -1,9 +1,8 @@
 name: Rolling Release
-run-name: release:${{ github.event.pull_request.number || inputs.retry-pr || 'preview' }}
+run-name: release:${{ inputs.retry-pr || (github.event_name == 'push' && github.sha) || 'preview' }}
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -16,22 +15,20 @@ permissions:
   contents: read
   pull-requests: read
 
-concurrency:
-  group: release-log-consumer-${{ github.repository }}-main
-  cancel-in-progress: false
-
+# The provider queues repository writes. An outer single-pending queue
+# could discard a release landing while processing another push.
 jobs:
   release:
     if: >-
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'push' && github.ref_protected) ||
       (github.event_name == 'workflow_dispatch' &&
-       (inputs.retry-pr == '' || github.ref == 'refs/heads/main'))
+       (inputs.retry-pr == '' || (github.ref == 'refs/heads/main' && github.ref_protected)))
     permissions:
       actions: read
       contents: write
       pull-requests: write
       packages: write
-    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@374cd9c43636af7a4529e57a9915da025d96cf49 # v0.10.1
+    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@3424699763853243c2f6ebed667087692a603629 # v0.10.2
     with:
       retry-pr: ${{ inputs.retry-pr }}
       # Require deliberate activation after the paused pilot and ruleset review.

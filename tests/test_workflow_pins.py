@@ -8,6 +8,19 @@ from scripts import audit_workflow_pins as audit
 
 
 class WorkflowPinAuditTests(unittest.TestCase):
+    def test_release_cycle_and_proposal_verifier_share_one_pinned_revision(self):
+        uses = audit.find_reusable_workflow_uses(Path(__file__).resolve().parents[1])
+        provider = [
+            use for use in uses
+            if (use.owner, use.repo) == ("lhajoosten", "rolling-release")
+        ]
+        self.assertCountEqual(
+            [use.workflow_path for use in provider],
+            ["release-cycle.yaml", "release-quality.yaml"],
+        )
+        self.assertTrue(all(use.pinned for use in provider))
+        self.assertEqual(len({use.ref for use in provider}), 1)
+
     def test_reports_reusable_workflow_refs_and_pin_state(self):
         fixture = (
             Path(__file__).parent

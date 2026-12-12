@@ -1,18 +1,22 @@
 # Releasing Upkeep Bot
 
-## Rolling Release pilot
+## Rolling Release
 
-The caller pins the release cycle and release proposal verifier to Rolling Release v0.10.1. Ordinary PRs retain the existing Rust, Windows, macOS and container gates. The existing required `quality` check also requires the provider verifier for a same-repository `release/next` PR targeting `main`. [Rolling Release consumer setup](https://github.com/lhajoosten/rolling-release/blob/v0.10.1/docs/consumer-setup.md)
+The caller pins the release cycle and release proposal verifier to Rolling Release v0.10.2. Ordinary PRs retain the existing Rust, Windows, macOS and container gates. The existing required `quality` check also requires the provider verifier for a same-repository `release/next` PR targeting `main`. [Rolling Release consumer setup](https://github.com/lhajoosten/rolling-release/blob/v0.10.2/docs/consumer-setup.md)
 
-The stable release boundary is `v0.1.0` at `34a6d49ef01840de33da11c40cc91bc7656d971c`. The legacy bootstrap commits, old release landings and both commit-message repairs are ancestors of that tag. The existing changelog and legacy capture remain in Git. Leave `ROLLING_RELEASE_START_SHA` unset so the provider uses the stable tag.
+Each push to protected `main` starts the release cycle. The provider serializes writes for the repository. With writes enabled, the provider uses read-only access to match the pushed commit to a merged PR before requesting App credentials. An ordinary merge refreshes the release proposal. Merging a verified release proposal promotes the release. A direct push without a matching PR schedules no release work. If the lookup fails or returns ambiguous results, inspect the **classify-push** job before rerunning the original push workflow.
 
-The existing release App ID, private key and bot login are reused. The replacement caller stays paused until an administrator sets `ROLLING_RELEASE_V010_ENABLED=true` after reviewing the read-only dispatch and restricting creation, updates and deletion of `release/next` to the release App. Before cutover, confirm there are no outstanding legacy proposals or publication runs. The caller also honors `RELEASE_LOG_WRITE_ENABLED=false`.
+Keep both provider references on the same reviewed commit. Upgrade the trigger and both references together. The proposal verifier runs in Rust CI, so the release caller needs only the push and manual dispatch events.
+
+The original stable release boundary was `v0.1.0` at `34a6d49ef01840de33da11c40cc91bc7656d971c`. The legacy bootstrap commits, old release landings and both commit-message repairs are ancestors of that tag. The existing changelog and legacy capture remain in Git. Leave `ROLLING_RELEASE_START_SHA` unset so the provider uses the latest stable tag.
+
+Configure `RELEASE_APP_ID`, the `RELEASE_APP_PRIVATE_KEY` secret and the `ROLLING_RELEASE_BOT` login. Restrict creation, updates and deletion of `release/next` to the release App. Writes require `ROLLING_RELEASE_V010_ENABLED=true` and are paused by `RELEASE_LOG_WRITE_ENABLED=false`.
 
 To preview, dispatch **Rolling Release** without a retry number. It reads the default branch with the read-only runner token. Review the stable boundary, selected PRs, version and proposed file changes before enabling writes. A manual retry by PR number requires protected `main` and enabled writes. Merge each release proposal only after its version, changelog and Cargo changes have been reviewed.
 
-The release cycle receives `image-enabled: 'false'`. It owns the stable Git tag and GitHub Release. The tag-triggered Upkeep workflow owns GHCR publication and retains its smoke test and Grype gate. The Rolling Release pilot needs no GHCR setting change.
+The release cycle receives `image-enabled: 'false'`. It owns the stable Git tag and GitHub Release. The tag-triggered Upkeep workflow owns GHCR publication and retains its smoke test and Grype gate. Keep image publication disabled in the provider to avoid competing writers.
 
-To roll back, pause the replacement writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow active publication attempts to settle, then revert the caller and CI together. Check for existing proposals and stable tags before enabling the prior caller. Preserve the release App settings and release history throughout.
+To roll back, pause the writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow active publication attempts to settle, then revert the caller and CI together. Check for existing proposals and stable tags before enabling the prior caller. Preserve the release App settings and release history throughout.
 
 ## Container images
 

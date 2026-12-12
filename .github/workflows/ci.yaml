@@ -16,7 +16,7 @@ jobs:
       github.event.pull_request.base.ref == 'main' &&
       github.event.pull_request.head.ref == 'release/next' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@374cd9c43636af7a4529e57a9915da025d96cf49 # v0.10.1
+    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@3424699763853243c2f6ebed667087692a603629 # v0.10.2
     with:
       bot: ${{ vars.ROLLING_RELEASE_BOT || 'rolling-release-log[bot]' }}
       start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
