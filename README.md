@@ -76,7 +76,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 | Preview draft wording | [Render a title and body](docs/pr-context.md) from verified update data and a built-in or operator-supplied template. Default rendering runs offline. |
 | Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md) and [active PR limits](docs/azure-coordination.md) |
 | Create drafts on other providers | [GitHub](docs/github-delivery.md) and [GitLab.com](docs/gitlab-delivery.md) support opt-in, create-only delivery |
-| Check security updates | [Match Trivy findings to lockfiles and verify fixes](docs/advisories.md) |
+| Check security updates | [Verify Trivy fixes for direct dependencies and supported npm transitive leaves](docs/advisories.md) |
 | Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then build and scan in a trusted runner. |
 | Operate the container | [Release channels and rollback](docs/releasing.md) and [verification gaps](docs/operational-readiness.md) |
 
