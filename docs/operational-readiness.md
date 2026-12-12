@@ -13,7 +13,31 @@ The [stable image job](https://github.com/lhajoosten/upkeep-bot/actions/runs/461
 - [#105](https://github.com/lhajoosten/upkeep-bot/pull/105) made Lint Gate execution mandatory. The initial rollout reported complexity findings. The [current policy](../.lint-gate/policy.json) enforces all enabled rules at error severity. [#107](https://github.com/lhajoosten/upkeep-bot/pull/107) added throttling replays and bounded Azure read retries.
 - The [v0.4.2 release](https://github.com/lhajoosten/upkeep-bot/releases/tag/v0.4.2) points to ec9e918. The [container workflow](https://github.com/lhajoosten/upkeep-bot/actions/runs/48938909129) passed its Grype gate, signed the provenance and SPDX inventory, then verified both attestations and exercised the digest on a fresh runner before promotion. Use the [verification commands](container-evidence.md) before deployment.
 - The [first rolling image](https://github.com/lhajoosten/upkeep-bot/actions/runs/48939492083) passed candidate, independent verification and promotion after CI for fef45c6. Use the SHA tag or verified digest for rollback. The edge alias moves with later successful builds.
-- In an isolated npm fixture, the v0.4.2 CLI prepared a semver update from 7.7.1 to 7.7.2 using a recorded catalog. The patched lockfile installed successfully offline with scripts disabled. Azure draft preview passed locally. Hosted repository access remains unverified ([#23](https://github.com/lhajoosten/upkeep-bot/issues/23)).
+- In an isolated npm fixture, the v0.4.2 CLI prepared a semver update from 7.7.1 to 7.7.2 using a recorded catalog. The patched lockfile installed successfully offline with scripts disabled. Azure Pipelines run 37 published one draft and returned the same PR and head on replay ([#23](https://github.com/lhajoosten/upkeep-bot/issues/23)).
+
+## Hosted Azure review cases
+
+A project-scoped build service ran [integration candidate 44b9eb4](https://github.com/lhajoosten/upkeep-bot/commit/44b9eb479b5a4475767baa63f555a4e65deb6f8d) in an isolated Azure Repos repository. These were manual source builds with recorded catalogs. The candidate contains label and rendering changes beyond the v0.4.2 tag. Each job created drafts and replayed the same evidence, checking the PR ID, source head and unchanged result. Readback confirmed five active drafts with the expected labels and paths. Temporary repository grants were removed after the runs.
+
+| Run | Scenario | Verified outcome |
+| --- | --- | --- |
+| 41 | 60 interleaved npm declarations | Two labelled drafts. Each changed its own 30 versions in the manifest and lockfile, preserved the other 30 and passed offline installation with scripts disabled. |
+| 42 | Python group with an exclusion | A two-package group and a separate typing-extensions draft changed pyproject.toml and uv.lock. Each passed offline uv checks. |
+| 43 | Lodash 4.17.23 to 4.18.1 | Trivy 0.77.0 detected CVE-2026-2950 and CVE-2026-4800 before the update and neither after it against the same database snapshot. The prepared report claimed the exact target fix for CVE-2026-2950. |
+
+Azure fixture runs 38 and 39 used the same revision with publication disabled. Caching the release executable by exact revision, OS image and architecture reduced job time from 206.27 to 21.89 seconds. Both binaries had identical SHA-256 digests. Dedicated runner policies should restrict cache writers and verify the restored executable against a trusted digest before exposing provider credentials.
+
+## Reproducing the workload checks
+
+Run the [offline npm sweep](npm-scale.md) and the Python equivalent on Linux after a locked release build.
+
+```bash
+python3 -B scripts/check_python_scale.py --cli target/release/upkeep --sizes 100 1000 5000 9995 --repeats 3
+```
+
+The Python fixture distributes 9,995 direct dependencies over five uv projects with one shared transitive dependency per project. The original three-run sample reached 10,000 resolutions and 2,498 grouped updates. Median mixed planning took 462 ms with a peak of 76.2 MiB. The scripts validate repeatability independently of host speed. Neither sweep measures remote registry or PR throughput.
+
+For the mixed ownership check use the Node image pinned in [CI](../.github/workflows/ci.yaml). The rehearsal uses a loopback npm registry and local Docker. It checks both merge orders by planning again after the first group changes the base. Shared lockfile edits can invalidate the other original patch.
 
 ## Measuring exercised code
 
@@ -48,7 +72,7 @@ cargo llvm-cov report
 
 1. Rehearse scheduled producer and consumer runs with federation in a dedicated Azure project. Verify one PR on replay, changed-candidate handling, interrupted recovery and private feed routing. Track [#27](https://github.com/lhajoosten/upkeep-bot/issues/27), [#33](https://github.com/lhajoosten/upkeep-bot/issues/33) and [#30](https://github.com/lhajoosten/upkeep-bot/issues/30). Local HTTP replays cannot establish hosted permissions.
 2. Keep GitHub and GitLab publishing opt-in and create-only until lifecycle reconciliation is verified ([#28](https://github.com/lhajoosten/upkeep-bot/issues/28)). Require an operator to resolve ambiguous outcomes.
-3. Prioritize the publication state transitions when reviewing [complexity findings](https://github.com/lhajoosten/upkeep-bot/issues/98). Retain ownership and duplicate-prevention tests during refactoring.
+3. Replan after the base changes. The hosted runs exercised unchanged replays. Automatic replacement of a changed active draft remains a separate lifecycle concern.
 
 ## CI baseline
 
