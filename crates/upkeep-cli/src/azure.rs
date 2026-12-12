@@ -86,24 +86,85 @@ pub(super) enum Operation {
 }
 
 pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
-    let result = execute(args, operation)?;
+    output(execute(args, operation)?)
+}
+
+fn output(result: serde_json::Value) -> Result<(), Failure> {
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &result)
         .map_err(|_| Failure::new(1, "cannot write Azure preview"))?;
     writeln!(stdout).map_err(|_| Failure::new(1, "cannot write Azure preview"))
 }
 
-fn update_identity(
-    target: &Target,
+#[derive(ClapArgs)]
+pub(super) struct RefreshArgs {
+    /// ID of the existing bot-owned draft.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    pull_request_id: u64,
+    /// Exact source commit from the trusted prior active receipt.
+    #[arg(long)]
+    expected_head: String,
+    /// Retained preparation report for the expected source.
+    #[arg(long)]
+    prior_report: PathBuf,
+    /// Retained patch for the expected source.
+    #[arg(long)]
+    prior_patch: PathBuf,
+    #[command(flatten)]
+    delivery: Args,
+}
+
+type Changes = std::collections::BTreeMap<PathBuf, String>;
+
+struct Retained {
+    report: pr_context::Prepared,
+    changes: Changes,
+}
+
+fn changes(
+    path: &std::path::Path,
+    patch: &std::path::Path,
     report: &pr_context::Prepared,
-    description: &str,
-) -> Result<serde_json::Value, Failure> {
-    if description.encode_utf16().count() > 4000 {
+) -> Result<Changes, Failure> {
+    match delivery_files::embedded(report)? {
+        Some(changes) => Ok(changes),
+        None => delivery_files::apply(path, report, patch),
+    }
+}
+
+pub(super) fn refresh(args: RefreshArgs) -> Result<(), Failure> {
+    // The old draft may have used a shorter custom template. Only the replacement
+    // needs Azure-renderable text. Bind both reports to the same target snapshot.
+    let prior = pr_context::Args {
+        report: args.prior_report,
+        patch: args.prior_patch,
+        template: None,
+        review_note: None,
+    };
+    let report = pr_context::verified_report(&prior)?;
+    let old = Retained {
+        changes: changes(&args.delivery.path, &prior.patch, &report)?,
+        report,
+    };
+    let new = Delivery::prepare(args.delivery, Operation::Publish)?;
+    if new.deferral.is_some() {
+        return output(new.preview(true, None));
+    }
+    if new.source != source_ref(&new.target, &old.report)?
+        || (new.report.base_revision == old.report.base_revision
+            && new.report.patch_sha256 == old.report.patch_sha256)
+    {
         return Err(Failure::new(
             5,
-            "Azure PR description exceeds 4000 characters; supply a shorter --template or reduce the update group",
+            "refresh requires a changed candidate with the same Azure update identity",
         ));
     }
+    let bot = bot_id("provide the expected Azure DevOps identity ID for publication")?;
+    let remote = remote::Remote::new(&new.target, new.replay_port)?;
+    output(remote.refresh(&bot, args.pull_request_id, &args.expected_head, &old, &new)?)
+}
+
+fn source_ref(target: &Target, report: &pr_context::Prepared) -> Result<String, Failure> {
     let identity = match (&report.update_group, &report.updates[..]) {
         (Some(name), _) => serde_json::json!(["group", name]),
         (None, [m]) => serde_json::json!([
@@ -130,7 +191,10 @@ fn update_identity(
             "configured Azure repository differs from pipeline repository",
         ));
     }
-    Ok(identity)
+    let key = serde_json::to_vec(&(target, &identity))
+        .map_err(|_| Failure::new(5, "invalid target identity"))?;
+    let id = digest_bytes(&key);
+    Ok(format!("refs/heads/upkeep/{}", &id[..32]))
 }
 
 fn authorize_target(
@@ -189,7 +253,13 @@ impl Delivery {
             .unwrap_or_else(|| args.path.join(".upkeep/azure.json"));
         let target = parse_target(&pr_context::read(&target_path, 64 * 1024)?)?;
         let (report, title, description) = pr_context::render(&args.evidence, Some(4000))?;
-        let identity = update_identity(&target, &report, &description)?;
+        if description.encode_utf16().count() > 4000 {
+            return Err(Failure::new(
+                5,
+                "Azure PR description exceeds 4000 characters; supply a shorter --template or reduce the update group",
+            ));
+        }
+        let source = source_ref(&target, &report)?;
         let base = format!("refs/heads/{}", target.branch);
         let deferral = authorize_target(
             &target,
@@ -197,14 +267,7 @@ impl Delivery {
             matches!(operation, Operation::Publish),
             &base,
         )?;
-        let changes = match delivery_files::embedded(&report)? {
-            Some(changes) => changes,
-            None => delivery_files::apply(&args.path, &report, &args.evidence.patch)?,
-        };
-        let key = serde_json::to_vec(&(&target, &identity))
-            .map_err(|_| Failure::new(5, "invalid target identity"))?;
-        let id = digest_bytes(&key);
-        let source = format!("refs/heads/upkeep/{}", &id[..32]);
+        let changes = changes(&args.path, &args.evidence.patch, &report)?;
         let mut draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
         // The create endpoint accepts WebApiTagDefinition objects. Keep labels
         // on this single POST so a lost response never requires a second write.
