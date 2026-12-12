@@ -29,7 +29,7 @@ struct Receipt {
 
 pub(super) enum Handoff {
     Direct,
-    Stage(File, String),
+    Stage(File, PathBuf, String),
     Resume(PathBuf, String),
 }
 
@@ -39,9 +39,27 @@ fn sent(path: &Path) -> PathBuf {
     name.into()
 }
 
+// A file sync alone does not make its newly created directory entry durable.
+// Never report a staged receipt or submit a draft until both syncs succeed.
+fn persist(file: &File, path: &Path) -> std::io::Result<()> {
+    file.sync_all()?;
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(directory)?.sync_all()
+}
+
 impl Args {
     pub(super) fn check(&self, publish: bool) -> Result<(), Failure> {
-        if !publish && (self.stage_branch.is_some() || self.resume_branch.is_some()) {
+        let requested = self.stage_branch.is_some() || self.resume_branch.is_some();
+        if requested && !cfg!(unix) {
+            return Err(Failure::new(
+                5,
+                "branch handoff requires Unix directory synchronization",
+            ));
+        }
+        if requested && !publish {
             return Err(Failure::new(5, "branch handoff requires publication"));
         }
         Ok(())
@@ -69,7 +87,7 @@ impl Args {
             }
             let file = File::create_new(path)
                 .map_err(|_| Failure::new(5, "branch receipt requires a fresh protected file"))?;
-            return Ok(Handoff::Stage(file, fingerprint));
+            return Ok(Handoff::Stage(file, path.clone(), fingerprint));
         }
         Ok(Handoff::Direct)
     }
@@ -84,14 +102,14 @@ impl Handoff {
     }
 
     pub(super) fn record(&self, head: &str) -> Result<Option<Value>, Failure> {
-        let Self::Stage(file, fingerprint) = self else {
+        let Self::Stage(file, path, fingerprint) = self else {
             return Ok(None);
         };
         let receipt = json!({"fingerprint":fingerprint,"head":head});
         let mut writer = file;
         writer
             .write_all(receipt.to_string().as_bytes())
-            .and_then(|_| file.sync_all())
+            .and_then(|_| persist(file, path))
             .map_err(|_| Failure::new(5, "branch created but receipt persistence failed"))?;
         Ok(Some(json!({"outcome":"staged","source_head":head})))
     }
@@ -101,11 +119,46 @@ impl Handoff {
     pub(super) fn claim(&self) -> Result<(), Failure> {
         if let Self::Resume(path, _) = self {
             File::create_new(path)
-                .and_then(|file| file.sync_all())
+                .and_then(|file| persist(&file, path))
                 .map_err(|_| {
                     Failure::new(5, "cannot claim branch receipt; check prior submission")
                 })?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_receipt_directory_cannot_report_success() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("protected");
+        std::fs::create_dir(&directory)?;
+        let path = directory.join("receipt");
+        let file = File::create_new(&path)?;
+        let staged = Handoff::Stage(file, path, "candidate".into());
+        // The open file remains writable despite losing the original path.
+        std::fs::rename(directory, root.path().join("moved"))?;
+        assert!(staged.record(&"a".repeat(40)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn competing_resumes_can_claim_only_once() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("receipt.sent");
+        let handoff = Handoff::Resume(path.clone(), "a".repeat(40));
+        let wins = std::thread::scope(|scope| {
+            let other = scope.spawn(|| handoff.claim().is_ok());
+            let here = handoff.claim().is_ok();
+            (here, other.join())
+        });
+        assert!(matches!(wins, (true, Ok(false)) | (false, Ok(true))));
+        assert!(path.is_file());
+        assert!(handoff.claim().is_err());
         Ok(())
     }
 }

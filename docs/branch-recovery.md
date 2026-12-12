@@ -2,6 +2,8 @@
 
 Use two-step publication when the branch and draft must be created by separate invocations. Both invocations need the usual publish authorization and the same trusted preparation evidence, target, template and review notes. This works for individual and grouped candidates. A changed base, patch or logical group yields a different source branch. Changed candidates do not replace or close existing reviews.
 
+Use a Unix runner with a filesystem that supports syncing both files and directories. The two-step flags are rejected on other platforms before any provider request. Upkeep syncs each new receipt and claim file and its containing directory before reporting the stage or submitting the draft. A sync failure stops the operation and requires investigation.
+
 Use a private, persistent runner directory **outside the checkout**. Keep exactly one path per attempt, shared by every participating runner on storage supporting exclusive creation. Protect the directory from repository authors and concurrent modification. The receipt contains a commit ID and input fingerprint, and its authority comes from this trusted storage. Never accept receipts from a pull request, copy them to new paths, or restore a stale snapshot. Restrict writes to the proposed branch namespace to the bot.
 
 For [GitHub](github-delivery.md), use a fresh path for the first command and the identical path for the second.
