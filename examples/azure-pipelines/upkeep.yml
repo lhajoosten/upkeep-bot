@@ -9,6 +9,10 @@ parameters:
     type: string
     default: inspect
     values: [inspect, publish]
+  - name: registryConnection
+    displayName: Optional read-only GHCR Docker Registry service connection
+    type: string
+    default: ''
 
 resources:
   pipelines:
@@ -27,6 +31,59 @@ steps:
   - download: preparation
     artifact: upkeep-delivery
 
+  - bash: |
+      set -euo pipefail
+      [[ "$BUILD_REASON" == Manual && "$SOURCE_BRANCH" == refs/heads/main && "$PRODUCER_BRANCH" == "$SOURCE_BRANCH" ]]
+      [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCER_SHA" == "$SOURCE_SHA" ]]
+      [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
+      [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+      settings="$CHECKOUT/.upkeep/azure.json"
+      [[ ! -L "$CHECKOUT/.upkeep" && ! -L "$settings" && -f "$settings" && $(stat -c %s "$settings") -le 65536 ]]
+      jq -se --arg id "${REPOSITORY_ID,,}" '
+        length == 1 and (.[0] | .branch == "main" and (.repository_id | ascii_downcase) == $id)
+      ' "$settings" >/dev/null
+      [[ -d "$ARTIFACT" && ! -L "$ARTIFACT" ]]
+      for file in "$ARTIFACT/prepared.json" "$ARTIFACT/update.patch"; do
+        [[ -f "$file" && ! -L "$file" && $(stat -c %s "$file") -le 33554432 ]]
+      done
+      hash=$(sha256sum < "$ARTIFACT/update.patch")
+      jq -se --arg sha "$SOURCE_SHA" --arg digest "${hash%% *}" '
+        length == 1 and (.[0] | .schema_version == 1 and .base_revision == $sha and
+          .patch_sha256 == $digest and (.files | type == "object" and any(.[]; .content != null)))
+      ' "$ARTIFACT/prepared.json" >/dev/null
+    displayName: Verify manual delivery handoff before authentication
+    env:
+      PRODUCER_BRANCH: $(resources.pipeline.preparation.sourceBranch)
+      PRODUCER_SHA: $(resources.pipeline.preparation.sourceCommit)
+      SOURCE_BRANCH: $(Build.SourceBranch)
+      SOURCE_SHA: $(Build.SourceVersion)
+      REPOSITORY_ID: $(Build.Repository.ID)
+      CHECKOUT: $(Build.SourcesDirectory)
+      ARTIFACT: $(Pipeline.Workspace)/preparation/upkeep-delivery
+      UPKEEP_IMAGE: $(UpkeepImage)
+
+  - ${{ if ne(parameters.registryConnection, '') }}:
+      - task: Docker@2
+        displayName: Authenticate to image registry
+        inputs:
+          command: login
+          containerRegistry: ${{ parameters.registryConnection }}
+
+  - bash: |
+      set -euo pipefail
+      docker pull "$UPKEEP_IMAGE"
+    displayName: Pull the approved delivery image
+    env:
+      UPKEEP_IMAGE: $(UpkeepImage)
+
+  - ${{ if ne(parameters.registryConnection, '') }}:
+      - task: Docker@2
+        displayName: Sign out of image registry
+        condition: always()
+        inputs:
+          command: logout
+          containerRegistry: ${{ parameters.registryConnection }}
+
   - task: AzureCLI@3
     displayName: Run Upkeep against Azure Repos
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['resources.pipeline.preparation.sourceBranch'], 'refs/heads/main'))
@@ -37,11 +94,11 @@ steps:
       scriptLocation: inlineScript
       useGlobalConfig: false
       visibleAzLogin: false
+      allowNoSubscriptions: true
       inlineScript: |
         set -euo pipefail
         set +x
         [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
-        docker pull "$UPKEEP_IMAGE"
         UPKEEP_AZURE_TOKEN="$(az account get-access-token \
           --resource 499b84ac-1321-427f-aa17-267ca6975798 \
           --query accessToken --output tsv --only-show-errors)"
@@ -53,7 +110,7 @@ steps:
           publish) action=(azure-publish) ;;
           *) exit 2 ;;
         esac
-        docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+        docker run --rm --pull=never --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
           --env UPKEEP_AZURE_TOKEN --env UPKEEP_AZURE_REPOSITORY_ID --env UPKEEP_AZURE_TARGET_REF --env UPKEEP_AZURE_BOT_ID \
           --mount "type=bind,src=$SETTINGS,dst=/workspace/.upkeep/azure.json,readonly" \
           --mount "type=bind,src=$ARTIFACT,dst=/evidence,readonly" \
