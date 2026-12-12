@@ -444,7 +444,7 @@ fn update_row(member: &Member, cleared: bool) -> String {
     )
 }
 
-fn update_rows(report: &Prepared) -> Result<(String, bool), Failure> {
+pub(super) fn classified_updates(report: &Prepared) -> impl Iterator<Item = (&Member, bool)> {
     // Match the exact transition so another installation of the same package
     // cannot inherit the advisory rationale.
     let remediations: std::collections::BTreeSet<_> = report
@@ -461,15 +461,21 @@ fn update_rows(report: &Prepared) -> Result<(String, bool), Failure> {
             )
         })
         .collect();
-    let mut updates = String::new();
-    let mut has_remediation = false;
-    for member in &report.updates {
+    report.updates.iter().map(move |member| {
         let cleared = remediations.contains(&(
             &member.declaration.name,
             &member.lockfile,
             &member.baseline,
             &member.target,
         ));
+        (member, cleared)
+    })
+}
+
+fn update_rows(report: &Prepared) -> Result<(String, bool), Failure> {
+    let mut updates = String::new();
+    let mut has_remediation = false;
+    for (member, cleared) in classified_updates(report) {
         has_remediation |= cleared;
         if !updates.is_empty() {
             append_text(&mut updates, "\n\n")?;

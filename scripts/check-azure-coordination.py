@@ -11,6 +11,44 @@ import tempfile
 import threading
 import urllib.parse
 
+def check_priority(root, report, manifest, candidate, run, env):
+    check = dict(package="widget", lockfile="package-lock.json", baseline="1.0.0",
+                 target="1.0.1", cleared=["CVE-2026-1234"], remaining=[])
+    scan = dict(scanner_image="sha256:" + "2"*64, planning_report_sha256="3"*64,
+                before_sha256="4"*64, after_sha256="5"*64, checks=[check])
+    ordinary = candidate("prepared.json")
+    path = root / "security.json"
+    # Ensure default ordering would put the ordinary update first.
+    for index in range(100):
+        path.write_text(json.dumps(dict(report, security=scan, update_group=f"security-{index}")))
+        security = candidate(path.name)
+        if security["report_sha256"] > ordinary["report_sha256"]:
+            break
+    assert security["report_sha256"] > ordinary["report_sha256"]
+
+    def preview(candidates, **options):
+        request = dict(manifest, candidates=candidates, **options)
+        (root / "priority.json").write_text(json.dumps(request))
+        command = [*run[:3], str(root / "priority.json"), *run[4:]]
+        return json.loads(subprocess.check_output(command, env=env))
+
+    default = preview([security, ordinary])
+    assert not default["security_first"]
+    assert default["candidates"][0]["report_sha256"] == ordinary["report_sha256"]
+    result = preview([ordinary, security], security_first=True)
+    assert result == preview([security, ordinary], security_first=True)
+    assert result["security_first"]
+    first, second = result["candidates"]
+    assert first["remediation"] and first["selection"] == "selected"
+    assert first["report_sha256"] == security["report_sha256"]
+    assert not second["remediation"] and second["reason"] == "creation_budget"
+    for mismatch in [dict(target="1.0.2"), dict(remaining=check["cleared"])]:
+        scan["checks"] = [dict(check, **mismatch)]
+        path.write_text(json.dumps(dict(report, security=scan, update_group="mismatch")))
+        ignored = preview([ordinary, candidate(path.name)], security_first=True)
+        assert not any(row["remediation"] for row in ignored["candidates"])
+
+
 binary = str(Path(sys.argv[1]).resolve())
 bot = '2b311f22-6cf8-409a-8668-680d1e81d3cd'
 base = 'b' * 40
@@ -252,6 +290,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (root/'run.json').write_text(json.dumps(manifest))
             run=[binary,'azure-run','--run',str(root/'run.json'),'--replay-port',str(server.server_port)]
             reset(); before_count=state['counter']
+            check_priority(root, report, manifest, candidate, run, env)
             preview=subprocess.run(run,env=env,capture_output=True,text=True)
             assert preview.returncode==0, preview.stderr
             summary=json.loads(preview.stdout)
