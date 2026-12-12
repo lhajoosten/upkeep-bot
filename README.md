@@ -71,7 +71,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 
 | Goal | Start here |
 | --- | --- |
-| Inspect a pnpm workspace | [Inventory subpackages and edit direct or catalog pins](docs/pnpm.md). Regenerate and verify the lockfile separately. |
+| Update a pnpm workspace | [Inspect subpackages and prepare an offline catalog or direct pin update](docs/pnpm.md) for Azure Repos draft delivery. |
 | Schedule checks in Azure Pipelines | [Report-only monitoring](docs/monitoring.md) and [scheduled preparation](docs/preparation.md#scheduled-azure-producer) |
 | Preview draft wording | [Render a title and body](docs/pr-context.md) from verified update data and a built-in or operator-supplied template. Default rendering runs offline. |
 | Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md) and [active PR limits](docs/azure-coordination.md) |
