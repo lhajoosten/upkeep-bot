@@ -71,7 +71,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 
 | Goal | Start here |
 | --- | --- |
-| Inspect a pnpm workspace | [Inventory subpackages and edit direct or catalog pins](docs/pnpm.md). Regenerate and verify the lockfile separately. |
+| Update a pnpm workspace | [Inspect subpackages and prepare an offline catalog or direct pin update](docs/pnpm.md) for Azure Repos draft delivery. |
 | Schedule checks in Azure Pipelines | [Report-only monitoring](docs/monitoring.md) and [scheduled preparation](docs/preparation.md#scheduled-azure-producer) |
 | Preview draft wording | [Render a title and body](docs/pr-context.md) from verified update data and a built-in or operator-supplied template. Default rendering runs offline. |
 | Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md) and [active PR limits](docs/azure-coordination.md) |
@@ -80,7 +80,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 | Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then verify operator-built images and prepare an Azure draft. |
 | Operate the container | [Release channels and rollback](docs/releasing.md) and [verification gaps](docs/operational-readiness.md) |
 
-For public npm updates, [match GitHub releases offline](docs/pr-context.md#match-public-npm-releases-offline) when registry changelog links are missing.
+For public npm updates, use [collect-releases](docs/pr-context.md#match-public-npm-releases-offline) to cache evidence from approved GitHub repositories. Planning matches release tags and changelog headings offline.
 
 For optional AI assistance, [add a Foundry review question](docs/pr-context.md#optional-foundry-review-question) to an individual draft. Default rendering stays offline.
 

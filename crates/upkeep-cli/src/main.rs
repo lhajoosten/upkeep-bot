@@ -1,6 +1,7 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod advisories;
 mod azure;
+mod branch_handoff;
 mod delivery_files;
 mod feeds;
 mod foundry;
@@ -12,8 +13,10 @@ mod plan;
 mod pnpm;
 mod pr_context;
 mod prepare;
+mod release_evidence;
 mod resolver;
 mod runtime;
+mod tls;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -51,6 +54,8 @@ enum Command {
     },
     /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
     PnpmEdit(pnpm::Edit),
+    /// Prepare a verified pnpm lockfile and owner patch using an offline resolver.
+    PnpmPrepare(pnpm::Prepare),
     /// Read a Dockerfile on stdin and write one explicit pin change to stdout.
     DockerfileEdit {
         /// Exact existing image reference or package override.
@@ -80,6 +85,8 @@ enum DeliveryCommand {
     AzurePreview(azure::PreviewArgs),
     /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
     AzurePublish(azure::Args),
+    /// Reconcile one active bot draft against retained and replacement preparation evidence.
+    AzureRefresh(azure::RefreshArgs),
     /// Deliver a fixed, budgeted set of prepared Azure candidates.
     AzureRun(azure::RunArgs),
     /// Prepare a bounded fixed Azure run from a trusted plan.
@@ -98,6 +105,8 @@ enum DeliveryCommand {
 enum LocalCommand {
     /// Verify a trusted Dockerfile patch, runtime scans and risk policy offline.
     PrepareRuntime(runtime::Args),
+    /// Collect public GitHub releases and changelog headings from approved sources.
+    CollectReleases(release_evidence::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
@@ -177,6 +186,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::PnpmInventory { path } => pnpm::inventory(&path),
         Command::PnpmEdit(args) => pnpm::edit(args),
+        Command::PnpmPrepare(args) => pnpm::prepare_workspace(args),
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
@@ -219,6 +229,7 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
             },
         ),
         DeliveryCommand::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
+        DeliveryCommand::AzureRefresh(args) => azure::refresh(args),
         DeliveryCommand::AzureRun(args) => azure::run_once(args),
         DeliveryCommand::AzurePrepareRun(args) => prepare::prepare_run(args, config),
         DeliveryCommand::GithubPreview(args) => github::run(args, false),
@@ -231,20 +242,13 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
         LocalCommand::PrepareRuntime(args) => runtime::run(args),
+        LocalCommand::CollectReleases(args) => release_evidence::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),
         LocalCommand::Monitor(args) => monitor::run(args, config),
         LocalCommand::Plan(args) => plan::run(args, config),
         LocalCommand::Inventory { path } => inventory(&path, config.as_deref()),
         LocalCommand::Inspect(args) => inspect::run(args, config),
-        LocalCommand::Init { force } => {
-            if config.is_some() {
-                return Err(Failure::new(
-                    2,
-                    "init writes ./upkeep.yaml; --config is supported by check and scan",
-                ));
-            }
-            init(force)
-        }
+        LocalCommand::Init { force } => init(force, config.as_deref()),
         LocalCommand::Check => {
             let path = config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
             read_config(&path, false)?;
@@ -394,7 +398,18 @@ fn config_snapshot(path: &Path, allow_missing: bool) -> Result<(Config, String),
     ))
 }
 
-fn init(force: bool) -> Result<(), Failure> {
+fn init(force: bool, config: Option<&Path>) -> Result<(), Failure> {
+    if config.is_some() {
+        return Err(Failure::new(
+            2,
+            "init writes ./upkeep.yaml; --config is supported by check and scan",
+        ));
+    }
+
+    write_default_config(force)
+}
+
+fn write_default_config(force: bool) -> Result<(), Failure> {
     let path = Path::new("upkeep.yaml");
     let fail = |error: io::Error| {
         Failure::new(

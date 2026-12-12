@@ -1,5 +1,6 @@
 //! GitLab create-only transport and draft merge request publication.
 use super::{Failure, Remote, Target, sha};
+use crate::branch_handoff::{self, Handoff};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -357,6 +358,7 @@ impl Remote {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create(
+    options: &branch_handoff::Args,
     target: &Target,
     port: Option<u16>,
     replay: Option<&Path>,
@@ -378,10 +380,24 @@ pub(super) fn create(
         body,
         commit: &commit,
     };
-    if let Some(id) = draft.reconcile(&remote)? {
+    let handoff = options.prepare((
+        "gitlab-v1",
+        port.is_some(),
+        target,
+        source,
+        base,
+        title,
+        body,
+    ))?;
+    if let Some(id) = draft.reconcile(&remote, handoff.head())? {
         return Ok(json!({"outcome":"existing", "merge_request":id}));
     }
-    draft.publish(&remote, &git)
+    if handoff.head().is_some() {
+        draft.check_branch(&remote)?;
+        handoff.claim()?;
+        return draft.submit(&remote);
+    }
+    draft.publish(&remote, &git, &handoff)
 }
 
 fn authorize_runner(target: &Target) -> Result<(), Failure> {
@@ -466,7 +482,20 @@ impl Draft<'_> {
             && m["sha"] == commit
     }
 
-    fn reconcile(&self, remote: &Remote) -> Result<Option<u64>, Failure> {
+    fn vacant_or_staged(
+        &self,
+        expected: Option<&str>,
+        observed: Option<&str>,
+    ) -> Result<bool, Failure> {
+        if let Some(head) = expected
+            && (head != self.commit || observed != Some(head))
+        {
+            return Err(Failure::new(5, "GitLab source differs from staged head"));
+        }
+        Ok(observed.is_none() || expected.is_some())
+    }
+
+    fn reconcile(&self, remote: &Remote, resume: Option<&str>) -> Result<Option<u64>, Failure> {
         let Self { source, commit, .. } = *self;
         self.check_base(remote)?;
         let head = remote.branch(source)?;
@@ -478,8 +507,9 @@ impl Draft<'_> {
                 ("per_page", "100"),
             ],
         )?;
+        let ready = self.vacant_or_staged(resume, head.as_ref().map(|b| b.commit.id.as_str()))?;
         if requests.is_empty() {
-            return if head.is_none() {
+            return if ready {
                 Ok(None)
             } else {
                 Err(Failure::new(
@@ -524,18 +554,11 @@ impl Draft<'_> {
         Ok(())
     }
 
-    fn publish(&self, remote: &Remote, git: &Git) -> Result<Value, Failure> {
-        let Self {
-            target,
-            source,
-            title,
-            body,
-            commit,
-            ..
-        } = *self;
+    fn publish(&self, remote: &Remote, git: &Git, handoff: &Handoff) -> Result<Value, Failure> {
+        let Self { source, commit, .. } = *self;
         self.check_base(remote)?;
         if git.push_new(source, commit).is_err() {
-            return match self.reconcile(remote)? {
+            return match self.reconcile(remote, None)? {
                 Some(id) => Ok(json!({"outcome":"reconciled", "merge_request":id})),
                 None => Err(Failure::new(
                     5,
@@ -543,15 +566,33 @@ impl Draft<'_> {
                 )),
             };
         }
+        self.check_branch(remote)?;
+        if let Some(result) = handoff.record(commit)? {
+            return Ok(result);
+        }
+        self.submit(remote)
+    }
+
+    fn check_branch(&self, remote: &Remote) -> Result<(), Failure> {
         if !remote
-            .branch(source)?
-            .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(commit))
+            .branch(self.source)?
+            .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(self.commit))
         {
             return Err(Failure::new(5, "GitLab source moved during creation"));
         }
-        self.check_base(remote)?;
+        self.check_base(remote)
+    }
+
+    fn submit(&self, remote: &Remote) -> Result<Value, Failure> {
+        let Self {
+            target,
+            source,
+            title,
+            body,
+            ..
+        } = *self;
         let posted = remote.post_merge_request(&json!({"source_branch":source,"target_branch":target.branch,"title":title,"description":body}));
-        match self.reconcile(remote)? {
+        match self.reconcile(remote, None)? {
             Some(id) => Ok(
                 json!({"outcome":if posted.is_ok() { "created" } else { "reconciled" }, "merge_request":id}),
             ),

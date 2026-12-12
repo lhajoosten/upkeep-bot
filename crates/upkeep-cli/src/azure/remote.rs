@@ -1,4 +1,5 @@
 //! Read Azure repository state through the fixed service origin or a loopback replay.
+mod refresh;
 use super::{Failure, Target};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::{Duration, Instant};
@@ -1422,13 +1423,12 @@ impl Remote {
         }))
     }
 
-    fn verify_tip(
+    fn verify_push(
         &self,
         source: &str,
         head: &str,
-        marker: &str,
         bot: &str,
-        base: &str,
+        previous: Option<&str>,
     ) -> Result<(), Failure> {
         let pushes: Page<serde_json::Value> = self.get(
             "pushes",
@@ -1446,13 +1446,32 @@ impl Remote {
             .and_then(|v| v.as_str())
             .is_some_and(|id| id.eq_ignore_ascii_case(bot));
         let exact_ref = push["refUpdates"].as_array().is_some_and(|refs| {
-            refs.iter()
-                .any(|r| r["name"] == source && r["newObjectId"] == head)
+            refs.iter().any(|r| {
+                r["name"] == source
+                    && r["newObjectId"] == head
+                    && previous.is_none_or(|old| r["oldObjectId"] == old)
+            })
         });
+        if !by_bot || !exact_ref {
+            return Err(Failure::new(
+                5,
+                "source branch contains changes outside the verified update; review before refreshing",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_tip(
+        &self,
+        source: &str,
+        head: &str,
+        marker: &str,
+        bot: &str,
+        base: &str,
+    ) -> Result<(), Failure> {
+        self.verify_push(source, head, bot, None)?;
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        if !by_bot
-            || !exact_ref
-            || commit["commitId"] != head
+        if commit["commitId"] != head
             || commit["parents"] != serde_json::json!([base])
             || commit["comment"].as_str().map(str::trim_end) != Some(marker)
         {
