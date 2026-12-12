@@ -18,6 +18,9 @@ pub(super) struct Args {
     /// Submit the draft from a protected branch receipt without writing any Git refs.
     #[arg(long)]
     resume_branch: Option<PathBuf>,
+    /// Protected JSON output of the last successful publication for this logical update.
+    #[arg(long)]
+    pub prior_publication: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +53,19 @@ fn persist(file: &File, path: &Path) -> std::io::Result<()> {
     File::open(directory)?.sync_all()
 }
 
+fn fingerprint(
+    prior: Option<&crate::review::Review>,
+    inputs: impl serde::Serialize,
+) -> Result<String, Failure> {
+    let serialized = match prior {
+        Some(review) => serde_json::to_vec(&(review, &inputs)),
+        None => serde_json::to_vec(&inputs),
+    };
+    Ok(digest_bytes(&serialized.map_err(|_| {
+        Failure::new(5, "invalid branch handoff inputs")
+    })?))
+}
+
 impl Args {
     pub(super) fn check(&self, publish: bool) -> Result<(), Failure> {
         let requested = self.stage_branch.is_some() || self.resume_branch.is_some();
@@ -59,17 +75,18 @@ impl Args {
                 "branch handoff requires Unix directory synchronization",
             ));
         }
-        if requested && !publish {
+        if (requested || self.prior_publication.is_some()) && !publish {
             return Err(Failure::new(5, "branch handoff requires publication"));
         }
         Ok(())
     }
 
-    pub(super) fn prepare(&self, inputs: impl serde::Serialize) -> Result<Handoff, Failure> {
-        let fingerprint = digest_bytes(
-            &serde_json::to_vec(&inputs)
-                .map_err(|_| Failure::new(5, "invalid branch handoff inputs"))?,
-        );
+    pub(super) fn prepare(
+        &self,
+        prior: Option<&crate::review::Review>,
+        inputs: impl serde::Serialize,
+    ) -> Result<Handoff, Failure> {
+        let fingerprint = fingerprint(prior, inputs)?;
         if let Some(path) = &self.resume_branch {
             let receipt: Receipt = serde_json::from_slice(&pr_context::read(path, 1024)?)
                 .map_err(|_| Failure::new(5, "invalid branch receipt"))?;
