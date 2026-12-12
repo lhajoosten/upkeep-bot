@@ -28,42 +28,7 @@ pub(super) fn parse_manifest(contents: &str, path: &Path, report: &mut ScanRepor
             return;
         }
     };
-    if document.contains_key("dependency-groups") {
-        diagnostic(
-            report,
-            path,
-            DiagnosticCode::Unsupported,
-            "PEP 735 dependency-groups are not supported yet; only PEP 621 sections are scanned",
-        );
-    }
-    if let Some(tool) = document.get("tool").and_then(toml::Value::as_table) {
-        for name in ["poetry", "pdm", "uv"] {
-            if let Some(value) = tool.get(name) {
-                let has_dependencies = name == "poetry"
-                    || value.as_table().is_some_and(|table| {
-                        [
-                            "dev-dependencies",
-                            "sources",
-                            "dependency-groups",
-                            "override-dependencies",
-                            "constraint-dependencies",
-                        ]
-                        .iter()
-                        .any(|key| table.contains_key(*key))
-                    });
-                if has_dependencies {
-                    diagnostic(
-                        report,
-                        path,
-                        DiagnosticCode::Unsupported,
-                        &format!(
-                            "tool.{name} dependency declarations or source overrides are not supported; only PEP 621 sections are scanned"
-                        ),
-                    );
-                }
-            }
-        }
-    }
+    report_unsupported_sections(&document, path, report);
     let Some(project) = document.get("project") else {
         return;
     };
@@ -99,6 +64,45 @@ pub(super) fn parse_manifest(contents: &str, path: &Path, report: &mut ScanRepor
     {
         for (extra, dependencies) in project.optional {
             extract(dependencies, &format!("optional:{extra}"), path, report);
+        }
+    }
+}
+
+fn report_unsupported_sections(document: &toml::Table, path: &Path, report: &mut ScanReport) {
+    if document.contains_key("dependency-groups") {
+        diagnostic(
+            report,
+            path,
+            DiagnosticCode::Unsupported,
+            "PEP 735 dependency-groups are not supported yet; only PEP 621 sections are scanned",
+        );
+    }
+    if let Some(tool) = document.get("tool").and_then(toml::Value::as_table) {
+        for name in ["poetry", "pdm", "uv"] {
+            if let Some(value) = tool.get(name) {
+                let has_dependencies = name == "poetry"
+                    || value.as_table().is_some_and(|table| {
+                        [
+                            "dev-dependencies",
+                            "sources",
+                            "dependency-groups",
+                            "override-dependencies",
+                            "constraint-dependencies",
+                        ]
+                        .iter()
+                        .any(|key| table.contains_key(*key))
+                    });
+                if has_dependencies {
+                    diagnostic(
+                        report,
+                        path,
+                        DiagnosticCode::Unsupported,
+                        &format!(
+                            "tool.{name} dependency declarations or source overrides are not supported; only PEP 621 sections are scanned"
+                        ),
+                    );
+                }
+            }
         }
     }
 }

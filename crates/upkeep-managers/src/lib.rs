@@ -1,11 +1,14 @@
 //! Bounded, read-only local Python and npm/TypeScript discovery. Repository code is never executed.
-use cap_std::{ambient_authority, fs::Dir};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, DirEntry, FileType, ReadDir},
+};
 use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
 use thiserror::Error;
-use upkeep_core::{Diagnostic, DiagnosticCode, ScanReport};
+use upkeep_core::{Diagnostic, DiagnosticCode, Ecosystem, ScanReport};
 
 mod inventory;
 pub use inventory::inventory;
@@ -114,92 +117,19 @@ fn scan_directory(
             continue;
         };
         visited += 1;
-        if visited > MAX_ENTRIES {
-            diagnostic(
-                &mut report,
-                Path::new("."),
-                DiagnosticCode::Limit,
-                "entry limit exceeded (100000); scan a smaller directory",
-            );
+        if scan_limit_reached(visited, &mut report) {
             break;
         }
-        if report.dependencies.len() + report.diagnostics.len() >= MAX_RECORDS {
-            diagnostic(
-                &mut report,
-                Path::new("."),
-                DiagnosticCode::Limit,
-                "report limit exceeded (10000 records); scan a smaller directory",
-            );
-            break;
-        }
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => {
-                diagnostic(
-                    &mut report,
-                    parent,
-                    DiagnosticCode::Filesystem,
-                    "cannot traverse entry; check filesystem permissions",
-                );
-                continue;
-            }
-        };
-        let relative = parent.join(entry.file_name());
-        if relative.to_str().is_none() {
-            diagnostic(
-                &mut report,
-                Path::new("."),
-                DiagnosticCode::Unsupported,
-                "a non-UTF-8 path was skipped; rename it for portable reporting",
-            );
+        let Some((relative, kind)) = inspect_entry(parent, entry, &mut report) else {
             continue;
-        }
-        let kind = match entry.file_type() {
-            Ok(kind) => kind,
-            Err(_) => {
-                diagnostic(
-                    &mut report,
-                    &relative,
-                    DiagnosticCode::Filesystem,
-                    "cannot inspect filesystem entry",
-                );
-                continue;
-            }
         };
         if kind.is_dir() {
-            if ignored_directory(&entry.file_name()) {
-                continue;
-            }
-            if stack.len() >= MAX_DEPTH {
-                diagnostic(
-                    &mut report,
-                    &relative,
-                    DiagnosticCode::Limit,
-                    "depth limit exceeded (64); scan a smaller directory",
-                );
-                continue;
-            }
-            // Every lookup is relative to the original capability, including after renames.
-            match directory.read_dir(&relative) {
-                Ok(entries) => stack.push((relative, entries)),
-                Err(_) => diagnostic(
-                    &mut report,
-                    &relative,
-                    DiagnosticCode::Filesystem,
-                    "cannot traverse directory within scan boundary",
-                ),
-            }
+            descend(directory, relative, &mut stack, &mut report);
             continue;
         }
-        let name = entry.file_name();
-        let is_python = name == "pyproject.toml" && options.python;
-        let is_npm = name == "package.json" && options.npm;
-        if !is_python && !is_npm {
-            if name == "pyproject.toml" || name == "package.json" {
-                excluded(relative);
-            }
+        let Some(ecosystem) = selected_manifest(&relative, options, &mut excluded) else {
             continue;
-        }
+        };
         candidate(&relative);
         if !kind.is_file() {
             diagnostic(
@@ -219,22 +149,141 @@ fn scan_directory(
             );
             break;
         }
-        report.manifests.push(relative.clone());
-        tracing::debug!(manifest = ?relative, "parsing dependency manifest");
-        match read_manifest(directory, &relative) {
-            Ok(contents) => {
-                observe(&relative, &contents);
-                if is_python {
-                    python::parse_manifest(&contents, &relative, &mut report);
-                } else {
-                    npm::parse_manifest(&contents, &relative, &mut report);
-                }
-            }
-            Err((code, message)) => diagnostic(&mut report, &relative, code, message),
-        }
+        parse_file(directory, relative, ecosystem, &mut report, &mut observe);
     }
     report.sort();
     Ok(report)
+}
+
+fn scan_limit_reached(visited: usize, report: &mut ScanReport) -> bool {
+    if visited > MAX_ENTRIES {
+        diagnostic(
+            report,
+            Path::new("."),
+            DiagnosticCode::Limit,
+            "entry limit exceeded (100000); scan a smaller directory",
+        );
+        return true;
+    }
+    if report.dependencies.len() + report.diagnostics.len() >= MAX_RECORDS {
+        diagnostic(
+            report,
+            Path::new("."),
+            DiagnosticCode::Limit,
+            "report limit exceeded (10000 records); scan a smaller directory",
+        );
+        return true;
+    }
+    false
+}
+
+fn inspect_entry(
+    parent: &Path,
+    entry: io::Result<DirEntry>,
+    report: &mut ScanReport,
+) -> Option<(PathBuf, FileType)> {
+    let entry = match entry {
+        Ok(entry) => entry,
+        Err(_) => {
+            diagnostic(
+                report,
+                parent,
+                DiagnosticCode::Filesystem,
+                "cannot traverse entry; check filesystem permissions",
+            );
+            return None;
+        }
+    };
+    let relative = parent.join(entry.file_name());
+    if relative.to_str().is_none() {
+        diagnostic(
+            report,
+            Path::new("."),
+            DiagnosticCode::Unsupported,
+            "a non-UTF-8 path was skipped; rename it for portable reporting",
+        );
+        return None;
+    }
+    let kind = match entry.file_type() {
+        Ok(kind) => kind,
+        Err(_) => {
+            diagnostic(
+                report,
+                &relative,
+                DiagnosticCode::Filesystem,
+                "cannot inspect filesystem entry",
+            );
+            return None;
+        }
+    };
+    Some((relative, kind))
+}
+
+fn descend(
+    directory: &Dir,
+    relative: PathBuf,
+    stack: &mut Vec<(PathBuf, ReadDir)>,
+    report: &mut ScanReport,
+) {
+    if relative.file_name().is_some_and(ignored_directory) {
+        return;
+    }
+    if stack.len() >= MAX_DEPTH {
+        diagnostic(
+            report,
+            &relative,
+            DiagnosticCode::Limit,
+            "depth limit exceeded (64); scan a smaller directory",
+        );
+        return;
+    }
+    // Every lookup is relative to the original capability, including after renames.
+    match directory.read_dir(&relative) {
+        Ok(entries) => stack.push((relative, entries)),
+        Err(_) => diagnostic(
+            report,
+            &relative,
+            DiagnosticCode::Filesystem,
+            "cannot traverse directory within scan boundary",
+        ),
+    }
+}
+
+fn selected_manifest(
+    path: &Path,
+    options: ScanOptions,
+    excluded: &mut impl FnMut(PathBuf),
+) -> Option<Ecosystem> {
+    match path.file_name()?.to_str()? {
+        "pyproject.toml" if options.python => Some(Ecosystem::Python),
+        "package.json" if options.npm => Some(Ecosystem::Npm),
+        "pyproject.toml" | "package.json" => {
+            excluded(path.to_owned());
+            None
+        }
+        _ => None,
+    }
+}
+
+fn parse_file(
+    directory: &Dir,
+    relative: PathBuf,
+    ecosystem: Ecosystem,
+    report: &mut ScanReport,
+    observe: &mut impl FnMut(&Path, &str),
+) {
+    report.manifests.push(relative.clone());
+    tracing::debug!(manifest = ?relative, "parsing dependency manifest");
+    match read_manifest(directory, &relative) {
+        Ok(contents) => {
+            observe(&relative, &contents);
+            match ecosystem {
+                Ecosystem::Python => python::parse_manifest(&contents, &relative, report),
+                Ecosystem::Npm => npm::parse_manifest(&contents, &relative, report),
+            }
+        }
+        Err((code, message)) => diagnostic(report, &relative, code, message),
+    }
 }
 
 fn ignored_directory(name: &std::ffi::OsStr) -> bool {

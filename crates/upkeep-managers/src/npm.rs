@@ -57,76 +57,90 @@ pub(super) fn parse_manifest(contents: &str, path: &Path, report: &mut ScanRepor
                 );
                 return;
             }
-            let Some(requirement) = value.as_str() else {
-                diagnostic(
-                    report,
-                    path,
-                    DiagnosticCode::InvalidDependency,
-                    &format!("{group} contains a non-string dependency value"),
-                );
-                continue;
-            };
-            if name.len() + requirement.len() > MAX_REQUIREMENT_BYTES {
-                diagnostic(
-                    report,
-                    path,
-                    DiagnosticCode::Limit,
-                    "npm dependency exceeds the 4 KiB requirement limit",
-                );
-                continue;
-            }
-            if !valid_name(name) {
-                diagnostic(
-                    report,
-                    path,
-                    DiagnosticCode::InvalidDependency,
-                    &format!("{group} contains an invalid npm package name"),
-                );
-                continue;
-            }
-            let range = requirement.trim();
-            // npm treats an empty dependency value as unconstrained (equivalent to *).
-            if !range.is_empty() && node_semver::Range::parse(range).is_err() {
-                // Keep URL credentials and malformed declarations out of diagnostics.
-                let unsupported = range.contains([':', '/'])
-                    || range.starts_with("git@")
-                    || (range.starts_with(|c: char| c.is_ascii_alphabetic())
-                        && range
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')));
-                let (code, message) = if unsupported {
-                    (
-                        DiagnosticCode::Unsupported,
-                        "tags, aliases, Git/URL/file references and workspace protocols are not supported",
-                    )
-                } else {
-                    (
-                        DiagnosticCode::InvalidDependency,
-                        "invalid npm version range",
-                    )
-                };
-                diagnostic(
-                    report,
-                    path,
-                    code,
-                    &format!("{group} entry for {name}: {message}"),
-                );
-                continue;
-            }
-            report.dependencies.push(Dependency {
-                manifest: path.to_owned(),
-                group: group.to_owned(),
-                name: name.clone(),
-                ecosystem: Ecosystem::Npm,
-                requirement: requirement.to_owned(),
-                constraint: if range.is_empty() {
-                    None
-                } else {
-                    Some(range.to_owned())
-                },
-            });
+            parse_dependency(path, group, name, value, report);
         }
     }
+}
+
+fn parse_dependency(
+    path: &Path,
+    group: &str,
+    name: &str,
+    value: &serde_json::Value,
+    report: &mut ScanReport,
+) {
+    let Some(requirement) = value.as_str() else {
+        diagnostic(
+            report,
+            path,
+            DiagnosticCode::InvalidDependency,
+            &format!("{group} contains a non-string dependency value"),
+        );
+        return;
+    };
+    if name.len() + requirement.len() > MAX_REQUIREMENT_BYTES {
+        diagnostic(
+            report,
+            path,
+            DiagnosticCode::Limit,
+            "npm dependency exceeds the 4 KiB requirement limit",
+        );
+        return;
+    }
+    if !valid_name(name) {
+        diagnostic(
+            report,
+            path,
+            DiagnosticCode::InvalidDependency,
+            &format!("{group} contains an invalid npm package name"),
+        );
+        return;
+    }
+    let range = requirement.trim();
+    // npm treats an empty dependency value as unconstrained (equivalent to *).
+    if !range.is_empty() && node_semver::Range::parse(range).is_err() {
+        // Keep URL credentials and malformed declarations out of diagnostics.
+        let unsupported = unsupported_source(range);
+        let (code, message) = if unsupported {
+            (
+                DiagnosticCode::Unsupported,
+                "tags, aliases, Git/URL/file references and workspace protocols are not supported",
+            )
+        } else {
+            (
+                DiagnosticCode::InvalidDependency,
+                "invalid npm version range",
+            )
+        };
+        diagnostic(
+            report,
+            path,
+            code,
+            &format!("{group} entry for {name}: {message}"),
+        );
+        return;
+    }
+    report.dependencies.push(Dependency {
+        manifest: path.to_owned(),
+        group: group.to_owned(),
+        name: name.to_owned(),
+        ecosystem: Ecosystem::Npm,
+        requirement: requirement.to_owned(),
+        constraint: if range.is_empty() {
+            None
+        } else {
+            Some(range.to_owned())
+        },
+    });
+}
+
+fn unsupported_source(range: &str) -> bool {
+    range.contains([':', '/'])
+        || range.starts_with("git@")
+        || (range.starts_with(|c: char| c.is_ascii_alphabetic())
+            && range
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
