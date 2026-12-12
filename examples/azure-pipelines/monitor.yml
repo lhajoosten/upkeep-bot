@@ -15,9 +15,11 @@ resources:
       name: lhajoosten/upkeep-bot
       endpoint: upkeep-provider-github-app
       # Exact provider commit containing the report-only job.
-      ref: 38088a08aa6e8293669c5f48b4a6427908045b53
+      ref: 74842b40a6a92f6c71654c9c0b6a3ff5e4738c96
 
 jobs:
   - template: /examples/azure-pipelines/templates/monitor.yml@upkeep
     parameters:
       repositoryId: '00000000-0000-0000-0000-000000000000'
+      # For private pulls, authorize a read-only Docker Registry connection.
+      # registryServiceConnection: upkeep-ghcr-read

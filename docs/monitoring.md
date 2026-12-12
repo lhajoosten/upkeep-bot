@@ -23,7 +23,7 @@ A successful or partial summary includes the plan, input digests, evaluated time
 
 A public GitHub repository can have a private GHCR package. An anonymous pull can return `unauthorized` and leave `stage: pull` in the failed monitoring summary. For private images, configure a Docker Registry service connection for `https://ghcr.io` with package read access only. Restrict its use to the trusted pipeline and protected branches. The GitHub App connection for fetching templates is separate.
 
-Pin a provider revision containing the optional `registryServiceConnection` parameter before adding it alongside `repositoryId` in the caller. The example caller currently pins the earlier anonymous template.
+Pin a provider revision containing the optional `registryServiceConnection` parameter before adding it alongside `repositoryId` in the caller. The example caller pins a compatible template and leaves the connection commented out.
 
 ```yaml
     parameters:

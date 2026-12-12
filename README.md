@@ -15,7 +15,7 @@ Run this in the repository you want to inspect. Docker needs access to GHCR to p
 ```sh
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  ghcr.io/lhajoosten/upkeep-bot:v0.4.2 scan --format json
+  ghcr.io/lhajoosten/upkeep-bot:v0.5.1 scan --format json
 ```
 
 Look for `manifests`, `dependencies` and `diagnostics`. To see installed versions, replace `scan --format json` with `inventory`. Exit code **4** means coverage is incomplete. Check the diagnostics before acting on the results.
