@@ -11,7 +11,7 @@ The CLI composes configuration validation and local Python and TypeScript/npm di
 | `upkeep-edit` | Minimal edits of verified declarations in memory |
 | `upkeep-registry` | Bounded registry reads, PyPI/npm release decoding and release-age evidence |
 
-The CLI depends on config, core, managers and registry. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
+The CLI depends on config, core, managers, edit and registry. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
 
 Discovery extracts Python `pyproject.toml` dependencies and npm `package.json` dependency sections used by TypeScript/JavaScript projects. Registry queries, manifest edits, and Azure DevOps pull requests remain outside that goal.
 
@@ -21,7 +21,7 @@ Discovery flow: open root as a cap-std directory capability → bounded streamin
 
 Diagnostics retain partial results but mark discovery incomplete (exit 4). Completed scans of unchanged trees are deterministic. Aborted scans may retain different subsets depending on enumeration order. This is not a filesystem snapshot; mounts and hardlinks already reachable under the root remain reachable. Relative UTF-8 paths keep reports portable.
 
-No trait hierarchy or async runtime is required for these local adapters. Future registry/platform adapters remain separate from the domain. Update classification needs ecosystem-aware release models in a later slice.
+No trait hierarchy or async runtime is required for these local adapters. Registry adapters live in upkeep-registry. Platform adapters live in upkeep-cli. Planning uses ecosystem-specific versions and update policies. See the [operational assessment](operational-readiness.md) for trust boundaries and verification gaps.
 
 `python.rs` and `npm.rs` implement concrete adapters behind the same traversal/report flow. node-semver validates npm ranges while preserving their original text; it is not used for Python. Scanning nested package.json files does not require interpreting workspace globs or running package-manager scripts. A second parser still needs no dynamic dispatch or generic manager hierarchy.
 
