@@ -15,7 +15,9 @@ mod pr_context;
 mod prepare;
 mod release_evidence;
 mod resolver;
+mod runtime;
 mod tls;
+mod workflow_pins;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -45,6 +47,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Discover reusable workflow and Azure template pins or preview one verified edit.
+    WorkflowPins(workflow_pins::Args),
     /// Verify pnpm workspace references and locked importers, including nested packages.
     PnpmInventory {
         /// Directory containing pnpm-workspace.yaml and pnpm-lock.yaml.
@@ -102,6 +106,8 @@ enum DeliveryCommand {
 
 #[derive(Subcommand)]
 enum LocalCommand {
+    /// Verify a trusted Dockerfile patch, runtime scans and risk policy offline.
+    PrepareRuntime(runtime::Args),
     /// Collect public GitHub releases and changelog headings from approved sources.
     CollectReleases(release_evidence::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
@@ -181,6 +187,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::WorkflowPins(args) => workflow_pins::run(args),
         Command::PnpmInventory { path } => pnpm::inventory(&path),
         Command::PnpmEdit(args) => pnpm::edit(args),
         Command::PnpmPrepare(args) => pnpm::prepare_workspace(args),
@@ -238,21 +245,14 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
 
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
+        LocalCommand::PrepareRuntime(args) => runtime::run(args),
         LocalCommand::CollectReleases(args) => release_evidence::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),
         LocalCommand::Monitor(args) => monitor::run(args, config),
         LocalCommand::Plan(args) => plan::run(args, config),
         LocalCommand::Inventory { path } => inventory(&path, config.as_deref()),
         LocalCommand::Inspect(args) => inspect::run(args, config),
-        LocalCommand::Init { force } => {
-            if config.is_some() {
-                return Err(Failure::new(
-                    2,
-                    "init writes ./upkeep.yaml; --config is supported by check and scan",
-                ));
-            }
-            init(force)
-        }
+        LocalCommand::Init { force } => init(force, config.as_deref()),
         LocalCommand::Check => {
             let path = config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
             read_config(&path, false)?;
@@ -402,7 +402,18 @@ fn config_snapshot(path: &Path, allow_missing: bool) -> Result<(Config, String),
     ))
 }
 
-fn init(force: bool) -> Result<(), Failure> {
+fn init(force: bool, config: Option<&Path>) -> Result<(), Failure> {
+    if config.is_some() {
+        return Err(Failure::new(
+            2,
+            "init writes ./upkeep.yaml; --config is supported by check and scan",
+        ));
+    }
+
+    write_default_config(force)
+}
+
+fn write_default_config(force: bool) -> Result<(), Failure> {
     let path = Path::new("upkeep.yaml");
     let fail = |error: io::Error| {
         Failure::new(

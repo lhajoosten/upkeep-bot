@@ -69,6 +69,8 @@ jobs:
         run: python3 -B scripts/check-azure-scheduled-advisories.py --cli target/release/upkeep
       - name: Replay Azure iteration inspection
         run: python3 scripts/check-azure-iteration-status.py target/release/upkeep
+      - name: Replay Dockerfile runtime verification and Azure publication
+        run: python3 -B scripts/check-runtime-drafts.py target/release/upkeep
       - name: Replay Azure active receipt
         run: python3 -B scripts/check-azure-active-receipt.py target/release/upkeep
       - name: Replay Azure publication capacity

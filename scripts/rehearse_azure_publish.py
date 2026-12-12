@@ -10,7 +10,7 @@ import threading
 import urllib.parse
 
 
-def publish(image, directory, repo, target, draft, patch, focused_ordinary=False, native_cli=None):
+def publish(image, directory, repo, target, draft, patch, focused_ordinary=False, runtime_cli=None, native_cli=None):
     bot = "2b311f22-6cf8-409a-8668-680d1e81d3cd"
     base = draft["expected_base"]
     source = draft["pull_request"]["sourceRefName"]
@@ -34,6 +34,9 @@ def publish(image, directory, repo, target, draft, patch, focused_ordinary=False
     detail_requests = []
     launches = 0
     report = json.loads((directory / "prepared.json").read_text())
+
+    if runtime_cli:
+        report["files"] = {"Dockerfile": {"after": report["after"]["dockerfile_sha256"]}}
 
     class Azure(http.server.BaseHTTPRequestHandler):
         def reply(self, data, status=200):
@@ -191,6 +194,29 @@ def publish(image, directory, repo, target, draft, patch, focused_ordinary=False
         nonlocal launches
         launches += 1
         return subprocess.run([*args, *extra], env=env, capture_output=True, text=True)
+
+    def runtime_publication():
+        evidence = directory / "prepared.json"
+        saved = evidence.read_bytes()
+        evidence.write_bytes(saved.replace(b'"cleared"', b'"altered"', 1))
+        stale = invoke()
+        assert stale.returncode == 5 and "differs from replayed evidence" in stale.stderr, stale.stderr
+        assert requests == [] and state["writes"] == []
+        evidence.write_bytes(saved)
+        interrupted = invoke()
+        assert interrupted.returncode == 5 and "503" in interrupted.stderr, interrupted.stderr
+        for expected in ("created", "unchanged"):
+            result = invoke()
+            assert result.returncode == 0, result.stderr
+            assert json.loads(result.stdout)["result"] == expected
+        assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
+        state["pr"]["description"] = "missing risk notice"
+        changed = invoke()
+        assert changed.returncode == 5 and "description" in changed.stderr, changed.stderr
+        args[1] = "azure-preview"
+        altered = invoke("--verify-active", "17")
+        assert altered.returncode == 5 and "description" in altered.stderr, altered.stderr
+        assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
 
     def ordinary_publication():
         nonlocal target_head
@@ -538,7 +564,13 @@ def publish(image, directory, repo, target, draft, patch, focused_ordinary=False
                      UPKEEP_AZURE_TARGET_REF="refs/heads/main")
             settings = json.loads(target.read_text())
             settings.pop("rollout", None)
-            if native_cli is not None:
+            if runtime_cli:
+                args = [runtime_cli, "azure-publish", "--path", repo, "--target", target,
+                        "--runtime-evidence", directory, "--report", directory / "prepared.json",
+                        "--patch", patch, "--replay-port", str(server.server_port)]
+                runtime_publication()
+                return
+            elif native_cli is not None:
                 args = [native_cli, "azure-publish", "--path", repo, "--target", target,
                         "--report", directory / "prepared.json", "--patch", patch,
                         "--replay-port", str(server.server_port)]

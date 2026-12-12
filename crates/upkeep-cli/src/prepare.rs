@@ -15,6 +15,8 @@ use upkeep_core::{Dependency, Ecosystem, planning::same_declaration};
 
 mod azure_run;
 mod private_python;
+mod transitive;
+use super::advisories::leaf;
 pub(super) use azure_run::{RunArgs, prepare_run};
 use upkeep_edit::{constrain_npm, constrain_python, restore_npm_range, update_pin};
 
@@ -268,6 +270,7 @@ fn preparation_report(
         let updates = report_members(projects);
         let files = file_evidence(&updates, &plan.input_sha256, scratch, args.delivery_report)?;
         let report = super::pr_context::Prepared {
+            runtime: false,
             security,
             schema_version: 1,
             files,
@@ -377,7 +380,12 @@ fn verify_routes<'a>(
     routing_config: &'a upkeep_config::Config,
     policy: &'a super::feeds::Feeds,
 ) -> Result<Routes<'a>, Failure> {
-    let npm_provenance = if routing_config.has_private_feeds("npm")
+    let needs_proof = routing_config.has_private_feeds("npm")
+        || projects
+            .values()
+            .flatten()
+            .any(|change| leaf::selected(change.dep));
+    let npm_provenance = if needs_proof
         && projects
             .values()
             .flatten()
@@ -903,19 +911,19 @@ fn prepare_project(
         verified_inputs(manifest, lockname, root, hashes, routes, changes)?;
     let isolated = tempfile::tempdir().map_err(|_| fail("cannot create isolated project"))?;
     let work = isolated.path();
-    stage_input(work, filename, &original)?;
-    stage_input(work, lockname, &original_lock)?;
-    let initial = inventory(work)?;
-    let edited = edit_manifest(&original, &initial, changes, ecosystem)?;
     let project = ResolverProject {
         work,
         filename,
         lockname,
         ecosystem,
     };
-    let dir = project.resolve_changes(&edited, changes, resolver_inputs, routes)?;
-    verify_inventory(&initial, &inventory(work)?, changes, ecosystem)?;
+    let seed = transitive::seed(&original, &original_lock, changes, routes.npm)?;
+    let (initial, direct) = project.stage(&original, &original_lock, changes, seed.as_ref())?;
+    let edited = edit_manifest(&original, &initial, direct, ecosystem)?;
+    let dir = project.resolve_changes(&edited, direct, resolver_inputs, routes)?;
+    verify_inventory(&initial, &inventory(work)?, direct, ecosystem)?;
     let final_lock = verified_lock(&dir, lockname, routes, &edited, changes[0].target)?;
+    transitive::verify(seed, &final_lock)?;
     stage_patch(
         scratch,
         manifest,
@@ -1048,6 +1056,25 @@ struct ResolverProject<'a> {
     ecosystem: Ecosystem,
 }
 impl ResolverProject<'_> {
+    fn stage<'a>(
+        self,
+        original: &str,
+        lock: &str,
+        changes: &'a [Change<'a>],
+        seed: Option<&serde_json::Value>,
+    ) -> Result<(upkeep_core::Inventory, &'a [Change<'a>]), Failure> {
+        stage_input(self.work, self.filename, original)?;
+        stage_input(self.work, self.lockname, lock)?;
+        let initial = inventory(self.work)?;
+        if let Some(tree) = seed {
+            stage_input(self.work, self.lockname, &tree.to_string())?;
+            // The seeded lock already contains the only selected leaf. npm must
+            // accept it as-is without temporarily pinning a direct dependency.
+            return Ok((initial, &[]));
+        }
+        Ok((initial, changes))
+    }
+
     fn resolve_changes(
         self,
         edited: &str,

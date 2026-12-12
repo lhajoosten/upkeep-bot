@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod collect;
+mod links;
 pub use collect::{CollectError, collect};
+pub use links::Candidate;
 
 #[derive(Deserialize)]
 struct Release {
@@ -56,6 +58,8 @@ struct Evidence {
     // Only changelogs carry a commit. Tags are linked to GitHub's published release.
     commit: Option<String>,
     entries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lines: Vec<u32>,
     rejected: usize,
 }
 
@@ -67,7 +71,15 @@ impl Evidence {
                 changelog_path(path).is_some() && valid_sha(sha) && self.entries.len() <= 512
             }
         };
-        valid_source && self.entries.iter().all(|s| valid_tag(s))
+        valid_source && self.valid_lines() && self.entries.iter().all(|s| valid_tag(s))
+    }
+
+    fn valid_lines(&self) -> bool {
+        self.lines.is_empty()
+            || (self.commit.is_some()
+                && self.lines.len() == self.entries.len()
+                && self.lines.iter().all(|line| (1..=MAX_LINE).contains(line))
+                && self.lines.windows(2).all(|pair| pair[0] < pair[1]))
     }
 }
 
@@ -76,6 +88,7 @@ impl Evidence {
 pub struct Releases {
     tags: BTreeSet<String>,
     changes: BTreeMap<String, Evidence>,
+    alternatives: bool,
 }
 
 impl Releases {
@@ -111,58 +124,9 @@ impl Releases {
         Ok(index)
     }
 
-    /// Require exactly one matching tag. A workspace member must be named explicitly.
-    pub(crate) fn lookup(
-        &self,
-        repository: &str,
-        package: &str,
-        version: &str,
-        directory: Option<&serde_json::Value>,
-    ) -> Option<String> {
-        if self.tags.is_empty() && self.changes.is_empty() {
-            return None;
-        }
-        let repo = repository
-            .strip_prefix("https://github.com/")?
-            .trim_end_matches('/');
-        let repo = repo.strip_suffix(".git").unwrap_or(repo);
-        if !valid_repo(repo) || !valid_package(package) || !stable(version) {
-            return None;
-        }
-        let mut tags = vec![format!("{package}@{version}")];
-        if directory.is_none() {
-            tags.extend([version.to_owned(), format!("v{version}")]);
-        }
-        let mut matches = tags
-            .iter()
-            .map(|tag| release_url(repo, tag))
-            .filter(|url| self.tags.contains(url));
-        if let Some(url) = matches.next() {
-            return matches.next().is_none().then_some(url);
-        }
-        self.changelog(repo, directory, &tags)
-    }
-
-    fn changelog(
-        &self,
-        repo: &str,
-        directory: Option<&serde_json::Value>,
-        tags: &[String],
-    ) -> Option<String> {
-        let file = match directory {
-            Some(dir) => format!("{}/CHANGELOG.md", dir.as_str()?),
-            None => "CHANGELOG.md".into(),
-        };
-        let evidence = self.changes.get(&format!("{repo}/{file}"))?;
-        let commit = evidence.commit.as_ref()?;
-        // Never follow an embedded Markdown link. Pin the exact file we inspected.
-        (evidence
-            .entries
-            .iter()
-            .filter(|tag| tags.contains(tag))
-            .count()
-            == 1)
-            .then(|| format!("https://github.com/{repo}/blob/{commit}/{file}"))
+    /// Also retain links for optional disambiguation when no unique default exists.
+    pub fn enable_alternatives(&mut self) {
+        self.alternatives = true;
     }
 }
 
@@ -194,6 +158,26 @@ fn valid_repo(repo: &str) -> bool {
             .is_some_and(|(owner, name)| valid_part(owner) && valid_part(name))
 }
 
+const MAX_LINE: u32 = 2 * 1024 * 1024;
+const CHANGELOGS: [&str; 4] = ["CHANGELOG.md", "HISTORY.md", "History.md", "changelog.md"];
+
+pub(crate) fn anchored_link(link: &str) -> bool {
+    let Some((base, line)) = link.split_once("#L") else {
+        return false;
+    };
+    let Some(path) = base.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let [owner, name, "blob", commit, file] = path.splitn(5, '/').collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    valid_sha(commit)
+        && changelog_path(&format!("{owner}/{name}/{file}")).is_some()
+        && line
+            .parse::<u32>()
+            .is_ok_and(|n| n <= MAX_LINE && n > 0 && n.to_string() == line)
+}
+
 fn changelog_path(path: &str) -> Option<(&str, &str)> {
     let (owner, rest) = path.split_once('/')?;
     let (name, file) = rest.split_once('/')?;
@@ -201,7 +185,7 @@ fn changelog_path(path: &str) -> Option<(&str, &str)> {
     (path.len() <= 512
         && valid_repo(repo)
         && file.split('/').all(valid_part)
-        && file.rsplit('/').next() == Some("CHANGELOG.md"))
+        && CHANGELOGS.contains(&file.rsplit('/').next()?))
     .then_some((repo, file))
 }
 
@@ -216,5 +200,52 @@ fn valid_tag(tag: &str) -> bool {
             package.len() <= 214 && valid_package(package) && stable(version)
         }
         None => stable(tag.strip_prefix('v').unwrap_or(tag)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_pinned_changelog_can_carry_a_numeric_line() {
+        let commit = "f".repeat(40);
+        let url = format!("https://github.com/acme/blob/blob/{commit}/src/History.md#L88");
+        assert_eq!(crate::review_link(&url), Some(url.clone()));
+        assert!(crate::source_link(Some(&url)).is_none());
+        for invalid in [
+            url.replace(&commit, "HEAD"),
+            url.replace("History", "README"),
+            url.replace("/src/", "/../"),
+            url.replace("github.com", "user@github.com"),
+            url.replace("github.com", "github.com.bad"),
+            url.replace("#L", "?q#L"),
+            url.replace("88", "0"),
+            url.replace("88", "+1"),
+            url.replace("88", "08"),
+            url.replace("88", "88#L9"),
+        ] {
+            assert_eq!(crate::review_link(&invalid), None);
+        }
+    }
+
+    #[test]
+    fn positions_require_an_ordered_line_per_heading() {
+        let mut file = Evidence {
+            commit: Some("f".repeat(40)),
+            entries: vec!["1.2.3".into(), "1.2.2".into()],
+            lines: vec![4, 7],
+            rejected: 0,
+        };
+        assert!(file.valid_lines());
+        for lines in [
+            vec![0, 7],
+            vec![8, 7],
+            vec![4, 4],
+            vec![7],
+            vec![4, MAX_LINE + 1],
+        ] {
+            file.lines = lines;
+            assert!(!file.valid_lines());
+        }
     }
 }

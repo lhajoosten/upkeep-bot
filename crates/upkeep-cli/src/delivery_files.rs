@@ -65,6 +65,9 @@ fn expected(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
 
 fn registry_paths(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
     let mut paths = BTreeSet::new();
+    if report.runtime {
+        paths.insert(PathBuf::from("Dockerfile"));
+    }
     for member in &report.updates {
         let manifest = &member.declaration.manifest;
         let (name, lock) = match member.declaration.ecosystem {

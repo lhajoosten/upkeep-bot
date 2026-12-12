@@ -126,8 +126,19 @@ fn changed_lockfile_rejects_the_saved_plan_and_preserves_the_checkout() {
 
 #[test]
 fn npm_build_identity_survives_planning_and_preparation() {
+    run_fixture("npm_build_identity.py");
+}
+
+#[test]
+#[cfg(unix)]
+fn npm_transitive_advisory_requires_a_trusted_publication_and_rescan() {
+    run_fixture("npm_leaf.py");
+}
+
+fn run_fixture(name: &str) {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/npm_build_identity.py");
+        .join("tests/fixtures")
+        .join(name);
     let output = Command::new("python3")
         .arg(fixture)
         .arg(env!("CARGO_BIN_EXE_upkeep"))
