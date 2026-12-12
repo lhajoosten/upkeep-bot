@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 node-semver.workspace = true
+regex.workspace = true
 pep508_rs.workspace = true
 serde.workspace = true
 serde_json = {workspace = true, features = ["raw_value"]}

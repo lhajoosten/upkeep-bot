@@ -3,6 +3,8 @@ use std::ops::Range;
 use thiserror::Error;
 use upkeep_core::{Dependency, Ecosystem};
 
+mod dockerfile;
+pub use dockerfile::update_dockerfile;
 mod npm;
 mod python;
 pub use python::constrain_python;

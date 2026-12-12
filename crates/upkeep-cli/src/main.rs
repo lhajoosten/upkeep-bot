@@ -40,6 +40,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read a Dockerfile on stdin and write one explicit pin change to stdout.
+    DockerfileEdit {
+        /// Exact existing image reference or package override.
+        #[arg(long)]
+        from: String,
+        /// Approved replacement for the same image or package.
+        #[arg(long)]
+        to: String,
+    },
     /// Match a Trivy filesystem vulnerability report to installed dependencies.
     Advisories(advisories::Args),
     /// Run an offline vulnerability scan using a locally installed immutable image.
@@ -150,11 +159,31 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
         Command::Delivery(command) => run_delivery(command, cli.config),
         Command::Local(command) => run_local(command, cli.config),
     }
+}
+
+fn dockerfile_edit(from: &str, to: &str) -> Result<(), Failure> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut source = String::new();
+    let bytes = io::stdin()
+        .lock()
+        .take(LIMIT + 1)
+        .read_to_string(&mut source)
+        .map_err(|_| Failure::new(5, "expected a UTF-8 Dockerfile on stdin"))?;
+    if bytes as u64 > LIMIT {
+        return Err(Failure::new(5, "Dockerfile exceeds 1 MiB"));
+    }
+    let edited = upkeep_edit::update_dockerfile(&source, from, to)
+        .map_err(|error| Failure::new(5, error.to_string()))?;
+    io::stdout()
+        .lock()
+        .write_all(edited.as_bytes())
+        .map_err(|_| Failure::new(5, "could not write edited Dockerfile"))
 }
 
 fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(), Failure> {
