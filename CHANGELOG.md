@@ -2,6 +2,18 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.4.2
+
+### 🐛 Fixes
+
+- retry throttled reads within one deadline ([#107](https://github.com/lhajoosten/upkeep-bot/pull/107)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- require Lint Gate v0.5.0 analysis in quality ([#105](https://github.com/lhajoosten/upkeep-bot/pull/105)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.4.1...v0.4.2](https://github.com/lhajoosten/upkeep-bot/compare/v0.4.1...v0.4.2)
+
 ## v0.4.1
 
 ### 🐛 Fixes

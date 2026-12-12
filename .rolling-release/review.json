@@ -4,42 +4,36 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "5e47b9d27b17e4c0b37535421e1e144e85c914b4",
-  "source": "540b1de1112060395ee1e21496c3a170fb077aa1",
-  "previousVersion": "0.4.0",
+  "baseline": "c79139c47e9f029d559b263e7701e3834962a331",
+  "source": "a0ad7d069abb8f24a286a1b53be3bb22ee7751c9",
+  "previousVersion": "0.4.1",
   "changes": [
     {
-      "number": 92,
-      "title": "chore(ci): pin reusable workflows to sha",
+      "number": 105,
+      "title": "ci: require Lint Gate v0.5.0 analysis in quality",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 96,
-      "title": "fix(deps): update serde_json to 1.0.157",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 104,
-      "title": "ci(release): classify protected pushes with Rolling Release v0.10.2",
+      "number": 107,
+      "title": "fix(azure): retry throttled reads within one deadline",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.1",
+  "version": "0.4.2",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "a84f50f9e5f076c0051d675644a8ce90d738a7834d5fd45722fd0c7b95b6af1b"
+      "sha256": "c88dc7677cb299da55cda7a14f8209a0dfdaee07209c129b229906dc6c3fa81d"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "d237174294e0134f1188b57c5bae4af39b8c644a4038f8a38872a700e3628b85"
+      "sha256": "ab99b81b494ea466b68494107598b9ffb3bc77aa689fb17be93c9eab9591771d"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "6fde70735bf40f65a0fab777f270d35a9871eb4dd8b6a78117b4ae05543f6f1c"
+      "sha256": "ae6ec3ab8f023ea18c8fbb24d0f0c7ddb95a6c2e59f71b70fab202dd75163790"
     }
   ]
 }
