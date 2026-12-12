@@ -31,7 +31,7 @@ upkeep collect-releases --repository npm/node-semver \
 upkeep plan --github-releases "$evidence/releases.json" --format json > "$evidence/plan.json"
 ```
 
-Repeat either option for up to 64 sources. For trusted runners with TLS inspection, pass `--ca-bundle /absolute/path/to/runner.pem` to replace the bundled roots for this collection only. The file must be a regular PEM certificate bundle outside the target checkout (1 MiB maximum). Keep proxy settings under operator control. The anonymous GitHub API client uses TLS, disables redirects, reads at most 2 MiB per response, and allows ten seconds per request within a two-minute collection budget. Each repository requests its first 100 releases. For a changelog the collector first finds the last commit affecting that path, then reads the raw file at that exact commit. No embedded link is fetched. Approved paths use ASCII letters, numbers, underscores, dots and hyphens, with no relative path segments. A changelog must be named `CHANGELOG.md` at the upstream root or in the npm repository directory.
+Repeat either option for up to 64 sources. For trusted runners with TLS inspection, pass `--ca-bundle /absolute/path/to/runner.pem` to replace the bundled roots for this collection only. The file must be a regular PEM certificate bundle outside the target checkout (1 MiB maximum). Keep proxy settings under operator control. The anonymous GitHub API client uses TLS, disables redirects, reads at most 2 MiB per response, and allows ten seconds per request within a two-minute collection budget. Each repository requests its first 100 releases. For a changelog the collector first finds the last commit affecting that path, then reads the raw file at that exact commit. No embedded link is fetched. Approved paths use ASCII letters, numbers, underscores, dots and hyphens, with no relative path segments. Choose `CHANGELOG.md`, `HISTORY.md`, `History.md` or `changelog.md` at the upstream root or in the npm repository directory. Repeat `--changelog` for alternative names when needed.
 
 HTTP 403, 429, a Retry-After header or an exhausted GitHub quota stops further requests. A partial collection exits 4 and still writes valid JSON. Inspect `rate_limited` and `unavailable`. Wait for the upstream quota to reset before resuming. Pass the previous file with `--cache` and repeat the same approved options to request only missing sources. Write to a **different file** to avoid shell truncation. Cached sources have no automatic expiration. Omit the cache to refresh. Keep the original with its plan outside the target checkout.
 
@@ -42,9 +42,31 @@ upkeep collect-releases --repository npm/node-semver \
 
 Offline collection never requests missing sources. It can also import a legacy array of GitHub Releases records, up to 100 per approved repository. Empty pages cannot be identified in a legacy array. Use the resulting snapshot or a legacy array with `plan` or `monitor` via `--github-releases`. The 8 MiB file limit applies. For fully offline planning supply recorded registry metadata via `--stdin` as well. Private feeds never match this evidence.
 
-A registry-supplied valid changelog URL takes precedence. Otherwise the target version must identify the same HTTPS GitHub repository. The matcher accepts a single published stable tag such as `1.2.3`, `v1.2.3` or `package@1.2.3`. Ambiguous tags produce no link. With no tag match, one exact heading in the approved changelog can supply a commit-pinned file link. The supported headings start with one to three hashes and a space, followed by a tag, optionally bracketed and optionally followed by a date as in `## [1.2.3] - 2026-01-31`. Release Please headings with a valid parenthesized date and a same-repository GitHub compare link ending in the exact version also qualify. Duplicate headings, arbitrary Markdown links and prose do not qualify. Only the package-qualified form qualifies for a repository member, and its changelog must match its declared directory. Collection stores up to 512 qualifying headings per file. It counts rejected published tags and unsupported numeric headings per source in `rejected`. These counts describe the source records, separately from absent metadata or links omitted for PR length.
+A registry-supplied valid changelog URL takes precedence. Otherwise the target version must identify the approved GitHub repository through HTTPS, Git-prefixed HTTPS or the exact legacy metadata spelling `git://github.com/owner/repo.git`. That last form identifies a repository only. Upkeep never opens a Git transport.
+
+The matcher prefers a single published stable tag such as `1.2.3`, `v1.2.3` or `package@1.2.3`. With no matching release, it tries one exact heading in `CHANGELOG.md`, then one unambiguous alternative file. Only package-qualified tags and headings qualify for repository members and the file must match the declared directory. Ambiguous results remain empty by default.
+
+Headings may use one to three hashes or a Setext underline. Examples include `## [1.2.3] - 2026-01-31`, `1.2.3 / 2026-01-31` with an underline, and `### v1.2.3 (January 31, 2026)`. Linked headings must name a canonical release or compare URL in the approved repository ending in the exact version. Duplicate headings, arbitrary Markdown links and prose do not qualify. Upkeep constructs a commit-pinned file URL with a numeric line anchor from the observed heading. Version 1 snapshots can include a `lines` array of one-based positions alongside `entries`. Upgrade readers before collecting new snapshots. Old snapshots without positions retain whole-file links.
+
+Collection stores up to 512 qualifying headings per file. It counts rejected published tags and unsupported numeric headings per source in `rejected`. These counts describe the source records, separately from absent metadata or links omitted for PR length.
 
 A match establishes a reference within trusted evidence. It does not authenticate the snapshot, establish package ownership, check the entire Markdown grammar or guarantee that release text is present.
+
+### Optional Foundry link selection
+
+When multiple verified candidates remain for a missing public npm link, trusted runners can opt in during `plan` or `monitor`. Use a protected Foundry resource and deployment with JSON output and low reasoning effort. Inference may incur charges. Use an identity with inference access and the [runner trust settings](#restricted-runners).
+
+```sh
+set +x
+token=$(az account get-access-token --resource https://cognitiveservices.azure.com/ --query accessToken -o tsv)
+UPKEEP_FOUNDRY_TOKEN="$token" upkeep plan --format json \
+  --github-releases "$evidence/releases.json" --ai-release-links \
+  --foundry-resource "$FOUNDRY_RESOURCE" --foundry-deployment "$FOUNDRY_DEPLOYMENT" \
+  > "$evidence/plan.json"
+unset token
+```
+
+At most one request covers up to 16 distinct package and target pairs. Upkeep skips private feeds, policy skips, existing links and updates with fewer than two verified choices. No eligible gaps means no request. The model sees only ordered groups of link categories and flags for package qualification, version prefix and line anchors. It receives no names, versions, URLs, paths or source text. It can select a position in each group or abstain. Rust validates all positions before applying any selection and supplies the URLs locally. Missing credentials, an unavailable service or an invalid answer leave deterministic links intact. Save and reuse the resulting plan for retries. Omit the three Foundry options for offline matching.
 
 ## Large Azure groups
 

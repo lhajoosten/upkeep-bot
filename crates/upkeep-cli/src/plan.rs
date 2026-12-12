@@ -1,4 +1,5 @@
 //! Compose discovery, registry evidence and constraint selection.
+mod links;
 use super::{Failure, Format, advisories, config_snapshot};
 use clap::Args as ClapArgs;
 use jiff::Timestamp;
@@ -40,6 +41,8 @@ pub(super) struct Options {
     /// Trusted GitHub release evidence snapshot for offline public npm release links.
     #[arg(long)]
     github_releases: Option<PathBuf>,
+    #[command(flatten)]
+    links: links::LinkOptions,
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
     #[arg(long)]
     stdin: bool,
@@ -807,9 +810,11 @@ fn build_plan<'a>(
         limit,
         registry_packages: 0,
     };
+    let mut batch = links::Batch::new(&args.links, &mut planner.github);
     let mut entries = Vec::new();
     for deps in grouped_declarations(inventory, args).into_values() {
         // Count each package once, even when the shared lookup failed.
+        let start = entries.len();
         let mut releases_for_package = None;
         for declaration in deps {
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
@@ -835,7 +840,9 @@ fn build_plan<'a>(
                 &mut entries,
             )?;
         }
+        batch.record(&entries[start..], releases_for_package.as_ref());
     }
+    batch.fill(&mut entries, super::foundry::rank);
     entries.sort_by_key(|entry| {
         let rank = match &entry.decision {
             Decision::UpdateCandidate {
