@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
 concurrency:
   group: rust-ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -10,6 +11,13 @@ permissions:
   contents: read
   pull-requests: read
 jobs:
+  title:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: lhajoosten/rolling-release/.github/workflows/pr-title.yml@69a047b289a6f0ae42be24cfb97b1af6bd266b67
+
   complexity:
     permissions:
       contents: read
@@ -139,11 +147,14 @@ jobs:
           python3 -B scripts/check-azure-scheduled-preparation.py --local-image upkeep-candidate:release
 
   quality:
-    needs: [complexity, release-proposal, rust, portable-windows, portable-macos, container]
+    needs: [title, complexity, release-proposal, rust, portable-windows, portable-macos, container]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require title validation on pull requests
+        if: github.event_name == 'pull_request' && needs.title.result != 'success'
+        run: exit 1
       - name: Check required job results
         env:
           PROPOSAL_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'release/next' && github.event.pull_request.head.repo.full_name == github.repository }}
