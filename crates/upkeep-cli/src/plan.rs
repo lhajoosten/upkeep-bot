@@ -1,4 +1,5 @@
 //! Compose discovery, registry evidence and constraint selection.
+mod links;
 use super::{Failure, Format, advisories, config_snapshot};
 use clap::Args as ClapArgs;
 use jiff::Timestamp;
@@ -40,10 +41,12 @@ pub(super) struct Options {
     /// Trusted GitHub release evidence snapshot for offline public npm release links.
     #[arg(long)]
     github_releases: Option<PathBuf>,
+    #[command(flatten)]
+    links: links::LinkOptions,
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
     #[arg(long)]
     stdin: bool,
-    /// Plan only direct updates to versions explicitly reported fixed by a Trivy filesystem scan.
+    /// Plan only updates to versions explicitly reported fixed by a Trivy filesystem scan.
     #[arg(long)]
     trivy_report: Option<PathBuf>,
     /// Include only these manifest groups (repeatable).
@@ -658,9 +661,28 @@ fn npm_evidence(
     })
 }
 
+// A recorded catalog can demonstrate a compatible range, but only a
+// registry-backed plan can authorize seeding a tarball and its integrity.
+fn restrict_leaf(decision: &mut Decision, evidence: Option<&NpmEvidence>, grouped: bool) {
+    if let Decision::UpdateCandidate { policy, .. } = decision
+        && *policy == Action::Propose
+        && (evidence.is_none() || grouped)
+    {
+        *policy = Action::Report;
+    }
+}
+
 impl<'a> Planner<'a> {
     fn npm_routes_sha256(&self) -> Option<String> {
-        if self.config.has_private_feeds("npm") && self.catalog.is_none() {
+        if self.catalog.is_none()
+            && (self.config.has_private_feeds("npm")
+                || self
+                    .inventory
+                    .discovery
+                    .dependencies
+                    .iter()
+                    .any(advisories::leaf::selected))
+        {
             super::feeds::npm_routes_identity(self.config, &self.feed_policy).ok()
         } else {
             None
@@ -736,19 +758,14 @@ impl<'a> Planner<'a> {
                 }],
             }
         };
-        entries.extend(decisions.into_iter().map(|decision| Entry {
-            declaration,
-            feed,
-            python_evidence: match releases_for_package.as_ref() {
-                Some(Ok(Releases::Python(_, evidence))) => evidence.clone(),
-                _ => None,
-            },
-            npm_evidence: if config.has_private_feeds("npm") {
+        entries.extend(decisions.into_iter().map(|mut decision| {
+            let leaf = advisories::leaf::selected(declaration);
+            let npm_evidence = if config.has_private_feeds("npm") || leaf {
                 npm_evidence(name, releases_for_package.as_ref(), &decision)
             } else {
                 None
-            },
-            matched_groups: if matches!(
+            };
+            let matched_groups = if matches!(
                 decision,
                 Decision::UpdateCandidate {
                     policy: Action::Propose,
@@ -758,13 +775,30 @@ impl<'a> Planner<'a> {
                 config.update_groups(manager, name, &manifest)
             } else {
                 Vec::new()
-            },
-            decision,
-            resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
-                lockfile: &r.lockfile,
-                location: &r.location,
-                version: &r.version,
-            }),
+            };
+            if leaf {
+                restrict_leaf(
+                    &mut decision,
+                    npm_evidence.as_ref(),
+                    !matched_groups.is_empty(),
+                );
+            }
+            Entry {
+                declaration,
+                feed,
+                python_evidence: match releases_for_package.as_ref() {
+                    Some(Ok(Releases::Python(_, evidence))) => evidence.clone(),
+                    _ => None,
+                },
+                npm_evidence,
+                matched_groups,
+                decision,
+                resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
+                    lockfile: &r.lockfile,
+                    location: &r.location,
+                    version: &r.version,
+                }),
+            }
         }));
         Ok(())
     }
@@ -790,9 +824,7 @@ fn build_plan<'a>(
     assessment: Option<&advisories::Assessment>,
     limit: Option<u16>,
 ) -> Result<Plan<'a>, Failure> {
-    let targets = assessment
-        .map(advisories::Assessment::direct_fixes)
-        .transpose()?;
+    let targets = assessment.map(advisories::Assessment::fixes).transpose()?;
     let locked = locked_declarations(inventory);
     let catalog = args.stdin.then(catalog).transpose()?;
     let feed_policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
@@ -807,9 +839,11 @@ fn build_plan<'a>(
         limit,
         registry_packages: 0,
     };
+    let mut batch = links::Batch::new(&args.links, &mut planner.github);
     let mut entries = Vec::new();
     for deps in grouped_declarations(inventory, args).into_values() {
         // Count each package once, even when the shared lookup failed.
+        let start = entries.len();
         let mut releases_for_package = None;
         for declaration in deps {
             let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
@@ -835,7 +869,9 @@ fn build_plan<'a>(
                 &mut entries,
             )?;
         }
+        batch.record(&entries[start..], releases_for_package.as_ref());
     }
+    batch.fill(&mut entries, super::foundry::rank);
     entries.sort_by_key(|entry| {
         let rank = match &entry.decision {
             Decision::UpdateCandidate {
@@ -906,7 +942,7 @@ pub(super) fn execute(
         optional,
     )?;
     let base_revision = revision(&args.path);
-    let inventory = upkeep_managers::inventory(
+    let mut inventory = upkeep_managers::inventory(
         &args.path,
         upkeep_managers::ScanOptions {
             python: config.python_enabled(),
@@ -922,6 +958,7 @@ pub(super) fn execute(
         .transpose()?;
     if let Some(scan) = &mut assessment {
         scan.apply_deferrals(&config, now);
+        advisories::leaf::include(&args.path, &mut inventory, scan)?;
     }
 
     let Plan {
