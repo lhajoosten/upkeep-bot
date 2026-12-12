@@ -475,7 +475,7 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
                 .unwrap();
             }
         });
-        let publish = || {
+        let with_options = |options: &[&str]| {
             cargo_bin_cmd!("upkeep")
                 .current_dir(root)
                 .env("UPKEEP_GITHUB_REPOSITORY_ID", "7")
@@ -493,9 +493,11 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
                     "--replay-port",
                     &port,
                 ])
+                .args(options)
                 .output()
                 .unwrap()
         };
+        let publish = || with_options(&[]);
         let first = publish();
         assert!(
             first.status.success(),
@@ -587,7 +589,40 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
             state.8 = false;
             state.7 = true;
         }
-        let created = publish();
+        let resume = || with_options(&["--resume-branch", "receipt"]);
+        let created = if cfg!(unix) {
+            let staged = with_options(&["--stage-branch", "receipt"]);
+            assert!(
+                staged.status.success(),
+                "{}",
+                String::from_utf8_lossy(&staged.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&staged.stdout).unwrap()["observation"]["outcome"],
+                "staged"
+            );
+            assert!(!state.lock().unwrap().1);
+            assert_eq!(publish().status.code(), Some(5));
+
+            let mut changed_group = report.clone();
+            changed_group["update_group"] = json!("new-family");
+            fs::write(root.join("report"), changed_group.to_string()).unwrap();
+            let mismatched = resume();
+            assert_eq!(mismatched.status.code(), Some(5));
+            assert!(String::from_utf8_lossy(&mismatched.stderr).contains("receipt differs"));
+            assert!(!root.join("receipt.sent").exists());
+            fs::write(root.join("report"), report.to_string()).unwrap();
+            state.lock().unwrap().6 = true;
+            assert_eq!(resume().status.code(), Some(5));
+            state.lock().unwrap().6 = false;
+            state.lock().unwrap().9 = true;
+            assert_eq!(resume().status.code(), Some(5));
+            state.lock().unwrap().9 = false;
+            assert!(!root.join("receipt.sent").exists());
+            resume()
+        } else {
+            publish()
+        };
         assert!(
             created.status.success(),
             "{}",
@@ -597,6 +632,13 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
             serde_json::from_slice::<Value>(&created.stdout).unwrap()["observation"]["outcome"],
             "created"
         );
+        if cfg!(unix) {
+            assert!(root.join("receipt.sent").exists());
+            assert!(resume().status.success());
+            state.lock().unwrap().1 = false;
+            assert_eq!(resume().status.code(), Some(5));
+            assert!(!state.lock().unwrap().1);
+        }
         done.store(true, Ordering::Relaxed);
         server.join().unwrap();
     }
