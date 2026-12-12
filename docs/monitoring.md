@@ -19,6 +19,22 @@ A successful or partial summary includes the plan, input digests, evaluated time
 
 ## Azure Pipelines
 
+### Private container pulls
+
+A public GitHub repository can have a private GHCR package. An anonymous pull can return `unauthorized` and leave `stage: pull` in the failed monitoring summary. For private images, configure a Docker Registry service connection for `https://ghcr.io` with package read access only. Restrict its use to the trusted pipeline and protected branches. The GitHub App connection for fetching templates is separate.
+
+Pin a provider revision containing the optional `registryServiceConnection` parameter before adding it alongside `repositoryId` in the caller. The example caller currently pins the earlier anonymous template.
+
+```yaml
+    parameters:
+      repositoryId: '00000000-0000-0000-0000-000000000000'
+      registryServiceConnection: upkeep-ghcr-read
+```
+
+Replace the placeholder GUID and connection name. Azure performs Docker login on the hosted agent and schedules logout even on failure. The container receives no Docker config or registry credential. Omit the parameter for anonymous pulls. A login failure occurs before the report starts, so inspect the Docker task log in that case.
+
+### Schedule and permissions
+
 Copy the [caller](../examples/azure-pipelines/monitor.yml) into the target Azure Repos repository, replace the example repository ID with the target GUID, and authorize its GitHub App service connection for this pipeline only. Scope the Azure Pipelines GitHub App installation to the provider repository. The pipeline uses that connection to read the template; the App requests broader permissions, including write access. [Microsoft GitHub App permissions](https://learn.microsoft.com/en-us/azure/devops/pipelines/repos/github?view=azure-devops#github-app-permissions) The caller pins the protected provider landing commit and uses a root-qualified template path. Select the target branch and schedule in the caller. Review and rehearse a new provider pin before updating it. Hosted Azure template resolution, service connection and authorization have not yet been verified. [Azure Pipelines template repositories](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/templates?view=azure-devops)
 
 Set the protected pipeline variable `UpkeepImage` to the full `ghcr.io/lhajoosten/upkeep-bot@sha256:…` reference for an approved image that contains `upkeep monitor`. The job needs pull access to that image. The runner checks out the repository using its build identity, checks the repository ID and commit, then mounts the checkout read-only into the container. The container receives no Azure token. The separate write-enabled delivery pipeline uses an Entra workload identity service connection. [Azure delivery setup](azure-delivery.md)
