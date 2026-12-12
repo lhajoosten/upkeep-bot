@@ -594,6 +594,78 @@ fn counted_id(pr: &serde_json::Value, repository_id: &str) -> Result<u64, Failur
     Ok(id)
 }
 
+fn historical_id(
+    pr: &serde_json::Value,
+    source: &str,
+    base: &str,
+    bot: &str,
+    ids: &mut std::collections::HashSet<u64>,
+) -> Result<u64, Failure> {
+    if pr["sourceRefName"] != source
+        || pr["targetRefName"] != base
+        || !pr
+            .pointer("/createdBy/id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case(bot))
+    {
+        return Err(Failure::new(
+            5,
+            "existing Azure pull request belongs to another identity or target",
+        ));
+    }
+    if pr.get("forkSource").is_some_and(|fork| !fork.is_null()) {
+        return Err(Failure::new(
+            5,
+            "Azure pull request history includes a fork",
+        ));
+    }
+    let id = pr["pullRequestId"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
+    if !ids.insert(id) {
+        return Err(Failure::new(5, "ambiguous Azure PR history"));
+    }
+    Ok(id)
+}
+
+fn active_marker(commit: &serde_json::Value) -> Result<(&str, &str, &str), Failure> {
+    let parent = commit_id(commit.pointer("/parents/0"))?;
+    let comment = commit["comment"]
+        .as_str()
+        .filter(|_| commit["commentTruncated"] != true)
+        .map(str::trim_end)
+        .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+    let prefix = format!("Upkeep dependency update\n\nBase: {parent}\nPatch-SHA256: ");
+    let digest = comment
+        .strip_prefix(&prefix)
+        .filter(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        })
+        .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+    Ok((parent, comment, digest))
+}
+
+fn validate_distinct(
+    parent: &str,
+    comment: &str,
+    digest: &str,
+    require_distinct_parent: bool,
+    revision: &str,
+    marker: &str,
+) -> Result<(), Failure> {
+    if (require_distinct_parent && parent.eq_ignore_ascii_case(revision))
+        || comment == marker
+        || digest.is_empty()
+    {
+        return Err(Failure::new(5, "ambiguous Azure PR history"));
+    }
+    Ok(())
+}
+
 impl Remote {
     pub(super) fn new(target: &Target, port: Option<u16>) -> Result<Self, Failure> {
         let (origin, bearer) = match port {
@@ -633,6 +705,7 @@ impl Remote {
     fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Failure> {
         self.get_url(&format!("{}/{}", self.repository, path), "7.1", query)
     }
+
     fn get_url<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -673,6 +746,7 @@ impl Remote {
             attempt += 1;
         }
     }
+
     fn decode<T: DeserializeOwned>(
         mut response: ureq::http::Response<ureq::Body>,
     ) -> Result<T, Failure> {
@@ -1195,14 +1269,7 @@ impl Remote {
         Ok(())
     }
 
-    fn history(
-        &self,
-        source: &str,
-        base: &str,
-        bot: &str,
-        revision: &str,
-        marker: &str,
-    ) -> Result<Option<PriorPull>, Failure> {
+    fn pull_history(&self, source: &str) -> Result<Page<serde_json::Value>, Failure> {
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
             &[
@@ -1218,56 +1285,27 @@ impl Remote {
                 "Azure PR history exceeds the reconciliation limit",
             ));
         }
+        Ok(page)
+    }
+
+    fn history(
+        &self,
+        source: &str,
+        base: &str,
+        bot: &str,
+        revision: &str,
+        marker: &str,
+    ) -> Result<Option<PriorPull>, Failure> {
+        let page = self.pull_history(source)?;
         let mut active = None;
         let mut completed = None;
         let mut ids = std::collections::HashSet::new();
         for pr in page.value {
-            if pr["sourceRefName"] != source
-                || pr["targetRefName"] != base
-                || !pr
-                    .pointer("/createdBy/id")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|id| id.eq_ignore_ascii_case(bot))
-            {
-                return Err(Failure::new(
-                    5,
-                    "existing Azure pull request belongs to another identity or target",
-                ));
-            }
-            if pr.get("forkSource").is_some_and(|fork| !fork.is_null()) {
-                return Err(Failure::new(
-                    5,
-                    "Azure pull request history includes a fork",
-                ));
-            }
-            let id = pr["pullRequestId"]
-                .as_u64()
-                .filter(|id| *id > 0)
-                .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
-            if !ids.insert(id) {
-                return Err(Failure::new(5, "ambiguous Azure PR history"));
-            }
-            match pr["status"].as_str() {
-                Some("active") => {
-                    if active.replace((id, pr)).is_some() {
-                        return Err(Failure::new(5, "ambiguous Azure PR history"));
-                    }
-                }
-                Some("completed") => {
-                    let candidate = self.completed_candidate(&pr, id, revision, marker, bot)?;
-                    if let Some(candidate) = candidate
-                        && completed.replace(candidate).is_some()
-                    {
-                        return Err(Failure::new(5, "ambiguous Azure PR history"));
-                    }
-                }
-                Some("abandoned") => {
-                    return Err(Failure::new(
-                        5,
-                        "Azure update PR was abandoned; review before reopening",
-                    ));
-                }
-                _ => return Err(Failure::new(5, "ambiguous Azure PR history")),
+            let id = historical_id(&pr, source, base, bot, &mut ids)?;
+            if pr["status"] == "active" {
+                record_unique(&mut active, (id, pr))?;
+            } else if let Some(candidate) = self.closed_candidate(&pr, id, revision, marker, bot)? {
+                record_unique(&mut completed, candidate)?;
             }
         }
         if let (Some((_, pr)), Some(_)) = (&active, &completed) {
@@ -1297,29 +1335,21 @@ impl Remote {
             return Err(Failure::new(5, "ambiguous Azure active source evidence"));
         }
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        let parent = commit_id(commit.pointer("/parents/0"))?;
-        let comment = commit["comment"]
-            .as_str()
-            .filter(|_| commit["commentTruncated"] != true)
-            .map(str::trim_end)
-            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
-        let prefix = format!("Upkeep dependency update\n\nBase: {parent}\nPatch-SHA256: ");
-        let digest = comment
-            .strip_prefix(&prefix)
-            .filter(|digest| {
-                digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-            })
-            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
-        if (require_distinct_parent && parent.eq_ignore_ascii_case(revision))
-            || comment == marker
-            || digest.is_empty()
-        {
-            return Err(Failure::new(5, "ambiguous Azure PR history"));
-        }
+        let (parent, comment, digest) = active_marker(&commit)?;
+        validate_distinct(
+            parent,
+            comment,
+            digest,
+            require_distinct_parent,
+            revision,
+            marker,
+        )?;
         self.verify_tip(source, &head, comment, bot, parent)?;
+        self.confirm_active(source, base, id, &head)?;
+        Ok((head, parent.to_owned(), digest.to_owned()))
+    }
+
+    fn confirm_active(&self, source: &str, base: &str, id: u64, head: &str) -> Result<(), Failure> {
         let page: Page<Pull> = self.get(
             "pullrequests",
             &[
@@ -1330,11 +1360,29 @@ impl Remote {
         )?;
         if !matches!(&page.value[..], [current] if current.pull_request_id == id
             && current.source_ref_name == source && current.target_ref_name == base && current.status == "active")
-            || self.head(source)?.as_deref() != Some(&head)
+            || self.head(source)?.as_deref() != Some(head)
         {
             return Err(Failure::new(5, "ambiguous Azure active source evidence"));
         }
-        Ok((head, parent.to_owned(), digest.to_owned()))
+        Ok(())
+    }
+
+    fn closed_candidate(
+        &self,
+        pr: &serde_json::Value,
+        id: u64,
+        revision: &str,
+        marker: &str,
+        bot: &str,
+    ) -> Result<Option<PriorPull>, Failure> {
+        match pr["status"].as_str() {
+            Some("completed") => self.completed_candidate(pr, id, revision, marker, bot),
+            Some("abandoned") => Err(Failure::new(
+                5,
+                "Azure update PR was abandoned; review before reopening",
+            )),
+            _ => Err(Failure::new(5, "ambiguous Azure PR history")),
+        }
     }
 
     fn completed_candidate(
@@ -1899,7 +1947,7 @@ impl Remote {
         report: &super::pr_context::Prepared,
         draft: &serde_json::Value,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
-        mut guard: Option<&mut Guard<'_>>,
+        guard: Option<&mut Guard<'_>>,
     ) -> Result<serde_json::Value, Failure> {
         self.assert_bot(bot)?;
         self.verify_files(report, None)?;
@@ -1907,160 +1955,310 @@ impl Remote {
             "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
             report.base_revision, report.patch_sha256
         );
-        let history = || self.history(source, base, bot, &report.base_revision, &marker);
-        let receipt = |pr: &PriorPull| -> Option<Result<serde_json::Value, Failure>> {
-            let PriorPull::Completed { id, head, merge } = pr else {
-                return None;
-            };
-            Some((|| {
-                if report.security.is_some() {
-                    self.verify_advisory_pr(*id, source, base, bot, "completed", draft)?;
-                }
-                self.verify_files(report, Some(merge))?;
-                Ok(serde_json::json!({
-                    "mode":"publish", "result":"completed", "pull_request_id":id,
-                    "base":report.base_revision, "source_ref":source, "source_head":head, "merge_commit":merge
-                }))
-            })())
+        let publication = Publication {
+            remote: self,
+            base,
+            bot,
+            source,
+            report,
+            draft,
+            marker,
         };
-        let pr = history()?;
-        if let Some(done) = pr.as_ref().and_then(receipt) {
-            return done;
+        publication.run(changes, guard)
+    }
+}
+
+// One immutable proposal binds every verification and write to the same target.
+// Only the optional coordination guard changes while the proposal is reconciled.
+struct Publication<'a> {
+    remote: &'a Remote,
+    base: &'a str,
+    bot: &'a str,
+    source: &'a str,
+    report: &'a super::pr_context::Prepared,
+    draft: &'a serde_json::Value,
+    marker: String,
+}
+
+impl Publication<'_> {
+    fn history(&self) -> Result<Option<PriorPull>, Failure> {
+        self.remote.history(
+            self.source,
+            self.base,
+            self.bot,
+            &self.report.base_revision,
+            &self.marker,
+        )
+    }
+
+    fn completed_receipt(
+        &self,
+        pr: Option<&PriorPull>,
+    ) -> Result<Option<serde_json::Value>, Failure> {
+        let Some(PriorPull::Completed { id, head, merge }) = pr else {
+            return Ok(None);
+        };
+        if self.report.security.is_some() {
+            self.remote.verify_advisory_pr(
+                *id,
+                self.source,
+                self.base,
+                self.bot,
+                "completed",
+                self.draft,
+            )?;
         }
-        if pr.is_none()
-            && let Some(guard) = guard.as_mut()
-            && !self.admit(guard, source, false)?
+        self.remote.verify_files(self.report, Some(merge))?;
+        Ok(Some(serde_json::json!({
+            "mode":"publish","result":"completed","pull_request_id":id,
+            "base":self.report.base_revision, "source_ref":self.source, "source_head":head,"merge_commit":merge
+        })))
+    }
+
+    fn run(
+        &self,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        mut guard: Option<&mut Guard<'_>>,
+    ) -> Result<serde_json::Value, Failure> {
+        let prior = self.history()?;
+        if let Some(done) = self.completed_receipt(prior.as_ref())? {
+            return Ok(done);
+        }
+        if prior.is_none()
+            && let Some(g) = guard.as_mut()
+            && !self.remote.admit(g, self.source, false)?
         {
-            return Ok(
-                serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"}),
-            );
+            return Ok(capacity_deferral());
         }
-        let state = self.observe(base, source, &report.base_revision)?;
-        if let (Some(PriorPull::Active(id)), Some(head)) = (&pr, &state.source_head) {
-            let identity = ActivePull {
-                id: *id,
-                source,
-                base,
-                bot,
-            };
-            if let Some(deferred) =
-                self.changed_candidate(&identity, head, state.active_pull_request, report, &marker)?
-            {
-                return Ok(deferred);
-            }
+        let state = self
+            .remote
+            .observe(self.base, self.source, &self.report.base_revision)?;
+        if let Some(deferred) = self.defer_changed(prior.as_ref(), &state)? {
+            return Ok(deferred);
         }
-        let initial_head = match state.source_head {
-            Some(head) if head != report.base_revision => head,
-            _ if pr.is_some() => return Err(Failure::new(5, "active PR lost its source branch")),
-            _ => self.reserve(source, &report.base_revision, bot)?,
+        let head = self.ensure_branch(state.source_head, prior.is_some(), changes)?;
+        self.reconcile(&head, guard)
+    }
+
+    fn defer_changed(
+        &self,
+        prior: Option<&PriorPull>,
+        state: &Observation,
+    ) -> Result<Option<serde_json::Value>, Failure> {
+        let (Some(PriorPull::Active(id)), Some(head)) = (prior, &state.source_head) else {
+            return Ok(None);
         };
-        let head = if initial_head != report.base_revision {
-            initial_head
+        let identity = ActivePull {
+            id: *id,
+            source: self.source,
+            base: self.base,
+            bot: self.bot,
+        };
+        self.remote.changed_candidate(
+            &identity,
+            head,
+            state.active_pull_request,
+            self.report,
+            &self.marker,
+        )
+    }
+
+    fn ensure_branch(
+        &self,
+        source_head: Option<String>,
+        exists: bool,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<String, Failure> {
+        let revision = &self.report.base_revision;
+        let initial = match source_head {
+            Some(head) if head != *revision => head,
+            _ if exists => return Err(Failure::new(5, "active PR lost its source branch")),
+            _ => self.remote.reserve(self.source, revision, self.bot)?,
+        };
+        let head = if initial != *revision {
+            initial
         } else {
-            self.push_update(source, base, &report.base_revision, &marker, changes)?
+            self.remote
+                .push_update(self.source, self.base, revision, &self.marker, changes)?
         };
-        self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
-        let checked = self.observe(base, source, &report.base_revision)?;
+        self.remote
+            .verify_tip(self.source, &head, &self.marker, self.bot, revision)?;
+        let checked = self.remote.observe(self.base, self.source, revision)?;
         if checked.source_head.as_deref() != Some(&head) {
             return Err(Failure::new(
                 5,
                 "Azure source changed before PR publication",
             ));
         }
-        let before_create = history()?;
-        if let Some(done) = before_create.as_ref().and_then(receipt) {
-            return done;
+        Ok(head)
+    }
+
+    fn reconcile(
+        &self,
+        head: &str,
+        mut guard: Option<&mut Guard<'_>>,
+    ) -> Result<serde_json::Value, Failure> {
+        let before = self.history()?;
+        if let Some(done) = self.completed_receipt(before.as_ref())? {
+            return Ok(done);
         }
-        let (id, outcome) = if let Some(PriorPull::Active(id)) = before_create {
-            (id, "unchanged")
+        if let Some(PriorPull::Active(id)) = before {
+            return self.confirm_active(head, id, "unchanged");
+        }
+        if let Some(g) = guard.as_mut() {
+            if !self.remote.admit(g, self.source, true)? {
+                return Ok(capacity_deferral());
+            }
+            self.check_reserved_refs(g, head)?;
+        }
+        self.create(head, guard)
+    }
+
+    fn check_reserved_refs(&self, guard: &mut Guard<'_>, head: &str) -> Result<(), Failure> {
+        let current_base = self.remote.head(self.base)?;
+        let current_source = self.remote.head(self.source)?;
+        if current_base.as_deref() != Some(&self.report.base_revision)
+            || current_source.as_deref() != Some(head)
+        {
+            if guard.ledger.slots.get(self.source) != Some(&None) {
+                return Err(Failure::new(5, "coordination pending slot changed"));
+            }
+            guard.ledger.slots.remove(self.source);
+            self.remote.persist_guard(guard)?;
+            return Err(Failure::new(
+                5,
+                "Azure base or source changed before PR creation",
+            ));
+        }
+        Ok(())
+    }
+
+    fn create(
+        &self,
+        head: &str,
+        guard: Option<&mut Guard<'_>>,
+    ) -> Result<serde_json::Value, Failure> {
+        let creation = self.remote.post("pullrequests", self.draft);
+        // Keep ambiguous coordinated writes frozen. Without the ledger, observe
+        // history after a lost response instead of sending a second request.
+        let creation = if guard.is_some() {
+            Ok(creation?)
         } else {
-            if let Some(guard) = guard.as_mut()
-                && !self.admit(guard, source, true)?
-            {
-                return Ok(
-                    serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"}),
-                );
-            }
-            if let Some(guard) = guard.as_mut() {
-                let current_base = self.head(base)?;
-                let current_source = self.head(source)?;
-                if current_base.as_deref() != Some(&report.base_revision)
-                    || current_source.as_deref() != Some(&head)
-                {
-                    if guard.ledger.slots.get(source) != Some(&None) {
-                        return Err(Failure::new(5, "coordination pending slot changed"));
-                    }
-                    guard.ledger.slots.remove(source);
-                    self.persist_guard(guard)?;
-                    return Err(Failure::new(
-                        5,
-                        "Azure base or source changed before PR creation",
-                    ));
-                }
-            }
-            let creation = self.post("pullrequests", draft);
-            let creation = if guard.is_some() {
-                Ok(creation?)
-            } else {
-                creation
-            };
-            let after_create = history()?;
-            if let Some(done) = after_create.as_ref().and_then(receipt) {
-                let done = done?;
-                if let Some(guard) = guard.as_mut() {
-                    let id = done["pull_request_id"]
-                        .as_u64()
-                        .ok_or_else(|| Failure::new(5, "invalid completed PR receipt"))?;
-                    if creation
-                        .as_ref()
-                        .ok()
-                        .and_then(|response| response["pullRequestId"].as_u64())
-                        != Some(id)
-                        || guard.ledger.slots.get(source) != Some(&None)
-                    {
-                        return Err(Failure::new(
-                            5,
-                            "completed PR differs from pending creation",
-                        ));
-                    }
-                    guard.ledger.slots.insert(source.to_owned(), Some(id));
-                    self.persist_guard(guard)?;
-                }
-                return Ok(done);
-            }
-            let Some(PriorPull::Active(id)) = after_create else {
-                return Err(creation.err().unwrap_or_else(|| {
-                    Failure::new(5, "Azure PR creation unconfirmed; rerun to reconcile")
-                }));
-            };
-            let result = match creation {
-                Ok(response) if response["pullRequestId"].as_u64() == Some(id) => "created",
-                Ok(_) => return Err(Failure::new(5, "Azure PR identity changed during creation")),
-                Err(_) => "unchanged",
-            };
-            (id, result)
+            creation
         };
-        let confirmed = self.observe(base, source, &report.base_revision)?;
+        let after = self.history()?;
+        if let Some(done) = self.completed_receipt(after.as_ref())? {
+            if let Some(g) = guard {
+                self.record_completed(g, &done, creation.as_ref().ok())?;
+            }
+            return Ok(done);
+        }
+        let (id, outcome) = creation_outcome(after, creation)?;
+        self.confirm_active(head, id, outcome)
+    }
+
+    fn record_completed(
+        &self,
+        guard: &mut Guard<'_>,
+        done: &serde_json::Value,
+        creation: Option<&serde_json::Value>,
+    ) -> Result<(), Failure> {
+        let id = done["pull_request_id"]
+            .as_u64()
+            .ok_or_else(|| Failure::new(5, "invalid completed PR receipt"))?;
+        if creation.and_then(|response| response["pullRequestId"].as_u64()) != Some(id)
+            || guard.ledger.slots.get(self.source) != Some(&None)
+        {
+            return Err(Failure::new(
+                5,
+                "completed PR differs from pending creation",
+            ));
+        }
+        guard.ledger.slots.insert(self.source.to_owned(), Some(id));
+        self.remote.persist_guard(guard)
+    }
+
+    fn confirm_active(
+        &self,
+        head: &str,
+        id: u64,
+        outcome: &str,
+    ) -> Result<serde_json::Value, Failure> {
+        let confirmed = self
+            .remote
+            .observe(self.base, self.source, &self.report.base_revision)?;
         if confirmed.active_pull_request != Some(id)
-            || confirmed.source_head.as_deref() != Some(&head)
+            || confirmed.source_head.as_deref() != Some(head)
         {
             return Err(Failure::new(
                 5,
                 "Azure PR state changed during reconciliation",
             ));
         }
-        if report.security.is_some() {
-            self.verify_advisory_pr(id, source, base, bot, "active", draft)?;
+        if self.report.security.is_some() {
+            self.remote.verify_advisory_pr(
+                id,
+                self.source,
+                self.base,
+                self.bot,
+                "active",
+                self.draft,
+            )?;
         }
         Ok(
-            serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":report.base_revision,"source_ref":source,"source_head":head}),
+            serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":self.report.base_revision,"source_ref":self.source,"source_head":head}),
         )
     }
+}
+
+fn capacity_deferral() -> serde_json::Value {
+    serde_json::json!({"mode":"publish","result":"deferred","reason":"max_active_prs"})
+}
+
+fn record_unique<T>(slot: &mut Option<T>, value: T) -> Result<(), Failure> {
+    if slot.is_some() {
+        return Err(Failure::new(5, "ambiguous Azure PR history"));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn creation_outcome(
+    after: Option<PriorPull>,
+    creation: Result<serde_json::Value, Failure>,
+) -> Result<(u64, &'static str), Failure> {
+    let Some(PriorPull::Active(id)) = after else {
+        return Err(creation.err().unwrap_or_else(|| {
+            Failure::new(5, "Azure PR creation unconfirmed; rerun to reconcile")
+        }));
+    };
+    let outcome = match creation {
+        Ok(response) if response["pullRequestId"].as_u64() == Some(id) => "created",
+        Ok(_) => return Err(Failure::new(5, "Azure PR identity changed during creation")),
+        Err(_) => "unchanged",
+    };
+    Ok((id, outcome))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_creation_requires_an_observed_active_pr() {
+        let lost = || Err(Failure::new(5, "lost response"));
+        assert!(creation_outcome(None, lost()).is_err());
+        assert_eq!(
+            creation_outcome(Some(PriorPull::Active(3)), lost()).ok(),
+            Some((3, "unchanged"))
+        );
+        let created = || Ok(serde_json::json!({"pullRequestId":3}));
+        assert!(creation_outcome(Some(PriorPull::Active(4)), created()).is_err());
+        assert_eq!(
+            creation_outcome(Some(PriorPull::Active(3)), created()).ok(),
+            Some((3, "created"))
+        );
+    }
 
     #[test]
     fn latest_iteration_requires_a_unique_matching_head() {
