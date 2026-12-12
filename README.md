@@ -67,6 +67,8 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 
 ## Set up automation
 
+[Give your coding assistant the Azure Repos setup prompt](llm.md) to start with a read-only pipeline.
+
 | Goal | Start here |
 | --- | --- |
 | Inspect a pnpm workspace | [Inventory subpackages and edit direct or catalog pins](docs/pnpm.md). Regenerate and verify the lockfile separately. |
@@ -74,6 +76,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 | Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md) and [active PR limits](docs/azure-coordination.md) |
 | Create drafts on other providers | [GitHub](docs/github-delivery.md) and [GitLab.com](docs/gitlab-delivery.md) support opt-in, create-only delivery |
 | Check security updates | [Match Trivy findings to lockfiles and verify fixes](docs/advisories.md) |
+| Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then build and scan in a trusted runner. |
 | Operate the container | [Release channels and rollback](docs/releasing.md) and [verification gaps](docs/operational-readiness.md) |
 
 For optional AI assistance, [add a Foundry review question](docs/pr-context.md#optional-foundry-review-question) to an individual draft. Default rendering stays offline.
