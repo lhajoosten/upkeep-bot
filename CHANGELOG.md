@@ -2,6 +2,24 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.8.0
+
+### ✨ Features
+
+- refresh verified grouped drafts by fast-forward ([#190](https://github.com/lhajoosten/upkeep-bot/pull/190)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify groups of private Python wheel pins ([#191](https://github.com/lhajoosten/upkeep-bot/pull/191)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- map v0.8 goals to verified Azure adoption limits ([#186](https://github.com/lhajoosten/upkeep-bot/pull/186)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- verify lockfile-only transitive npm remediation ([#187](https://github.com/lhajoosten/upkeep-bot/pull/187)) by [@lhajoosten](https://github.com/lhajoosten)
+- retire legacy root files and consolidate project guidance ([#189](https://github.com/lhajoosten/upkeep-bot/pull/189)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.7.0...v0.8.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.7.0...v0.8.0)
+
 ## v0.7.0
 
 ### ✨ Features

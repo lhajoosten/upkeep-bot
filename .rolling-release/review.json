@@ -4,96 +4,54 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "11613a3e8a46be595a826606682ad0043ea9b01c",
-  "source": "0dcfdc3dde225dbe6f72d1dc3dc57e0a26270869",
-  "previousVersion": "0.6.0",
+  "baseline": "495510a73438cafc2ca1ae97e3241705b58c1ecf",
+  "source": "78aeaeb0534d15d93fbfc3468bb387d68a2352fe",
+  "previousVersion": "0.7.0",
   "changes": [
     {
-      "number": 173,
-      "title": "perf(release): verify and reuse container digests across channels",
+      "number": 186,
+      "title": "docs: map v0.8 goals to verified Azure adoption limits",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 174,
-      "title": "feat(azure): refresh a verified draft against an expected source head",
+      "number": 187,
+      "title": "test(advisories): verify lockfile-only transitive npm remediation",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 175,
-      "title": "feat(prepare): verify private Python pins against the planned index",
+      "number": 189,
+      "title": "chore: retire legacy root files and consolidate project guidance",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 176,
-      "title": "feat(runtime): verify Dockerfile rescans before Azure delivery",
+      "number": 190,
+      "title": "feat(azure): refresh verified grouped drafts by fast-forward",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 177,
-      "title": "feat(registry): collect and replay approved GitHub release evidence",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 178,
-      "title": "feat(pnpm): prepare verified workspace patches for Azure drafts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 180,
-      "title": "feat(delivery): recover staged GitHub and GitLab branches with receipts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 181,
-      "title": "feat(advisories): verify lock-only fixes for hoisted npm leaves",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 182,
-      "title": "feat(workflows): inventory CI pins and preview verified release changes",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 183,
-      "title": "fix(azure): keep more release links in large grouped drafts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 184,
-      "title": "feat(notes): select verified fallback release links with optional Foundry",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 185,
-      "title": "feat(pnpm): attach verified public release links to workspace drafts",
+      "number": 191,
+      "title": "feat(prepare): verify groups of private Python wheel pins",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.7.0",
+  "version": "0.8.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "7c5b01501055b202837a4af205bd6c894a3b18945d2de49bf37720c0c26196bb"
+      "sha256": "41b95775e40f38a59f7f21a5be89cb0aeab3f3e659507a6920ee23953c7729d2"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "5cc8fda24be98e3a4e3766ab2fc388dba01b5fe03f0b902f012de7368aa56748"
+      "sha256": "f03a58dfd9f2f494b3819153ddd2409608f027163ef269bdeb1b170d051c13bd"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "bbdcfa7552ab0f74aa4eb332f43fe145d713bc4d6ccff0e9a3028ebc4bdc08e0"
+      "sha256": "9b62f881545bcbc73ea6d9dd4e8c35e7a0605a3a2673ce7d6f4b04090bc10104"
     }
   ]
 }
