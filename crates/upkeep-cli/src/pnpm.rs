@@ -1,9 +1,11 @@
-//! Read-only pnpm workspace operations. Lock regeneration belongs in an isolated runner.
+//! Inventory, edit and prepare pnpm workspaces without running project scripts.
+mod workspace;
 use super::{Failure, digest_bytes, prepare};
 use cap_std::fs::Dir;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use upkeep_core::{Dependency, Ecosystem};
+pub(super) use workspace::{Prepare, delivery_paths, prepare_workspace, verify_delivery};
 
 #[derive(clap::Args)]
 pub(super) struct Edit {
@@ -40,36 +42,7 @@ pub(super) fn inventory(path: &Path) -> Result<(), Failure> {
 pub(super) fn edit(args: Edit) -> Result<(), Failure> {
     let report = load(&args.path)?;
     let dep = select(&report, &args)?;
-    let file = if dep.catalog.is_some() {
-        "pnpm-workspace.yaml"
-    } else {
-        &dep.manifest
-    };
-    let root = Dir::open_ambient_dir(&args.path, cap_std::ambient_authority())
-        .map_err(|_| Failure::new(5, "cannot open pnpm workspace"))?;
-    let source = prepare::read(&root, Path::new(file))?;
-    if report.input_sha256.get(file) != Some(&digest_bytes(source.as_bytes())) {
-        return Err(Failure::new(5, "workspace changed during preparation"));
-    }
-    let updated = match &dep.catalog {
-        Some(name) => {
-            upkeep_edit::update_catalog_pin(&source, name, &args.package, &args.from, &args.to)
-        }
-        None => upkeep_edit::update_pin(
-            &source,
-            &Dependency {
-                manifest: args.manifest.into(),
-                group: args.group,
-                name: args.package,
-                ecosystem: Ecosystem::Npm,
-                requirement: dep.requirement.clone(),
-                constraint: Some(dep.constraint.clone()),
-            },
-            &args.from,
-            &args.to,
-        ),
-    }
-    .map_err(|error| Failure::new(5, error.to_string()))?;
+    let (_, updated) = changed_owner(&args, &report, dep)?;
     io::stdout()
         .lock()
         .write_all(updated.as_bytes())
@@ -100,4 +73,42 @@ fn select<'a>(
         ));
     }
     Ok(dep)
+}
+
+fn changed_owner<'a>(
+    args: &Edit,
+    report: &upkeep_managers::PnpmInventory,
+    dep: &'a upkeep_managers::PnpmDependency,
+) -> Result<(&'a str, String), Failure> {
+    let file = if dep.catalog.is_some() {
+        "pnpm-workspace.yaml"
+    } else {
+        &dep.manifest
+    };
+    let root = Dir::open_ambient_dir(&args.path, cap_std::ambient_authority())
+        .map_err(|_| Failure::new(5, "cannot open pnpm workspace"))?;
+    let source = prepare::read(&root, Path::new(file))?;
+    if report.input_sha256.get(file) != Some(&digest_bytes(source.as_bytes())) {
+        return Err(Failure::new(5, "workspace changed during preparation"));
+    }
+    let updated = match &dep.catalog {
+        Some(name) => {
+            upkeep_edit::update_catalog_pin(&source, name, &args.package, &args.from, &args.to)
+        }
+        None => upkeep_edit::update_pin(
+            &source,
+            &Dependency {
+                manifest: args.manifest.clone().into(),
+                group: args.group.clone(),
+                name: args.package.clone(),
+                ecosystem: Ecosystem::Npm,
+                requirement: dep.requirement.clone(),
+                constraint: Some(dep.constraint.clone()),
+            },
+            &args.from,
+            &args.to,
+        ),
+    }
+    .map_err(|error| Failure::new(5, error.to_string()))?;
+    Ok((file, updated))
 }

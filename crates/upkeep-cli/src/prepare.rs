@@ -185,7 +185,8 @@ fn execute(
     let config_path = config.unwrap_or_else(|| checkout.join("upkeep.yaml"));
     let check_config = || validate_config(&config_path, optional_config, &plan.config_fingerprint);
     check_config()?;
-    let (output_parent, output_path, cache) = preparation_paths(&args, &checkout)?;
+    let (output_parent, output_path, cache) =
+        preparation_paths(&args.output, &args.resolver_cache, &checkout)?;
     let (root, projects) = selected_projects(&args, &checkout, &plan)?;
     let (scratch, security) = resolve_projects(
         &args,
@@ -306,24 +307,26 @@ fn validate_config(path: &Path, optional: bool, fingerprint: &str) -> Result<(),
     Ok(())
 }
 
-fn preparation_paths(args: &Args, checkout: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Failure> {
-    let output_parent = args
-        .output
+pub(super) fn preparation_paths(
+    output: &Path,
+    resolver_cache: &Path,
+    checkout: &Path,
+) -> Result<(PathBuf, PathBuf, PathBuf), Failure> {
+    let output_parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()
         .map_err(|_| fail("patch output directory must exist"))?;
-    if output_parent.starts_with(checkout) || args.output.exists() {
+    if output_parent.starts_with(checkout) || output.exists() {
         return Err(fail("choose a new patch path outside the checkout"));
     }
     let output_path = output_parent.join(
-        args.output
+        output
             .file_name()
             .ok_or_else(|| fail("expected a patch filename"))?,
     );
-    let cache = args
-        .resolver_cache
+    let cache = resolver_cache
         .canonicalize()
         .map_err(|_| fail("offline resolver cache missing"))?;
     if cache.starts_with(checkout) || checkout.starts_with(&cache) || !cache.is_dir() {
@@ -432,7 +435,7 @@ fn prepare_projects(
     Ok(scratch)
 }
 
-fn publish_patch(
+pub(super) fn publish_patch(
     scratch: &Path,
     output_parent: &Path,
     output_path: &Path,

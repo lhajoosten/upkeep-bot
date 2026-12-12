@@ -50,6 +50,8 @@ enum Command {
     },
     /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
     PnpmEdit(pnpm::Edit),
+    /// Prepare a verified pnpm lockfile and owner patch using an offline resolver.
+    PnpmPrepare(pnpm::Prepare),
     /// Read a Dockerfile on stdin and write one explicit pin change to stdout.
     DockerfileEdit {
         /// Exact existing image reference or package override.
@@ -174,6 +176,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::PnpmInventory { path } => pnpm::inventory(&path),
         Command::PnpmEdit(args) => pnpm::edit(args),
+        Command::PnpmPrepare(args) => pnpm::prepare_workspace(args),
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
