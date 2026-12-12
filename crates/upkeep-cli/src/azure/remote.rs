@@ -487,6 +487,12 @@ impl Remote {
         let head = self
             .head(source)?
             .ok_or_else(|| Failure::new(5, "missing Azure active source"))?;
+        let identity = ActivePull {
+            id,
+            source,
+            base,
+            bot,
+        };
         let check_pr = || -> Result<(), Failure> {
             let page: Page<serde_json::Value> = self.get(
                 "pullrequests",
@@ -501,16 +507,8 @@ impl Remote {
             };
             let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
             let matches = |pr: &serde_json::Value| {
-                pr["pullRequestId"].as_u64() == Some(id)
-                    && pr["sourceRefName"] == source
-                    && pr["targetRefName"] == base
-                    && pr["status"] == "active"
+                identity.matches(pr)
                     && pr["isDraft"] == true
-                    && pr.get("forkSource").is_none_or(|v| v.is_null())
-                    && pr
-                        .pointer("/createdBy/id")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
                     && pr
                         .pointer("/lastMergeSourceCommit/commitId")
                         .and_then(|v| v.as_str())
@@ -867,6 +865,27 @@ impl Remote {
             source_commit: head.to_owned(),
             statuses: observations,
         }))
+    }
+}
+
+struct ActivePull<'a> {
+    id: u64,
+    source: &'a str,
+    base: &'a str,
+    bot: &'a str,
+}
+
+impl ActivePull<'_> {
+    fn matches(&self, pr: &serde_json::Value) -> bool {
+        pr["pullRequestId"].as_u64() == Some(self.id)
+            && pr["sourceRefName"] == self.source
+            && pr["targetRefName"] == self.base
+            && pr["status"] == "active"
+            && pr.get("forkSource").is_none_or(|v| v.is_null())
+            && pr
+                .pointer("/createdBy/id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|owner| owner.eq_ignore_ascii_case(self.bot))
     }
 }
 
@@ -1574,6 +1593,92 @@ impl Remote {
         self.publish_internal(bot, base, source, report, draft, changes, None)
     }
 
+    // A changed proposal can only be deferred after its prior ownership and
+    // both branch heads have been confirmed. This path performs no writes.
+    fn changed_candidate(
+        &self,
+        identity: &ActivePull<'_>,
+        head: &str,
+        observed_id: Option<u64>,
+        report: &super::pr_context::Prepared,
+        marker: &str,
+    ) -> Result<Option<serde_json::Value>, Failure> {
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        if commit["parents"] == serde_json::json!([report.base_revision])
+            && commit["comment"].as_str().map(str::trim_end) == Some(marker)
+        {
+            return Ok(None);
+        }
+        let ActivePull {
+            id,
+            source,
+            base,
+            bot,
+        } = *identity;
+        let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+        if !identity.matches(&detail) || observed_id != Some(id) {
+            return Err(Failure::new(5, "Azure active PR identity changed"));
+        }
+        let (prior_head, prior_base, prior_patch) = self.verify_distinct_active(
+            source,
+            base,
+            bot,
+            &report.base_revision,
+            marker,
+            &detail,
+            false,
+        )?;
+        if prior_head != head || self.head(base)?.as_deref() != Some(&report.base_revision) {
+            return Err(Failure::new(
+                5,
+                "Azure base or source changed during candidate inspection",
+            ));
+        }
+        Ok(Some(serde_json::json!({
+            "mode":"publish", "result":"deferred", "reason":"changed_candidate",
+            "pull_request_id":id, "source_ref":source, "source_head":prior_head,
+            "previous_base":prior_base, "previous_patch_sha256":prior_patch,
+            "base":report.base_revision, "patch_sha256":report.patch_sha256
+        })))
+    }
+
+    fn push_update(
+        &self,
+        source: &str,
+        base: &str,
+        revision: &str,
+        marker: &str,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<String, Failure> {
+        if self.head(base)?.as_deref() != Some(revision) {
+            return Err(Failure::new(5, "Azure base changed before push"));
+        }
+        let edits: Vec<_> = changes
+            .iter()
+            .map(|(path, content)| {
+                serde_json::json!({
+                    "changeType": "edit",
+                    "item": {"path": format!("/{}", path.display())},
+                    "newContent": {"content": content, "contentType": "rawtext"}
+                })
+            })
+            .collect();
+        let request = serde_json::json!({
+            "refUpdates": [{"name": source, "oldObjectId": revision}],
+            "commits": [{"comment": marker, "changes": edits}]
+        });
+        let push = self.post("pushes", &request);
+        // Even a failed response can follow a successful push. Observe the
+        // ref before reporting failure and let the caller verify the tip.
+        let head = self.head(source)?.filter(|head| head != revision);
+        let Some(head) = head else {
+            return Err(push.err().unwrap_or_else(|| {
+                Failure::new(5, "Azure push outcome unconfirmed; rerun to reconcile")
+            }));
+        };
+        Ok(head)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn publish_internal(
         &self,
@@ -1621,46 +1726,16 @@ impl Remote {
         }
         let state = self.observe(base, source, &report.base_revision)?;
         if let (Some(PriorPull::Active(id)), Some(head)) = (&pr, &state.source_head) {
-            let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-            if commit["parents"] != serde_json::json!([report.base_revision])
-                || commit["comment"].as_str().map(str::trim_end) != Some(marker.as_str())
+            let identity = ActivePull {
+                id: *id,
+                source,
+                base,
+                bot,
+            };
+            if let Some(deferred) =
+                self.changed_candidate(&identity, head, state.active_pull_request, report, &marker)?
             {
-                let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-                if detail["pullRequestId"].as_u64() != Some(*id)
-                    || detail["sourceRefName"] != source
-                    || detail["targetRefName"] != base
-                    || detail["status"] != "active"
-                    || detail.get("forkSource").is_some_and(|v| !v.is_null())
-                    || !detail
-                        .pointer("/createdBy/id")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|owner| owner.eq_ignore_ascii_case(bot))
-                    || state.active_pull_request != Some(*id)
-                {
-                    return Err(Failure::new(5, "Azure active PR identity changed"));
-                }
-                let (prior_head, prior_base, prior_patch) = self.verify_distinct_active(
-                    source,
-                    base,
-                    bot,
-                    &report.base_revision,
-                    &marker,
-                    &detail,
-                    false,
-                )?;
-                if &prior_head != head || self.head(base)?.as_deref() != Some(&report.base_revision)
-                {
-                    return Err(Failure::new(
-                        5,
-                        "Azure base or source changed during candidate inspection",
-                    ));
-                }
-                return Ok(serde_json::json!({
-                    "mode":"publish", "result":"deferred", "reason":"changed_candidate",
-                    "pull_request_id":id, "source_ref":source, "source_head":prior_head,
-                    "previous_base":prior_base, "previous_patch_sha256":prior_patch,
-                    "base":report.base_revision, "patch_sha256":report.patch_sha256
-                }));
+                return Ok(deferred);
             }
         }
         let initial_head = match state.source_head {
@@ -1669,38 +1744,11 @@ impl Remote {
             _ => self.reserve(source, &report.base_revision, bot)?,
         };
         let head = if initial_head != report.base_revision {
-            self.verify_tip(source, &initial_head, &marker, bot, &report.base_revision)?;
             initial_head
         } else {
-            if self.head(base)?.as_deref() != Some(&report.base_revision) {
-                return Err(Failure::new(5, "Azure base changed before push"));
-            }
-            let edits: Vec<_> = changes
-                .iter()
-                .map(|(path, content)| {
-                    serde_json::json!({
-                        "changeType": "edit",
-                        "item": {"path": format!("/{}", path.display())},
-                        "newContent": {"content": content, "contentType": "rawtext"}
-                    })
-                })
-                .collect();
-            let request = serde_json::json!({
-                "refUpdates": [{"name": source, "oldObjectId": report.base_revision}],
-                "commits": [{"comment": marker, "changes": edits}]
-            });
-            let push = self.post("pushes", &request);
-            let head = self
-                .head(source)?
-                .filter(|head| head != &report.base_revision);
-            let Some(head) = head else {
-                return Err(push.err().unwrap_or_else(|| {
-                    Failure::new(5, "Azure push outcome unconfirmed; rerun to reconcile")
-                }));
-            };
-            self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
-            head
+            self.push_update(source, base, &report.base_revision, &marker, changes)?
         };
+        self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
         let checked = self.observe(base, source, &report.base_revision)?;
         if checked.source_head.as_deref() != Some(&head) {
             return Err(Failure::new(
