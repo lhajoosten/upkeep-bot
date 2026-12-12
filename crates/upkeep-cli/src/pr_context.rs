@@ -185,6 +185,23 @@ pub(super) fn render(
     args: &Args,
     utf16_limit: Option<usize>,
 ) -> Result<(Prepared, String, String), Failure> {
+    let report = verified_report(args)?;
+    let (title, mut body) = render_template(args, &report)?;
+    if let Some(evidence) = &report.security {
+        append_security(&mut body, evidence, utf16_limit)?;
+    }
+    Ok((report, title, body))
+}
+
+pub(super) fn run(args: Args) -> Result<(), Failure> {
+    let (_, title, body) = render(&args, None)?;
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &serde_json::json!({"title":title,"body":body}))
+        .map_err(|_| Failure::new(1, "cannot write PR preview"))?;
+    writeln!(stdout).map_err(|_| Failure::new(1, "cannot write PR preview"))
+}
+
+fn verified_report(args: &Args) -> Result<Prepared, Failure> {
     let report: Prepared = serde_json::from_slice(&read(&args.report, 32 * 1024 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid preparation report"))?;
     let patch = read(&args.patch, 32 * 1024 * 1024)?;
@@ -198,24 +215,10 @@ pub(super) fn render(
             "preparation evidence and patch do not match",
         ));
     }
-    let template = match &args.template {
-        Some(path) => serde_json::from_slice(&read(path, 64 * 1024)?)
-            .map_err(|_| Failure::new(5, "invalid PR template"))?,
-        None => Template {
-            title: "{{summary}}".into(),
-            body: "{{updates}}\n\n{{validation}}".into(),
-        },
-    };
-    let summary = match (&report.update_group, &report.updates[..]) {
-        (Some(name), _) => format!("Update dependency group {}", plain(name)),
-        (None, [m]) => format!(
-            "Update {} from {} to {}",
-            plain(&m.declaration.name),
-            plain(&m.baseline),
-            plain(&m.target)
-        ),
-        _ => return Err(Failure::new(5, "expected a single update or named group")),
-    };
+    Ok(report)
+}
+
+fn update_rows(report: &Prepared) -> String {
     let mut rows = Vec::new();
     for m in &report.updates {
         let notes = m
@@ -247,97 +250,130 @@ pub(super) fn render(
             notes
         ));
     }
-    let updates = rows.join("\n");
+    rows.join("\n")
+}
+
+fn render_template(args: &Args, report: &Prepared) -> Result<(String, String), Failure> {
+    let template = load_template(args)?;
+    let summary = match (&report.update_group, &report.updates[..]) {
+        (Some(name), _) => format!("Update dependency group {}", plain(name)),
+        (None, [m]) => format!(
+            "Update {} from {} to {}",
+            plain(&m.declaration.name),
+            plain(&m.baseline),
+            plain(&m.target)
+        ),
+        _ => return Err(Failure::new(5, "expected a single update or named group")),
+    };
+    let updates = update_rows(report);
     let validation = format!(
         "Offline resolution verified against base {}. Patch SHA-256 {}.",
         code(&report.base_revision),
         code(&report.patch_sha256)
     );
     let title = expand(&template.title, &[("summary", &summary)])?;
-    let mut body = expand(
+    let body = expand(
         &template.body,
         &[("updates", &updates), ("validation", &validation)],
     )?;
     if title.trim().is_empty() || title.chars().any(char::is_control) || body.trim().is_empty() {
         return Err(Failure::new(5, "invalid rendered title or body"));
     }
-    if let Some(evidence) = &report.security {
-        for check in &evidence.checks {
-            append_text(
-                &mut body,
-                &format!(
-                    "\n\nRescan of {} in {} at {} cleared ",
-                    code(&check.package),
-                    code(&check.lockfile.to_string_lossy()),
-                    code(&check.target)
-                ),
-            )?;
-            append_advisories(&mut body, &check.cleared)?;
-            if !check.remaining.is_empty() {
-                append_text(&mut body, " Remaining for this package: ")?;
-                append_advisories(&mut body, &check.remaining)?;
-            }
-        }
-        append_text(
-            &mut body,
-            &format!(
-                "\n\nScanner image {}. Scan report SHA-256 before {} and after {}.",
-                code(&evidence.scanner_image),
-                code(&evidence.before_sha256),
-                code(&evidence.after_sha256)
-            ),
-        )?;
-        if let Some(findings) = &evidence.unresolved_findings {
-            let rows: Vec<String> = findings
-                .iter()
-                .take(20)
-                .map(|finding| {
-                    let severity = serde_json::to_value(finding.severity)
-                        .map_err(|_| Failure::new(5, "invalid severity"))?;
-                    Ok(format!(
-                        "\n- {} {} in {} at {}: {} ({}).",
-                        code(&finding.package),
-                        code(&finding.version),
-                        code(&finding.lockfile.to_string_lossy()),
-                        code(finding.location.as_deref().unwrap_or("unknown")),
-                        code(&finding.advisory),
-                        code(severity.as_str().unwrap_or("UNKNOWN"))
-                    ))
-                })
-                .collect::<Result<_, Failure>>()?;
-            let mut count = rows.len();
-            let detail = loop {
-                let omitted = findings.len() - count;
-                let mut detail = format!("\n\nPost-scan unresolved findings: {}.", findings.len());
-                for row in &rows[..count] {
-                    detail.push_str(row);
-                }
-                if omitted > 0 {
-                    detail.push_str(&format!("\n{omitted} omitted. Additional findings are available in preparation evidence."));
-                }
-                if utf16_limit.is_none_or(|limit| {
-                    body.encode_utf16().count() + detail.encode_utf16().count() <= limit
-                }) || count == 0
-                {
-                    break detail;
-                }
-                count -= 1;
-            };
-            append_text(&mut body, &detail)?;
-        } else {
-            append_text(
-                &mut body,
-                "\n\nComplete post-scan finding inventory unavailable in this older evidence.",
-            )?;
-        }
-    }
-    Ok((report, title, body))
+    Ok((title, body))
 }
 
-pub(super) fn run(args: Args) -> Result<(), Failure> {
-    let (_, title, body) = render(&args, None)?;
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &serde_json::json!({"title":title,"body":body}))
-        .map_err(|_| Failure::new(1, "cannot write PR preview"))?;
-    writeln!(stdout).map_err(|_| Failure::new(1, "cannot write PR preview"))
+fn append_security(
+    body: &mut String,
+    evidence: &SecurityEvidence,
+    utf16_limit: Option<usize>,
+) -> Result<(), Failure> {
+    for check in &evidence.checks {
+        append_text(
+            body,
+            &format!(
+                "\n\nRescan of {} in {} at {} cleared ",
+                code(&check.package),
+                code(&check.lockfile.to_string_lossy()),
+                code(&check.target)
+            ),
+        )?;
+        append_advisories(body, &check.cleared)?;
+        if !check.remaining.is_empty() {
+            append_text(body, " Remaining for this package: ")?;
+            append_advisories(body, &check.remaining)?;
+        }
+    }
+    append_text(
+        body,
+        &format!(
+            "\n\nScanner image {}. Scan report SHA-256 before {} and after {}.",
+            code(&evidence.scanner_image),
+            code(&evidence.before_sha256),
+            code(&evidence.after_sha256)
+        ),
+    )?;
+    match &evidence.unresolved_findings {
+        Some(findings) => append_findings(body, findings, utf16_limit),
+        None => append_text(
+            body,
+            "\n\nComplete post-scan finding inventory unavailable in this older evidence.",
+        ),
+    }
+}
+
+fn append_findings(
+    body: &mut String,
+    findings: &[UnresolvedFinding],
+    utf16_limit: Option<usize>,
+) -> Result<(), Failure> {
+    let rows: Vec<String> = findings
+        .iter()
+        .take(20)
+        .map(|finding| {
+            let severity = serde_json::to_value(finding.severity)
+                .map_err(|_| Failure::new(5, "invalid severity"))?;
+            Ok(format!(
+                "\n- {} {} in {} at {}: {} ({}).",
+                code(&finding.package),
+                code(&finding.version),
+                code(&finding.lockfile.to_string_lossy()),
+                code(finding.location.as_deref().unwrap_or("unknown")),
+                code(&finding.advisory),
+                code(severity.as_str().unwrap_or("UNKNOWN"))
+            ))
+        })
+        .collect::<Result<_, Failure>>()?;
+    let mut count = rows.len();
+    let detail = loop {
+        let omitted = findings.len() - count;
+        let mut detail = format!("\n\nPost-scan unresolved findings: {}.", findings.len());
+        for row in &rows[..count] {
+            detail.push_str(row);
+        }
+        if omitted > 0 {
+            detail.push_str(&format!(
+                "\n{omitted} omitted. Additional findings are available in preparation evidence."
+            ));
+        }
+        if utf16_limit.is_none_or(|limit| {
+            body.encode_utf16().count() + detail.encode_utf16().count() <= limit
+        }) || count == 0
+        {
+            break detail;
+        }
+        count -= 1;
+    };
+    append_text(body, &detail)
+}
+
+fn load_template(args: &Args) -> Result<Template, Failure> {
+    let template = match &args.template {
+        Some(path) => serde_json::from_slice(&read(path, 64 * 1024)?)
+            .map_err(|_| Failure::new(5, "invalid PR template"))?,
+        None => Template {
+            title: "{{summary}}".into(),
+            body: "{{updates}}\n\n{{validation}}".into(),
+        },
+    };
+    Ok(template)
 }
