@@ -77,7 +77,7 @@ Preview dependency PR titles and descriptions from a verified patch with `upkeep
 
 Run `upkeep monitor --path . --target <repository-id>` for one report-only inventory and planning pass. The reusable Azure Pipelines job pulls a pinned image and retains the run summary with the exact source revision. [Scheduled monitoring and replay](docs/monitoring.md)
 
-Preview a verified update from the Upkeep container, then opt the repository into publication through its Azure Pipelines federated service connection. Targets default to report-only. Publication can be limited to specific ecosystems and update groups. Repeating a verified delivery after its PR merges returns the recorded PR and merge commit. See [Azure Repos delivery](docs/azure-delivery.md). An optional [Azure active PR limit](docs/azure-coordination.md) requires a protected coordination ref and all publishers to participate.
+Preview a verified update from the Upkeep container, then opt the repository into publication through its Azure Pipelines federated service connection. Targets default to report-only. Publication can be limited to specific ecosystems and update groups. Repeating a verified delivery after its PR merges returns the recorded PR and merge commit. See [Azure Repos delivery](docs/azure-delivery.md) for bounded retries on throttled reads and recovery after uncertain writes. An optional [Azure active PR limit](docs/azure-coordination.md) requires a protected coordination ref and all publishers to participate.
 
 GitHub targets support verified preview, read-only inspection, and explicitly opted-in create-only draft pull requests. See [GitHub delivery](docs/github-delivery.md).
 

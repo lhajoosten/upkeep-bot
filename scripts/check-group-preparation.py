@@ -4,6 +4,7 @@ import argparse
 import json
 import http.server
 import threading
+import time
 import urllib.parse
 import os
 from pathlib import Path
@@ -29,7 +30,27 @@ def wheel(index, name, version):
         page.write(f'<a href="{filename}">{filename}</a>\n')
 
 
+def check_read_retries(command, repo, env, requests, errors):
+    requests.clear()
+    errors.extend([(429, ["1"]), (502, [])])
+    start = time.monotonic()
+    observed = json.loads(run(*command, cwd=repo, env=env))["observation"]
+    assert time.monotonic() - start >= 1
+    assert observed["active_pull_request"] == 17
+    assert requests[0] == requests[1] == requests[2] and requests[0][2] is None
+    for status, headers, attempts in [
+        (503, [], 3), (504, ["0"], 3), (429, ["60"], 1), (429, ["invalid"], 1),
+        (429, ["0", "60"], 1), (401, [], 1), (403, [], 1),
+    ]:
+        requests.clear()
+        errors.extend([(status, headers)] * attempts)
+        failed = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+        assert failed.returncode == 5 and f"HTTP {status}" in failed.stderr, failed.stderr
+        assert not errors and len(requests) == attempts, requests
+
+
 def inspect_azure(delivery, target, source, base, repo):
+    errors = []
     requests = []
     prefix = "/{organization}/{project_id}/_apis/git/repositories/{repository_id}/".format(**target)
 
@@ -46,37 +67,15 @@ def inspect_azure(delivery, target, source, base, repo):
             url = urllib.parse.urlsplit(self.path)
             query = urllib.parse.parse_qs(url.query)
             requests.append((url.path, query, self.headers.get("Authorization")))
-            pr = {"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}
-            if Azure.fork:
-                pr["forkSource"] = {"repository": {"id": "foreign"}}
-            if url.path == prefix + "refs":
-                name = "refs/" + query["filter"][0]
-                data = {"value": [{"name": name, "objectId": self.head if name == "refs/heads/main" else Azure.source_head}]}
-            elif url.path == prefix + "pullrequests":
-                if any(query.get(key) != [value] for key, value in (
-                    ("searchCriteria.sourceRefName", source),
-                    ("searchCriteria.targetRefName", "refs/heads/main"),
-                    ("searchCriteria.status", "active"),
-                )):
-                    self.send_error(400)
-                    return
-                data = {"value": [pr]}
-            elif url.path == prefix + "pullrequests/17":
-                data = pr
-            elif url.path == prefix + "pullrequests/17/iterations":
-                data = {"value": [{"id": 1, "sourceRefCommit": {"commitId": "b" * 40}},
-                                  {"id": 2, "sourceRefCommit": {"commitId": Azure.iteration_head}}]}
-            elif url.path == prefix + "pullrequests/17/iterations/2/statuses":
-                data = {"value": [{"id": 3, "context": {"name": "future"}, "state": "newState"},
-                                  {"id": 1, "context": {"name": "build", "genre": "CI"}, "state": "failed"},
-                                  {"id": 2, "context": {"name": "test"}, "state": "pending"}]}
-                for status in data["value"]:
-                    if Azure.status_iteration is not None:
-                        status["iterationId"] = Azure.status_iteration
-                if Azure.move_on_status:
-                    Azure.source_head = "c" * 40
-            else:
-                self.send_error(404)
+            if errors:
+                status, delays = errors.pop(0)
+                self.send_response(status)
+                for delay in delays:
+                    self.send_header("Retry-After", delay)
+                self.end_headers()
+                return
+            data = self.lookup(url.path, query)
+            if data is None:
                 return
             body = json.dumps(data).encode()
             self.send_response(200)
@@ -85,6 +84,48 @@ def inspect_azure(delivery, target, source, base, repo):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def lookup(self, path, query):
+            if path == prefix + "refs":
+                name = "refs/" + query["filter"][0]
+                data = {"value": [{"name": name, "objectId": self.head if name == "refs/heads/main" else Azure.source_head}]}
+            elif path == prefix + "pullrequests":
+                if any(query.get(key) != [value] for key, value in (
+                    ("searchCriteria.sourceRefName", source),
+                    ("searchCriteria.targetRefName", "refs/heads/main"),
+                    ("searchCriteria.status", "active"),
+                )):
+                    self.send_error(400)
+                    return
+                data = {"value": [self.pull_request()]}
+            elif path == prefix + "pullrequests/17":
+                data = self.pull_request()
+            elif path == prefix + "pullrequests/17/iterations":
+                data = {"value": [{"id": 1, "sourceRefCommit": {"commitId": "b" * 40}},
+                                  {"id": 2, "sourceRefCommit": {"commitId": Azure.iteration_head}}]}
+            elif path == prefix + "pullrequests/17/iterations/2/statuses":
+                return self.statuses()
+            else:
+                self.send_error(404)
+                return
+            return data
+
+        def pull_request(self):
+            pr = {"pullRequestId": 17, "sourceRefName": source, "targetRefName": "refs/heads/main", "status": "active"}
+            if Azure.fork:
+                pr["forkSource"] = {"repository": {"id": "foreign"}}
+            return pr
+
+        def statuses(self):
+            data = {"value": [{"id": 3, "context": {"name": "future"}, "state": "newState"},
+                              {"id": 1, "context": {"name": "build", "genre": "CI"}, "state": "failed"},
+                              {"id": 2, "context": {"name": "test"}, "state": "pending"}]}
+            for status in data["value"]:
+                if Azure.status_iteration is not None:
+                    status["iterationId"] = Azure.status_iteration
+            if Azure.move_on_status:
+                Azure.source_head = "c" * 40
+            return data
 
         def log_message(self, *args):
             pass
@@ -102,6 +143,7 @@ def inspect_azure(delivery, target, source, base, repo):
             assert evidence["iteration"] == 2 and evidence["source_commit"] == "a" * 40
             assert [status["state"] for status in evidence["statuses"]] == ["failed", "pending", "unknown"]
             assert all(auth is None and query["api-version"] == ["7.1"] for _,query,auth in requests)
+            check_read_retries(command, repo, env, requests, errors)
             for bad_iteration in (1, None):
                 Azure.status_iteration = bad_iteration
                 invalid = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
