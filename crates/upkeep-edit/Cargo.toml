@@ -17,3 +17,4 @@ serde_json = {workspace = true, features = ["raw_value"]}
 toml.workspace = true
 thiserror.workspace = true
 upkeep-core.workspace = true
+serde-saphyr.workspace = true

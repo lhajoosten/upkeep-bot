@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/core",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "@fixture/nested": "workspace:*",
+    "semver": "catalog:"
+  }
+}
