@@ -1,4 +1,4 @@
-//! Offline, report-only planning from runner-reviewed release evidence.
+//! Offline planning with separate opt-in delivery of one reviewed pin.
 use super::{Failure, digest, digest_bytes, plan::revision, pr_context::read};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,14 @@ pub(super) struct Args {
     /// Runner-confirmed consumer identity, for example owner/repo.
     #[arg(long, requires = "evidence")]
     repository: Option<String>,
+    /// Publish one draft via an external GitHub pin authorization.
+    #[arg(long, requires = "evidence")]
+    publish_github: Option<PathBuf>,
+    /// Replay GitHub responses on loopback without credentials.
+    #[arg(long, requires = "publish_github")]
+    replay_port: Option<u16>,
+    #[command(flatten)]
+    handoff: crate::branch_handoff::Args,
 }
 
 #[derive(Deserialize)]
@@ -243,6 +251,10 @@ impl Evidence {
             target_version: self.target_version.clone(),
             target_file_sha256: self.target_file_sha256.clone(),
             result_sha256: digest(&changed),
+            changed,
+            tool: self.repository_approval.repository_url.clone(),
+            current_commit: self.current_commit.clone(),
+            target_commit: self.target_commit.clone(),
             evidence_sha256,
             edit,
         })
@@ -251,6 +263,14 @@ impl Evidence {
 
 #[derive(Serialize)]
 struct Preview {
+    #[serde(skip)]
+    changed: String,
+    #[serde(skip)]
+    tool: String,
+    #[serde(skip)]
+    current_commit: String,
+    #[serde(skip)]
+    target_commit: String,
     file: String,
     current_version: String,
     target_version: String,
@@ -262,6 +282,14 @@ struct Preview {
     result_sha256: String,
 }
 
+fn external(root: &Path, path: &Path) -> Result<(), Failure> {
+    let canonical = |p: &Path| p.canonicalize().map_err(|_| invalid());
+    if canonical(path)?.starts_with(canonical(root)?) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn preview(
     args: &Args,
     files: &BTreeMap<String, Workflow>,
@@ -270,10 +298,7 @@ fn preview(
     let Some(path) = &args.evidence else {
         return Ok(None);
     };
-    let canonical = |p: &Path| p.canonicalize().map_err(|_| invalid());
-    if canonical(path)?.starts_with(canonical(&args.path)?) {
-        return Err(invalid());
-    }
+    external(&args.path, path)?;
     let bytes = read(path, 64 * 1024).map_err(|_| invalid())?;
     let evidence: Evidence = serde_json::from_slice(&bytes).map_err(|_| {
         Failure::new(
@@ -300,6 +325,73 @@ struct Report<'a> {
     base_revision: Option<String>,
     files: BTreeMap<&'a str, File<'a>>,
     preview: Option<Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation: Option<serde_json::Value>,
+}
+
+fn publish(
+    args: &Args,
+    files: &BTreeMap<String, Workflow>,
+    base: Option<&str>,
+    preview: &Preview,
+    path: &Path,
+) -> Result<serde_json::Value, Failure> {
+    external(&args.path, path)?;
+    args.handoff.require_external(&args.path)?;
+    if let Some(path) = &args.handoff.prior_publication {
+        external(&args.path, path)?;
+    }
+    let pin = crate::github::PinRequest {
+        repository: args.repository.as_deref().ok_or_else(invalid)?,
+        base: base.ok_or_else(invalid)?,
+        file: &preview.file,
+        original: files.get(&preview.file).ok_or_else(invalid)?.text(),
+        changed: &preview.changed,
+        evidence: &preview.evidence_sha256,
+        result: &preview.result_sha256,
+        tool: &preview.tool,
+        current: &preview.current_commit,
+        proposed: &preview.target_commit,
+        title: format!(
+            "chore(ci): update workflow pin from v{} to v{}",
+            preview.current_version, preview.target_version
+        ),
+        body: format!(
+            "Update the pin in `{}` from `{}` to `{}`.\n\n[Reviewed stable release]({}) · Approved repository tree `{}`\n\nEvidence SHA-256 `{}` · Result SHA-256 `{}`",
+            preview.file,
+            preview.current_commit,
+            preview.target_commit,
+            preview.release,
+            preview.approved_tree,
+            preview.evidence_sha256,
+            preview.result_sha256
+        ),
+    };
+    pin.publish(path, args.replay_port, &args.handoff)
+}
+
+fn plan(
+    args: &Args,
+    inputs: &BTreeMap<String, Workflow>,
+    base: Option<&str>,
+    complete: bool,
+) -> Result<(Option<Preview>, Option<serde_json::Value>), Failure> {
+    args.handoff.check(args.publish_github.is_some())?;
+    if !complete {
+        return Ok((None, None));
+    }
+    let preview = preview(args, inputs, base)?;
+    let publication = match &args.publish_github {
+        None => None,
+        Some(path) => Some(publish(
+            args,
+            inputs,
+            base,
+            preview.as_ref().ok_or_else(invalid)?,
+            path,
+        )?),
+    };
+    Ok((preview, publication))
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
@@ -315,11 +407,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         .flat_map(|f| &f.pins)
         .all(|p| p.status == Status::Pinned);
     let base_revision = revision(&args.path);
-    let preview = if complete {
-        preview(&args, &inputs, base_revision.as_deref())?
-    } else {
-        None
-    };
+    let (preview, publication) = plan(&args, &inputs, base_revision.as_deref(), complete)?;
     let files = inputs
         .iter()
         .map(|(path, file)| {
@@ -340,6 +428,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         base_revision,
         files,
         preview,
+        observation: publication,
     };
     serde_json::to_writer_pretty(io::stdout().lock(), &report)
         .map_err(|_| Failure::new(1, "cannot write workflow inventory"))?;

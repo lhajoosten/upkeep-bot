@@ -1,7 +1,9 @@
 //! GitHub delivery preview, inspection, and create-only publication.
+mod pins;
 mod publish;
 use super::{Failure, azure, delivery_files, pr_context, review};
 use clap::Args as ClapArgs;
+pub(super) use pins::PinRequest;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Write},
@@ -74,8 +76,12 @@ fn read_target(args: &Args) -> Result<Target, Failure> {
         .target
         .clone()
         .unwrap_or_else(|| args.path.join(".upkeep/github.json"));
-    let mut target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
+    let target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid GitHub delivery target"))?;
+    validate_target(target)
+}
+
+fn validate_target(mut target: Target) -> Result<Target, Failure> {
     if !component(&target.owner)
         || !component(&target.repository)
         || target.repository_id == 0
@@ -148,6 +154,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             &changes,
             &title,
             &body,
+            None,
         )?)
     } else if args.inspect {
         Some(Remote::new(&target, args.replay_port)?.observe(
