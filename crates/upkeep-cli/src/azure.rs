@@ -416,6 +416,8 @@ pub(super) struct RunManifest {
     pub(super) target_sha256: String,
     pub(super) path: PathBuf,
     pub(super) creation_budget: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) security_first: bool,
     pub(super) candidates: Vec<RunCandidate>,
 }
 
@@ -453,7 +455,7 @@ pub(super) fn run_once(args: RunArgs) -> Result<(), Failure> {
     }
     let (results, failure) = process_candidates(prepared, args.publish, manifest.creation_budget);
     let summary = serde_json::json!({"mode": if args.publish {"publish"} else {"report_only"},
-        "creation_budget": manifest.creation_budget, "candidates": results});
+        "creation_budget": manifest.creation_budget, "security_first": manifest.security_first, "candidates": results});
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &summary)
         .map_err(|_| Failure::new(1, "cannot write Azure run summary"))?;
@@ -487,6 +489,7 @@ fn read_manifest(path: &std::path::Path) -> Result<(RunManifest, Target, Vec<u8>
 }
 
 struct StagedCandidate {
+    remediation: bool,
     digest: String,
     delivery: Args,
     preview: serde_json::Value,
@@ -515,7 +518,10 @@ fn stage_all(
         // Validate every candidate before the first write, including deferred ones.
         let mut preview_args = delivery.clone();
         preview_args.replay_port = None;
-        let preview = execute(preview_args, Operation::OfflinePreview)?;
+        let checked = Delivery::prepare(preview_args, Operation::OfflinePreview)?;
+        let remediation =
+            pr_context::classified_updates(&checked.report).any(|(_, cleared)| cleared);
+        let preview = checked.dispatch()?;
         let source = preview["pull_request"]["sourceRefName"]
             .as_str()
             .ok_or_else(|| Failure::new(5, "invalid Azure run candidate identity"))?;
@@ -523,10 +529,15 @@ fn stage_all(
             return Err(Failure::new(5, "duplicate Azure run candidate identity"));
         }
         prepared.push(StagedCandidate {
+            remediation,
             digest: candidate.report_sha256,
             delivery,
             preview,
         });
+    }
+    if manifest.security_first {
+        // Stable partition preserves the digest order within each priority.
+        prepared.sort_by_key(|candidate| !candidate.remediation);
     }
     Ok(prepared)
 }
@@ -574,6 +585,7 @@ fn process_candidates(
     for (
         index,
         StagedCandidate {
+            remediation,
             digest,
             delivery,
             preview,
@@ -604,6 +616,7 @@ fn process_candidates(
         };
         results.push(serde_json::json!({
             "report_sha256": digest,
+            "remediation": remediation,
             "selection": if selected { "selected" } else { "deferred" },
             "status": status,
             "error": error,

@@ -38,6 +38,9 @@ pub(crate) struct RunArgs {
     /// Maximum candidate slots available to the Azure run, from 0 to 100.
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
     creation_budget: u8,
+    /// Reserve slots for confirmed advisory remediations before ordinary updates.
+    #[arg(long)]
+    security_first: bool,
     /// New artifact directory outside the checkout.
     #[arg(long)]
     output: PathBuf,
@@ -71,6 +74,7 @@ pub(crate) fn prepare_run(args: RunArgs, config: Option<PathBuf>) -> Result<(), 
         target_sha256: digest_bytes(&target),
         path: "/workspace".into(),
         creation_budget: usize::from(args.creation_budget),
+        security_first: args.security_first,
         candidates,
     };
     let manifest =
