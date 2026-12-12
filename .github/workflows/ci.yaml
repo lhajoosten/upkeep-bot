@@ -61,13 +61,13 @@ jobs:
           python3 -B scripts/check-azure-capacity-stale.py target/release/upkeep
       - name: Install dependency policy checker
         run: |
-          version=0.21.0
+          version=0.22.3
           archive=cargo-deny-$version-x86_64-unknown-linux-musl
           curl --fail --silent --show-error --location --retry 3 \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$archive.tar.gz" \
             --output "$RUNNER_TEMP/$archive.tar.gz"
           cd "$RUNNER_TEMP"
-          echo "a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903  $archive.tar.gz" | sha256sum --check
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $archive.tar.gz" | sha256sum --check
           tar -xzf "$archive.tar.gz" "$archive/cargo-deny"
           echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
       - name: Dependency policies
