@@ -28,3 +28,7 @@ complexity must each be at most 12. Python empty exception handlers and
 control flow leaving finally blocks also block the check. Fix the source
 and rerun the scan. Duplication analysis in this version supports TypeScript
 and TSX only. The npm fixtures are data.
+
+## Pull request titles
+
+Use `type(scope): subject` with a lowercase component and a single-line description. The shared Rolling Release check reads the live title on each edit. Use `chore(ci): refresh the scanner pin` for routine maintenance, `fix(azure): retry throttled reads` for a patch and `feat(api)!: remove legacy routes` for a breaking change. Review the release impact before merging.
