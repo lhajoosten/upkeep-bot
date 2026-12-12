@@ -190,6 +190,13 @@ pub(super) fn render(
     if let Some(evidence) = &report.security {
         append_security(&mut body, evidence, utf16_limit)?;
     }
+    if let Some(limit) = utf16_limit
+        && args.template.is_none()
+        && report.update_group.is_some()
+        && body.encode_utf16().count() > limit
+    {
+        body = compact_group(&report, limit)?;
+    }
     Ok((report, title, body))
 }
 
@@ -218,43 +225,236 @@ fn verified_report(args: &Args) -> Result<Prepared, Failure> {
     Ok(report)
 }
 
-fn update_rows(report: &Prepared) -> String {
-    let mut rows = Vec::new();
-    for m in &report.updates {
-        let notes = m
-            .release_notes
-            .as_deref()
-            .and_then(upkeep_registry::review_link)
-            .map(|url| {
-                format!(
-                    "[Release notes](<{}>)",
-                    url.replace('>', "%3E").replace('<', "%3C")
-                )
-            })
-            .unwrap_or_else(|| "Release notes unavailable".into());
-        let footprint = if m.lockfile_only {
+fn review_focus(category: &str) -> &'static str {
+    match category {
+        "major" => "Major releases can break APIs. Check call sites and migration steps.",
+        "minor" => "Check new defaults and exercise the APIs this project uses.",
+        "patch" => "Run regression tests for the behavior this project relies on.",
+        "python_epoch" => "The version epoch changes ordering. Check downstream constraints.",
+        "prerelease" | "python_pre" | "python_dev" => {
+            "Pre-release behavior can change. Confirm the intended release channel."
+        }
+        _ => "Check compatibility with supported runtimes and dependent packages.",
+    }
+}
+
+fn validation_text(report: &Prepared) -> String {
+    let scan = if report.security.is_none() {
+        " No advisory scan evidence was supplied."
+    } else {
+        ""
+    };
+    format!(
+        "The patch matches SHA-256 {} in the preparation report for base {}.{scan} Check CI results before merging.",
+        code(&report.patch_sha256),
+        code(&report.base_revision)
+    )
+}
+
+fn release_link(member: &Member) -> Option<String> {
+    member
+        .release_notes
+        .as_deref()
+        .and_then(upkeep_registry::review_link)
+        .map(|url| {
+            format!(
+                "[Release notes](<{}>)",
+                url.replace('>', "%3E").replace('<', "%3C")
+            )
+        })
+}
+
+fn ecosystem_name(ecosystem: upkeep_core::Ecosystem) -> &'static str {
+    match ecosystem {
+        upkeep_core::Ecosystem::Python => "Python",
+        upkeep_core::Ecosystem::Npm => "npm",
+    }
+}
+
+// A code span saves space on common package names and version numbers.
+// Retain the full escaping for anything that could break out of a span.
+fn compact_field(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.@/+!~".contains(&b))
+    {
+        format!("`{value}`")
+    } else {
+        code(value)
+    }
+}
+
+fn compact_rows(report: &Prepared, body: &mut String) -> Result<Vec<(usize, String)>, Failure> {
+    let mut groups = std::collections::BTreeMap::new();
+    for member in &report.updates {
+        let dep = &member.declaration;
+        groups
+            .entry((
+                dep.ecosystem,
+                &dep.manifest,
+                &member.lockfile,
+                &dep.group,
+                member.lockfile_only,
+            ))
+            .or_insert_with(Vec::new)
+            .push(member);
+    }
+    let mut links = Vec::new();
+    for ((ecosystem, manifest, lock, group, lock_only), members) in groups {
+        let scope = if lock_only {
             "lockfile only"
         } else {
             "manifest and lockfile"
         };
-        rows.push(format!(
-            "- {} from {} to {} in {} ({}). Policy proposes a {} update. Verified {} in {}. {}.",
-            code(&m.declaration.name),
-            code(&m.baseline),
-            code(&m.target),
-            code(&m.declaration.manifest.to_string_lossy()),
-            code(&m.declaration.group),
-            code(&m.category),
-            footprint,
-            code(&m.lockfile.to_string_lossy()),
-            notes
-        ));
+        append_text(
+            body,
+            &format!(
+                "\n\n### {} · {} · {} · {} ({scope})\n",
+                ecosystem_name(ecosystem),
+                compact_field(&manifest.to_string_lossy()),
+                compact_field(group),
+                compact_field(&lock.to_string_lossy())
+            ),
+        )?;
+        for member in members {
+            append_text(
+                body,
+                &format!(
+                    "\n- {} {} → {} ({})",
+                    compact_field(&member.declaration.name),
+                    compact_field(&member.baseline),
+                    compact_field(&member.target),
+                    compact_field(&member.category)
+                ),
+            )?;
+            if let Some(link) = release_link(member) {
+                links.push((body.len(), format!(" {link}")));
+            }
+        }
     }
-    rows.join("\n")
+    Ok(links)
 }
 
-fn render_template(args: &Args, report: &Prepared) -> Result<(String, String), Failure> {
-    let template = load_template(args)?;
+fn compact_group(report: &Prepared, limit: usize) -> Result<String, Failure> {
+    let mut body = format!(
+        "## {} dependency updates\n\nReview API compatibility and transitive lockfile changes.",
+        report.updates.len()
+    );
+    let links = compact_rows(report, &mut body)?;
+    let unavailable = report.updates.len() - links.len();
+    if unavailable > 0 {
+        append_text(
+            &mut body,
+            &format!("\n\nRelease notes unavailable for {unavailable} updates."),
+        )?;
+    }
+    let notice = body.len();
+    let reserved = omitted_links(links.len());
+    append_text(&mut body, &reserved)?;
+    append_text(
+        &mut body,
+        &format!("\n\n## Preparation evidence\n\n{}", validation_text(report)),
+    )?;
+    if let Some(evidence) = &report.security {
+        append_security(&mut body, evidence, Some(limit))?;
+    }
+    // Reserve room for every version, the evidence and the omission count
+    // before allocating space to complete, validated release links.
+    let mut remaining = limit.saturating_sub(body.encode_utf16().count());
+    let mut omitted = links.len();
+    let mut included = Vec::new();
+    for (offset, link) in links {
+        let size = link.encode_utf16().count();
+        if size <= remaining {
+            included.push((offset, link));
+            remaining -= size;
+            omitted -= 1;
+        }
+    }
+    body.replace_range(notice..notice + reserved.len(), &omitted_links(omitted));
+    for (offset, link) in included.into_iter().rev() {
+        body.insert_str(offset, &link);
+    }
+    Ok(body)
+}
+
+fn omitted_links(count: usize) -> String {
+    if count == 0 {
+        String::new()
+    } else {
+        format!(
+            "\n\nOmitted {count} release links to fit this description. See the preparation report."
+        )
+    }
+}
+
+fn update_row(member: &Member, cleared: bool) -> String {
+    let notes = release_link(member).unwrap_or_else(|| "Release notes unavailable".into());
+    let ecosystem = ecosystem_name(member.declaration.ecosystem);
+    let scope = if member.lockfile_only {
+        "lockfile only, within the declared range"
+    } else {
+        "manifest and lockfile"
+    };
+    let reason = if cleared {
+        "The rescan reports cleared advisories for this change."
+    } else {
+        "Selected by the dependency update policy."
+    };
+    format!(
+        "### {} ({ecosystem})\n\n- {} → {} · {} update · {notes}\n- {} ({}) and {} — {scope}\n- {reason} {}",
+        code(&member.declaration.name),
+        code(&member.baseline),
+        code(&member.target),
+        code(&member.category),
+        code(&member.declaration.manifest.to_string_lossy()),
+        code(&member.declaration.group),
+        code(&member.lockfile.to_string_lossy()),
+        review_focus(&member.category)
+    )
+}
+
+fn update_rows(report: &Prepared) -> Result<(String, bool), Failure> {
+    // Match the exact transition so another installation of the same package
+    // cannot inherit the advisory rationale.
+    let remediations: std::collections::BTreeSet<_> = report
+        .security
+        .iter()
+        .flat_map(|evidence| &evidence.checks)
+        .filter(|check| !check.cleared.is_empty() && check.cleared.is_disjoint(&check.remaining))
+        .map(|check| {
+            (
+                &check.package,
+                &check.lockfile,
+                &check.baseline,
+                &check.target,
+            )
+        })
+        .collect();
+    let mut updates = String::new();
+    let mut has_remediation = false;
+    for member in &report.updates {
+        let cleared = remediations.contains(&(
+            &member.declaration.name,
+            &member.lockfile,
+            &member.baseline,
+            &member.target,
+        ));
+        has_remediation |= cleared;
+        if !updates.is_empty() {
+            append_text(&mut updates, "\n\n")?;
+        }
+        append_text(&mut updates, &update_row(member, cleared))?;
+    }
+    Ok((updates, has_remediation))
+}
+
+fn title_summary(
+    report: &Prepared,
+    default_template: bool,
+    has_remediation: bool,
+) -> Result<String, Failure> {
     let summary = match (&report.update_group, &report.updates[..]) {
         (Some(name), _) => format!("Update dependency group {}", plain(name)),
         (None, [m]) => format!(
@@ -265,12 +465,19 @@ fn render_template(args: &Args, report: &Prepared) -> Result<(String, String), F
         ),
         _ => return Err(Failure::new(5, "expected a single update or named group")),
     };
-    let updates = update_rows(report);
-    let validation = format!(
-        "Offline resolution verified against base {}. Patch SHA-256 {}.",
-        code(&report.base_revision),
-        code(&report.patch_sha256)
-    );
+    if default_template {
+        let kind = if has_remediation { "fix" } else { "chore" };
+        Ok(format!("{kind}(deps): {summary}"))
+    } else {
+        Ok(summary)
+    }
+}
+
+fn render_template(args: &Args, report: &Prepared) -> Result<(String, String), Failure> {
+    let template = load_template(args)?;
+    let (updates, has_remediation) = update_rows(report)?;
+    let validation = validation_text(report);
+    let summary = title_summary(report, args.template.is_none(), has_remediation)?;
     let title = expand(&template.title, &[("summary", &summary)])?;
     let body = expand(
         &template.body,
@@ -282,26 +489,38 @@ fn render_template(args: &Args, report: &Prepared) -> Result<(String, String), F
     Ok((title, body))
 }
 
+fn append_remediation(body: &mut String, check: &Remediation) -> Result<(), Failure> {
+    append_text(
+        body,
+        &format!(
+            "\n\nRescan of {} in {} ({} → {})",
+            code(&check.package),
+            code(&check.lockfile.to_string_lossy()),
+            code(&check.baseline),
+            code(&check.target)
+        ),
+    )?;
+    if check.cleared.is_empty() {
+        append_text(body, " recorded no cleared advisories.")?;
+    } else {
+        append_text(body, " cleared ")?;
+        append_advisories(body, &check.cleared)?;
+    }
+    if !check.remaining.is_empty() {
+        append_text(body, " Remaining for this package: ")?;
+        append_advisories(body, &check.remaining)?;
+    }
+    Ok(())
+}
+
 fn append_security(
     body: &mut String,
     evidence: &SecurityEvidence,
     utf16_limit: Option<usize>,
 ) -> Result<(), Failure> {
+    append_text(body, "\n\n## Advisory evidence")?;
     for check in &evidence.checks {
-        append_text(
-            body,
-            &format!(
-                "\n\nRescan of {} in {} at {} cleared ",
-                code(&check.package),
-                code(&check.lockfile.to_string_lossy()),
-                code(&check.target)
-            ),
-        )?;
-        append_advisories(body, &check.cleared)?;
-        if !check.remaining.is_empty() {
-            append_text(body, " Remaining for this package: ")?;
-            append_advisories(body, &check.remaining)?;
-        }
+        append_remediation(body, check)?;
     }
     append_text(
         body,
@@ -372,7 +591,9 @@ fn load_template(args: &Args) -> Result<Template, Failure> {
             .map_err(|_| Failure::new(5, "invalid PR template"))?,
         None => Template {
             title: "{{summary}}".into(),
-            body: "{{updates}}\n\n{{validation}}".into(),
+            body:
+                "## Dependency changes\n\n{{updates}}\n\n## Preparation evidence\n\n{{validation}}"
+                    .into(),
         },
     };
     Ok(template)
