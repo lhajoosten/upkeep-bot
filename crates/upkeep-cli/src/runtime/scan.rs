@@ -51,22 +51,52 @@ struct Package {
     version: String,
     release: Option<String>,
     epoch: Option<u64>,
+    arch: Option<String>,
+    analyzed_by: Option<String>,
+}
+
+struct Installed<'a> {
+    id: &'a str,
+    version: String,
 }
 
 impl Package {
-    fn installed(&self) -> Result<&str, Failure> {
-        let mut version = self.version.clone();
-        if let Some(epoch) = self.epoch.filter(|e| *e != 0) {
-            version = format!("{epoch}:{version}");
-        }
-        if let Some(release) = &self.release {
-            version.push('-');
-            version.push_str(release);
-        }
-        if self.id != format!("{}@{version}", self.name) {
+    // Trivy's RPM analyzer uses version-release.arch for ID while its
+    // vulnerability detector uses epoch:version-release for InstalledVersion.
+    fn installed(&self) -> Result<Installed<'_>, Failure> {
+        let version = match self.release.as_deref() {
+            Some(release) if !release.is_empty() => format!("{}-{release}", self.version),
+            _ => self.version.clone(),
+        };
+        let installed = match self.epoch {
+            Some(epoch) if epoch != 0 => format!("{epoch}:{version}"),
+            _ => version.clone(),
+        };
+        let expected = if self.analyzed_by.as_deref() == Some("rpm") {
+            format!("{}@{version}.{}", self.name, self.rpm_arch()?)
+        } else {
+            format!("{}@{installed}", self.name)
+        };
+        if self.id != expected {
             return Err(invalid("inconsistent runtime package identity"));
         }
-        Ok(&self.id)
+        Ok(Installed {
+            id: &self.id,
+            version: installed,
+        })
+    }
+
+    fn rpm_arch(&self) -> Result<&str, Failure> {
+        if self.release.as_deref().is_none_or(str::is_empty) {
+            return Err(invalid("missing RPM release"));
+        }
+        match self.arch.as_deref() {
+            // Trivy reports an empty RPM architecture as "None" but uses the
+            // original empty string in the ID (e.g. gpg-pubkey).
+            Some("None") => Ok(""),
+            Some(arch @ ("x86_64" | "noarch")) => Ok(arch),
+            _ => Err(invalid("unsupported RPM architecture for linux/amd64")),
+        }
     }
 }
 
@@ -91,7 +121,7 @@ fn identifier(s: &str) -> bool {
 }
 
 impl Packages {
-    fn inventory(&self) -> Result<BTreeMap<&str, &str>, Failure> {
+    fn inventory(&self) -> Result<BTreeMap<&str, Installed<'_>>, Failure> {
         if self.class != "os-pkgs" || self.packages.is_empty() || self.packages.len() > 16_384 {
             return Err(invalid("expected a complete OS package inventory"));
         }
@@ -112,8 +142,9 @@ impl Packages {
         let mut ids = BTreeSet::new();
         for v in &self.vulnerabilities {
             if !identifier(&v.id)
-                || installed.get(v.pkg_name.as_str()) != Some(&v.pkg_id.as_str())
-                || v.pkg_id != format!("{}@{}", v.pkg_name, v.installed_version)
+                || !installed
+                    .get(v.pkg_name.as_str())
+                    .is_some_and(|p| p.id == v.pkg_id && p.version == v.installed_version)
                 || !ids.insert(format!("{}:{}", v.pkg_name, v.id))
                 || ids.len() > 4096
             {

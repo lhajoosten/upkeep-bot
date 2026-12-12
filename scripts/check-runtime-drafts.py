@@ -107,6 +107,45 @@ def rejection_cases(args, bundle, package):
             receipt.write_bytes(prior)
 
 
+def rpm_identity(args, bundle):
+    # Reduced from Trivy 0.77.0 against the official AlmaLinux 9.9 minimal image.
+    report = bundle / "before.json"
+    receipt = bundle / "before.receipt.json"
+    original = report.read_bytes()
+    saved = receipt.read_bytes()
+    data = json.loads(original)
+    result = data["Results"][0]
+    result["Type"] = "alma"
+    rpm = {"Name": "openssl-libs", "ID": "openssl-libs@3.5.9-1.el9_9.x86_64", "Epoch": 1,
+           "Release": "1.el9_9", "Version": "3.5.9", "Arch": "x86_64", "AnalyzedBy": "rpm"}
+    key = {"Name": "gpg-pubkey", "ID": "gpg-pubkey@b86b3716-61e69f29.", "Arch": "None",
+           "Release": "61e69f29", "Version": "b86b3716", "AnalyzedBy": "rpm"}
+    finding = {"PkgID": rpm["ID"], "PkgName": rpm["Name"], "InstalledVersion": "1:3.5.9-1.el9_9",
+               "Severity": "HIGH", "VulnerabilityID": "CVE-2026-107493"}
+    result["Packages"] = [rpm, key]
+    result["Vulnerabilities"] = [finding, {**finding, "VulnerabilityID": "TEST-2"}]
+    approval = bundle / "approval.json"
+    policy = approval.read_bytes()
+    write(approval, {**json.loads(policy), "targets": ["openssl-libs:CVE-2026-107493"]})
+    for owner, field, value in [(rpm, "Arch", "aarch64"), (rpm, "ID", "openssl-libs@1:3.5.9-1.el9_9"),
+                                (finding, "InstalledVersion", "3.5.9-1.el9_9"),
+                                (finding, "PkgID", "openssl-libs@3.5.9-1.el9_9.noarch"), (None, None, None)]:
+        if owner is not None:
+            prior, owner[field] = owner[field], value
+        write(report, data)
+        write(receipt, {**json.loads(saved), "scan_sha256": sha(report.read_bytes())})
+        attempt = subprocess.run(args, capture_output=True)
+        if owner is None:
+            assert attempt.returncode == 0, attempt.stderr
+            assert json.loads(attempt.stdout)["cleared"] == ["openssl-libs:CVE-2026-107493"]
+        else:
+            assert attempt.returncode == 5 and not attempt.stdout, attempt
+            owner[field] = prior
+    report.write_bytes(original)
+    receipt.write_bytes(saved)
+    approval.write_bytes(policy)
+
+
 def check_source(args, bundle, source):
     changed = source.read_bytes()
     source.write_bytes(changed + b"# unapproved edit\n")
@@ -155,6 +194,7 @@ def main(cli):
     new = "nginx:1.30.9-alpine@sha256:" + "2" * 64
     for package, source, before, after in [
         ("nginx", f"FROM {old}\n", old, new),
+        ("openssl-libs", f"FROM {old}\n", old, new),
         ("openssl", f"FROM {old}\nARG OPENSSL_VERSION=1.0\nRUN apt-get install openssl=${{OPENSSL_VERSION}}\n", "OPENSSL_VERSION=1.0", "OPENSSL_VERSION=1.1"),
     ]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,6 +204,8 @@ def main(cli):
                     "--runtime-evidence", bundle, "--patch", bundle / "update.patch"]
             rejection_cases(args, bundle, package)
             check_source(args, bundle, root / "repo" / "Dockerfile")
+            if package == "openssl-libs":
+                rpm_identity(args, bundle)
             report = deliver(cli, root, bundle)
             assert report["cleared"] == [package + ":TEST-1"]
             assert report["residual"] == [package + ":TEST-2"]
