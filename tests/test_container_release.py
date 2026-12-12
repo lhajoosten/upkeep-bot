@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -194,3 +195,123 @@ class ContainerReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "conflicting identity"):
                 release.registry_operation("stage", TAG, REVISION)
             docker.assert_not_called()
+
+
+class RollingContainerTests(unittest.TestCase):
+    def test_only_successful_same_repository_main_push_is_eligible(self):
+        run = {
+            "name": "Rust CI",
+            "path": ".github/workflows/ci.yaml",
+            "event": "push",
+            "head_repository": {"full_name": release.PACKAGE},
+            "head_branch": "main",
+            "head_sha": REVISION,
+            "conclusion": "success",
+        }
+        release.validate_ci_run(run, REVISION)
+        for override in (
+            {"name": "Source complexity"},
+            {"path": ".github/workflows/another.yaml"},
+            {"event": "pull_request"},
+            {"head_repository": {"full_name": "fork/upkeep-bot"}},
+            {"head_branch": "topic"},
+            {"head_sha": "e" * 40},
+            {"conclusion": "failure"},
+            {"conclusion": "cancelled"},
+        ):
+            with self.subTest(override=override), self.assertRaises(release.ReleaseError):
+                release.validate_ci_run(run | override, REVISION)
+
+    def test_publication_requires_current_protected_main(self):
+        for protected, head in ((False, REVISION), (True, "b" * 40)):
+            branch = {"protected": protected, "commit": {"sha": head}}
+            with (
+                self.subTest(branch=branch),
+                patch.dict(os.environ, {"GH_TOKEN": "unused"}),
+                patch.object(release, "request", return_value=io.BytesIO(json.dumps(branch).encode())),
+                self.assertRaisesRegex(release.ReleaseError, "superseded"),
+            ):
+                release.require_current_main(REVISION)
+
+    def test_publish_sha_then_edge_and_retry_without_touching_stable(self):
+        candidate = manifest("a")
+        sha_tag = f"sha-{REVISION}"
+        tags = {candidate[0]: candidate}
+        registry = Mock()
+        registry.manifest.side_effect = tags.get
+        registry.config.return_value = config()
+
+        def put(tag, value):
+            tags[tag] = value
+            return value[0]
+
+        registry.put_manifest.side_effect = put
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": f"{directory}/summary"}),
+            patch.object(release.Path, "write_text") as evidence,
+            patch.object(release, "cli_version", return_value=TAG[1:]),
+            patch.object(release, "require_current_main"),
+        ):
+            release.publish(registry, sha_tag, REVISION, candidate[0])
+            self.assertEqual(list(tags), [candidate[0], sha_tag, "edge"])
+            self.assertEqual(tags[sha_tag], tags["edge"])
+            registry.put_manifest.reset_mock()
+            release.publish(registry, sha_tag, REVISION, candidate[0])
+            registry.put_manifest.assert_not_called()
+            registry.promote.assert_not_called()
+            receipt = json.loads(evidence.call_args.args[0])
+            self.assertTrue(receipt["reused"])
+            self.assertEqual(receipt["edgeDigest"], candidate[0])
+            self.assertNotIn("latestDigest", receipt)
+
+    def test_superseded_build_does_not_move_edge_after_sha_write(self):
+        candidate = manifest("a")
+        registry = Mock()
+        registry.manifest.side_effect = [candidate, None, None]
+        registry.config.return_value = config()
+        with (
+            patch.object(release, "cli_version", return_value=TAG[1:]),
+            patch.object(
+                release, "require_current_main",
+                side_effect=[None, release.ReleaseError("superseded")],
+            ),
+            self.assertRaisesRegex(release.ReleaseError, "superseded"),
+        ):
+            release.publish(registry, f"sha-{REVISION}", REVISION, candidate[0])
+        registry.put_manifest.assert_called_once_with(f"sha-{REVISION}", candidate)
+        registry.promote.assert_not_called()
+
+    def test_edge_must_advance_from_a_verified_ancestor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", directory, *args], text=True
+                ).strip()
+
+            git("init", "--quiet")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            git("commit", "--allow-empty", "-m", "first")
+            first = git("rev-parse", "HEAD")
+            git("commit", "--allow-empty", "-m", "second")
+            second = git("rev-parse", "HEAD")
+            previous = manifest("a")
+            candidate = manifest("b")
+            registry = Mock()
+            registry.manifest.return_value = previous
+            with (
+                patch.dict(os.environ, {"GIT_DIR": f"{directory}/.git"}),
+                patch.object(release, "require_current_main"),
+            ):
+                registry.config.return_value = config(revision=first)
+                release.promote_edge(registry, second, candidate)
+                registry.put_manifest.assert_called_once_with("edge", candidate)
+                registry.put_manifest.reset_mock()
+                registry.config.return_value = config(revision=second)
+                with self.assertRaisesRegex(release.ReleaseError, "rewind"):
+                    release.promote_edge(registry, first, candidate)
+                registry.manifest.side_effect = [previous, candidate]
+                with self.assertRaisesRegex(release.ReleaseError, "differs"):
+                    release.promote_edge(registry, first, candidate)
+                registry.put_manifest.assert_not_called()

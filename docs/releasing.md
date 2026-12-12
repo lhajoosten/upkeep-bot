@@ -14,7 +14,7 @@ Configure `RELEASE_APP_ID`, the `RELEASE_APP_PRIVATE_KEY` secret and the `ROLLIN
 
 To preview, dispatch **Rolling Release** without a retry number. It reads the default branch with the read-only runner token. Review the stable boundary, selected PRs, version and proposed file changes before enabling writes. A manual retry by PR number requires protected `main` and enabled writes. Merge each release proposal only after its version, changelog and Cargo changes have been reviewed.
 
-The release cycle receives `image-enabled: 'false'`. It owns the stable Git tag and GitHub Release. The tag-triggered Upkeep workflow owns GHCR publication and retains its smoke test and Grype gate. Keep image publication disabled in the provider to avoid competing writers.
+The release cycle receives `image-enabled: 'false'`. It owns the stable Git tag and GitHub Release. The Upkeep Container release workflow owns GHCR publication and retains its smoke test and Grype gate. Keep image publication disabled in the provider to avoid competing writers.
 
 To roll back, pause the writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow active publication attempts to settle, then revert the caller and CI together. Check for existing proposals and stable tags before enabling the prior caller. Preserve the release App settings and release history throughout.
 
@@ -22,7 +22,7 @@ To roll back, pause the writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow 
 
 See [container evidence](container-evidence.md) for staging, signing, independent verification and rollback.
 
-The Container release workflow starts when the release App creates a canonical stable Git tag containing the workflow. It checks out the tagged commit, verifies the Cargo CLI version and builds the locked Linux/amd64 image. It smoke-tests that image with an offline fixture scan and gates publication on Grype's High and Critical findings, including unfixed findings. It uploads the scan report and publication evidence for 90 days. [Release-log's container delivery pattern](https://github.com/lhajoosten/rolling-release/blob/v0.5.0/docs/container-release.md)
+The same workflow publishes `sha-<full commit>` and `edge` after Rust CI passes on the current protected main revision. It publishes stable images when the release App creates a canonical stable Git tag containing the workflow. It checks out the tagged commit, verifies the Cargo CLI version and builds the locked Linux/amd64 image. It smoke-tests that image with an offline fixture scan and gates publication on Grype's High and Critical findings, including unfixed findings. It uploads the scan report and publication evidence for 90 days. [Release-log's container delivery pattern](https://github.com/lhajoosten/rolling-release/blob/v0.5.0/docs/container-release.md)
 
 `ghcr.io/lhajoosten/upkeep-bot:vMAJOR.MINOR.PATCH` identifies a version. `ghcr.io/lhajoosten/upkeep-bot:latest` tracks the highest published stable version and shares that version's manifest digest. Use the `ghcr.io/lhajoosten/upkeep-bot@sha256:…` reference in the run summary or `publication.json` to pin deployments.
 

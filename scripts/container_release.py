@@ -1,4 +1,4 @@
-"""Validate source and reconcile stable Upkeep image tags on GHCR."""
+"""Validate source and reconcile stable and rolling Upkeep image tags on GHCR."""
 
 import base64
 import hashlib
@@ -53,15 +53,59 @@ def cli_version():
     return version
 
 
+def validate_ci_run(run, revision):
+    require(
+        run["name"] == "Rust CI"
+        and run["path"] == ".github/workflows/ci.yaml"
+        and run["event"] == "push"
+        and run["head_repository"]["full_name"] == PACKAGE
+        and run["head_branch"] == "main"
+        and run["head_sha"] == revision
+        and run["conclusion"] == "success",
+        "Expected successful Rust CI for the exact main push.",
+    )
+
+
+def require_current_main(revision):
+    branch = json.loads(
+        read(
+            request(
+                f"https://api.github.com/repos/{PACKAGE}/branches/main",
+                {"Authorization": f"Bearer {os.environ['GH_TOKEN']}"},
+            )
+        )
+    )
+    require(
+        branch["protected"] is True and branch["commit"]["sha"] == revision,
+        "Release superseded or main is no longer protected.",
+    )
+
+
 def validate(tag, revision):
-    version_key(tag)
     require(REVISION.fullmatch(revision), "Expected a full event commit SHA.")
-    require(cli_version() == tag[1:], "CLI package version does not match release tag.")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    tagged = subprocess.check_output(
-        ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True
-    ).strip()
-    require(head == tagged == revision, "Checkout, tag and event commit must agree.")
+    require(head == revision, "Checkout and event commit must agree.")
+    version = cli_version()
+    version_key(f"v{version}")
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
+        require(tag == f"sha-{revision}", "Rolling tag must identify the event commit.")
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        validate_ci_run(event["workflow_run"], revision)
+    else:
+        require(os.environ["GITHUB_EVENT_NAME"] == "push", "Expected a tag push.")
+        require(tag == f"v{version}", "CLI package version does not match release tag.")
+        tagged = subprocess.check_output(
+            ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True
+        ).strip()
+        require(tagged == revision, "Release tag and event commit must agree.")
+    return version
+
+
+def expected_identity(tag, revision):
+    # Both channels label the CLI with its Cargo version.
+    if tag == f"sha-{revision}":
+        return f"v{cli_version()}", revision
+    return tag, revision
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -211,6 +255,7 @@ def registry_operation(command, tag, revision):
     registry = Registry(auth)
     if command == "publish":
         return publish(registry, tag, revision, os.environ["VERIFIED_DIGEST"])
+    identity = expected_identity(tag, revision)
     with tempfile.TemporaryDirectory(prefix="upkeep-ghcr-") as directory:
         path = Path(directory)
         fd = os.open(path / "config.json", os.O_CREAT | os.O_WRONLY, 0o600)
@@ -232,7 +277,7 @@ def registry_operation(command, tag, revision):
         existing = registry.manifest(tag)
         if existing:
             require(
-                config_identity(registry.config(existing[1])) == (tag, revision),
+                config_identity(registry.config(existing[1])) == identity,
                 "Existing version image has a conflicting identity.",
             )
         if command == "prepare":
@@ -246,12 +291,12 @@ def registry_operation(command, tag, revision):
 
         config_digest, config = image_config(docker, path / "candidate.tar")
         require(
-            config_identity(config) == (tag, revision),
+            config_identity(config) == identity,
             "Tested image has a conflicting identity.",
         )
         require(
             bool(existing) == (os.environ["REUSED"] == "true"),
-            "Stable tag changed while testing the image.",
+            "Release tag changed while testing the image.",
         )
         if not existing:
             tag = f"candidate-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
@@ -267,29 +312,57 @@ def registry_operation(command, tag, revision):
             print(f"digest={published[0]}", file=output)
 
 
+def promote_edge(registry, revision, candidate):
+    """Fail closed on unrelated history or a changed alias, even after a main reset."""
+    edge = registry.manifest("edge")
+    if edge:
+        _, previous = config_identity(registry.config(edge[1]))
+        immutable = registry.manifest(f"sha-{previous}")
+        require(immutable and immutable[0] == edge[0], "Edge differs from its SHA tag.")
+        if previous == revision:
+            require(edge[0] == candidate[0], "Conflicting edge image for this revision.")
+            return edge[0]
+        ancestry = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", previous, revision], check=False
+        )
+        require(ancestry.returncode == 0, "Refusing to rewind or diverge from edge.")
+    # All writers share the Actions queue. Check again after the SHA tag write.
+    require_current_main(revision)
+    return registry.put_manifest("edge", candidate)
+
+
 def publish(registry, tag, revision, digest):
     """Promote only the manifest verified on the independent runner."""
     require(DIGEST.fullmatch(digest), "Expected a verified image digest.")
     candidate = registry.manifest(digest)
+    identity = expected_identity(tag, revision)
     require(candidate and candidate[0] == digest, "Verified manifest unavailable.")
     require(
-        config_identity(registry.config(candidate[1])) == (tag, revision),
+        config_identity(registry.config(candidate[1])) == identity,
         "Verified image has a conflicting identity.",
     )
+    rolling = tag == f"sha-{revision}"
     existing = registry.manifest(tag)
     if existing:
-        require(existing[0] == digest, "Stable version has a different digest.")
-    else:
+        require(existing[0] == digest, "Release tag has a different digest.")
+    if rolling:
+        require_current_main(revision)
+    if not existing:
         registry.put_manifest(tag, candidate)
-    latest_digest = registry.promote(tag, candidate)
+    if rolling:
+        alias = "edge"
+        alias_digest = promote_edge(registry, revision, candidate)
+    else:
+        alias = "latest"
+        alias_digest = registry.promote(tag, candidate)
     evidence = {
         "image": f"{IMAGE}:{tag}",
         "digestReference": f"{IMAGE}@{digest}",
-        "latestDigest": latest_digest,
+        f"{alias}Digest": alias_digest,
         "configDigest": candidate[1],
         "source": SOURCE,
         "revision": revision,
-        "version": tag[1:],
+        "version": identity[0][1:],
         "platform": PLATFORM,
         "reused": existing is not None,
     }
@@ -299,7 +372,7 @@ def publish(registry, tag, revision, digest):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(f"Upkeep image `{IMAGE}@{digest}` from `{revision}`\n", file=summary)
         print(
-            f"Version `{tag}` · latest `{latest_digest}` · reused `{evidence['reused']}`",
+            f"Tag `{tag}` · {alias} `{alias_digest}` · reused `{evidence['reused']}`",
             file=summary,
         )
 
@@ -312,8 +385,13 @@ def main():
     )
     tag = os.environ["RELEASE_TAG"]
     revision = os.environ["RELEASE_SHA"]
-    validate(tag, revision)
-    if command != "validate":
+    version = validate(tag, revision)
+    if command == "validate":
+        if tag == f"sha-{revision}":
+            require_current_main(revision)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"version={version}", file=output)
+    else:
         registry_operation(command, tag, revision)
 
 
