@@ -539,6 +539,11 @@ fn simple_python_feed_fetch_inspect_and_catalog_replay() {
         .success();
     let report: Value = serde_json::from_slice(&plan.get_output().stdout).unwrap();
     assert_eq!(report["entries"][0]["target"], "1.1");
+    let evidence = &report["entries"][0]["python_evidence"];
+    for field in ["route_sha256", "metadata_sha256"] {
+        assert_eq!(evidence[field].as_str().unwrap().len(), 64);
+    }
+    assert!(!report.to_string().contains("127.0.0.1"));
     handle.join().unwrap();
     let replay = json!({"internal:pypi":{"my-pkg":serde_json::from_str::<Value>(body).unwrap()}})
         .to_string();
@@ -551,6 +556,7 @@ fn simple_python_feed_fetch_inspect_and_catalog_replay() {
         .success();
     let report: Value = serde_json::from_slice(&replayed.get_output().stdout).unwrap();
     assert_eq!(report["entries"][0]["target"], "1.1");
+    assert!(report["entries"][0].get("python_evidence").is_none());
 }
 
 #[test]
