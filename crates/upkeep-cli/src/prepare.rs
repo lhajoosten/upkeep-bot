@@ -11,7 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::Command,
 };
-use upkeep_core::{Dependency, Ecosystem};
+use upkeep_core::{Dependency, Ecosystem, planning::same_declaration};
 
 mod azure_run;
 pub(super) use azure_run::{RunArgs, prepare_run};
@@ -492,17 +492,8 @@ fn version_order(
     candidate: &str,
     baseline: &str,
 ) -> Result<std::cmp::Ordering, Failure> {
-    fn compare<V: Ord + std::str::FromStr>(
-        a: &str,
-        b: &str,
-    ) -> Result<std::cmp::Ordering, Failure> {
-        let parse = |s: &str| s.parse::<V>().map_err(|_| fail("invalid plan version"));
-        Ok(parse(a)?.cmp(&parse(b)?))
-    }
-    match ecosystem {
-        Ecosystem::Npm => compare::<node_semver::Version>(candidate, baseline),
-        Ecosystem::Python => compare::<pep508_rs::pep440_rs::Version>(candidate, baseline),
-    }
+    upkeep_core::planning::compare_versions(ecosystem, candidate, baseline)
+        .ok_or_else(|| fail("invalid plan version"))
 }
 
 fn select<'a>(
@@ -584,20 +575,6 @@ fn select<'a>(
             .push(change);
     }
     Ok(projects)
-}
-
-pub(super) fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
-    if candidate.group != planned.group
-        || candidate.name != planned.name
-        || candidate.ecosystem != planned.ecosystem
-    {
-        return false;
-    }
-    if planned.ecosystem == Ecosystem::Npm || candidate.requirement == planned.requirement {
-        return true;
-    }
-    let parse = |dep: &Dependency| dep.requirement.parse::<pep508_rs::Requirement>().ok();
-    matches!((parse(candidate), parse(planned)), (Some(a), Some(b)) if a.marker == b.marker && a.extras == b.extras)
 }
 
 fn other_direct_versions(
@@ -899,30 +876,6 @@ fn prepare_project(
 mod tests {
     use super::*;
 
-    #[test]
-    fn partitioned_python_declarations_retain_their_identity_after_editing() {
-        let dep = |requirement: &str| Dependency {
-            manifest: "pyproject.toml".into(),
-            group: "project".into(),
-            name: "widget".into(),
-            ecosystem: Ecosystem::Python,
-            requirement: requirement.into(),
-            constraint: None,
-        };
-        let original = dep("widget[cli]==1.0; python_version < '3.12'");
-        assert!(same_declaration(
-            &original,
-            &dep("widget[cli]==1.1; python_version < '3.12'")
-        ));
-        assert!(!same_declaration(
-            &original,
-            &dep("widget[cli]==1.1; python_version >= '3.12'")
-        ));
-        assert!(!same_declaration(
-            &original,
-            &dep("widget==1.1; python_version < '3.12'")
-        ));
-    }
     #[test]
     #[allow(clippy::unwrap_used)]
     fn security_gate_checks_the_claimed_fix_and_rejects_persisting_advisories() {
