@@ -1,0 +1,45 @@
+name: Rolling Release
+run-name: release:${{ github.event.pull_request.number || inputs.retry-pr || 'preview' }}
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      retry-pr:
+        description: Merged release PR number to retry (leave empty for preview)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: release-log-consumer-${{ github.repository }}-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.retry-pr == '' || github.ref == 'refs/heads/main'))
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+      packages: write
+    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@v0.10.1
+    with:
+      retry-pr: ${{ inputs.retry-pr }}
+      # Require deliberate activation after the paused pilot and ruleset review.
+      write-enabled: ${{ github.ref == 'refs/heads/main' && vars.ROLLING_RELEASE_V010_ENABLED == 'true' && vars.RELEASE_LOG_WRITE_ENABLED != 'false' && 'true' || 'false' }}
+      bot: ${{ vars.ROLLING_RELEASE_BOT || 'rolling-release-log[bot]' }}
+      start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
+      # This caller delegates images to Upkeep's tag-triggered container workflow.
+      image-enabled: 'false'
+      app-id: ${{ vars.RELEASE_APP_ID }}
+    secrets:
+      app-private-key: ${{ github.event_name == 'workflow_dispatch' && inputs.retry-pr == '' && 'unused-for-read-only-preview' || secrets.RELEASE_APP_PRIVATE_KEY }}
