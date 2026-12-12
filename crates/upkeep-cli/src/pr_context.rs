@@ -342,19 +342,35 @@ fn compact_rows(report: &Prepared, body: &mut String) -> Result<Vec<(usize, Stri
     Ok(links)
 }
 
+// A missing field says only what reached preparation. Registry metadata can
+// be absent or filtered upstream, and the renderer never fetches a link.
+fn link_coverage(report: &Prepared, valid: usize) -> String {
+    let total = report.updates.len();
+    let missing = report
+        .updates
+        .iter()
+        .filter(|member| member.release_notes.is_none())
+        .count();
+    let rejected = total - missing - valid;
+    let mut description = String::new();
+    if missing > 0 {
+        description.push_str(&format!("\n\nThe preparation report supplied no release notes link for {missing} of {total} updates."));
+    }
+    if rejected > 0 {
+        description.push_str(&format!(
+            "\n\nSupplied links failed validation for {rejected} of {total} updates."
+        ));
+    }
+    description
+}
+
 fn compact_group(report: &Prepared, limit: usize) -> Result<String, Failure> {
     let mut body = format!(
         "## {} dependency updates\n\nReview API compatibility and transitive lockfile changes.",
         report.updates.len()
     );
     let links = compact_rows(report, &mut body)?;
-    let unavailable = report.updates.len() - links.len();
-    if unavailable > 0 {
-        append_text(
-            &mut body,
-            &format!("\n\nRelease notes unavailable for {unavailable} updates."),
-        )?;
-    }
+    append_text(&mut body, &link_coverage(report, links.len()))?;
     let notice = body.len();
     let reserved = omitted_links(links.len());
     append_text(&mut body, &reserved)?;
@@ -389,14 +405,21 @@ fn omitted_links(count: usize) -> String {
     if count == 0 {
         String::new()
     } else {
+        let noun = if count == 1 { "link" } else { "links" };
         format!(
-            "\n\nOmitted {count} release links to fit this description. See the preparation report."
+            "\n\nOmitted {count} release {noun} to fit this description. See the preparation report."
         )
     }
 }
 
 fn update_row(member: &Member, cleared: bool) -> String {
-    let notes = release_link(member).unwrap_or_else(|| "Release notes unavailable".into());
+    let notes = match release_link(member) {
+        Some(link) => link,
+        None if member.release_notes.is_some() => {
+            "Supplied release notes link failed validation".into()
+        }
+        None => "No release notes link in the preparation report".into(),
+    };
     let ecosystem = ecosystem_name(member.declaration.ecosystem);
     let scope = if member.lockfile_only {
         "lockfile only, within the declared range"
@@ -456,12 +479,23 @@ fn update_rows(report: &Prepared) -> Result<(String, bool), Failure> {
     Ok((updates, has_remediation))
 }
 
+fn group_summary(name: &str, members: &[Member]) -> String {
+    let count = members
+        .iter()
+        .map(|member| (member.declaration.ecosystem, &member.declaration.name))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let noun = if count == 1 { "package" } else { "packages" };
+    format!("Update {count} {noun} in {}", plain(name))
+}
+
 fn title_summary(
     report: &Prepared,
     default_template: bool,
     has_remediation: bool,
 ) -> Result<String, Failure> {
     let summary = match (&report.update_group, &report.updates[..]) {
+        (Some(name), members) if default_template => group_summary(name, members),
         (Some(name), _) => format!("Update dependency group {}", plain(name)),
         (None, [m]) => format!(
             "Update {} from {} to {}",
