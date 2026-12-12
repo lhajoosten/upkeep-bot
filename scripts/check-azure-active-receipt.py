@@ -1,5 +1,6 @@
 """Exercise active receipt verification through the CLI against a loopback Azure replay."""
 
+import copy
 import difflib
 import hashlib
 import http.server
@@ -23,21 +24,22 @@ def digest(value):
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
-    manifest = '{"dependencies":{"tool":"^1.0.0"}}\n'
+    manifest = '{"dependencies":{"tool":"^1.0.0","peer":"^1.0.0"}}\n'
     lock_before = (
         json.dumps(
             {
                 "lockfileVersion": 3,
                 "packages": {
-                    "": {"dependencies": {"tool": "^1.0.0"}},
+                    "": {"dependencies": {"tool": "^1.0.0", "peer": "^1.0.0"}},
                     "node_modules/tool": {"version": "1.0.0"},
+                    "node_modules/peer": {"version": "1.0.0"},
                 },
             },
             indent=2,
         )
         + "\n"
     )
-    lock_after = lock_before.replace('"version": "1.0.0"', '"version": "1.0.1"')
+    lock_after = lock_before.replace('"version": "1.0.0"', '"version": "1.0.1"', 1)
     patch = "".join(
         difflib.unified_diff(
             lock_before.splitlines(keepends=True),
@@ -52,7 +54,7 @@ with tempfile.TemporaryDirectory() as directory:
         "base_revision": base,
         "patch_sha256": digest(patch),
         "resolver_image": "fixture",
-        "update_group": None,
+        "update_group": "tools",
         "files": {
             "nested/package.json": {
                 "before": digest(manifest.encode()),
@@ -91,6 +93,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "project_id": "00000000-0000-4000-8000-000000000001",
                 "repository_id": "00000000-0000-4000-8000-000000000002",
                 "branch": "main",
+                "rollout": {"mode": "publish"},
             }
         )
     )
@@ -126,9 +129,9 @@ with tempfile.TemporaryDirectory() as directory:
     def entry(name, mode, kind, oid):
         return {"relativePath": name, "mode": mode, "gitObjectType": kind, "objectId": oid}
 
-    def fixture_trees(case):
+    def fixture_trees(case, content=lock_after):
         before_leaf = entry("package-lock.json", "100755" if case == "executable_preserved" else "100644", "blob", git_hash("blob", lock_before.encode()))
-        after_leaf = entry("package-lock.json", "100755" if case == "executable" else "120000" if case == "symlink" else "100755" if case == "executable_preserved" else "100644", "blob", git_hash("blob", lock_after.encode()))
+        after_leaf = entry("package-lock.json", "100755" if case == "executable" else "120000" if case == "symlink" else "100755" if case == "executable_preserved" else "100644", "blob", git_hash("blob", content.encode()))
         if case == "wrong_base_blob":
             before_leaf["objectId"] = "f" * 40
         if case == "wrong_blob":
@@ -175,6 +178,8 @@ with tempfile.TemporaryDirectory() as directory:
         def do_GET(self):
             url = urllib.parse.urlsplit(self.path)
             q = urllib.parse.parse_qs(url.query)
+            if url.path.endswith("/connectionData"):
+                return self.reply({"authenticatedUser": {"id": bot}})
             assert q["api-version"] == ["7.1"]
             assert "Authorization" not in self.headers
             case = state["case"]
@@ -184,12 +189,14 @@ with tempfile.TemporaryDirectory() as directory:
             if url.path.endswith(("/pullrequests/17", "/pullrequests")):
                 return self.get_pull_requests(url.path, q, case)
             if url.path.endswith("/pushes"):
+                ref = q["searchCriteria.refName"][0]
                 return self.reply(
                     {
                         "value": [
                             {
                                 "pushedBy": {"id": bot},
-                                "refUpdates": [{"name": source, "newObjectId": head}],
+                                "refUpdates": [{"name": ref, "newObjectId": state.get("refs", {}).get(ref, head),
+                                                "oldObjectId": state.get("previous", base)}],
                             }
                         ]
                     }
@@ -216,6 +223,11 @@ with tempfile.TemporaryDirectory() as directory:
 
         def get_ref(self, q, case):
             name = "refs/" + q["filter"][0]
+            if "refs" in state:
+                if name not in state["refs"]:
+                    return self.reply({"value": []})
+                return self.reply({"value": [{"name": name, "objectId": state["refs"][name],
+                                             "creator": {"id": bot}}]})
             oid = target_head if name == "refs/heads/main" else head
             if case == "moved" and name == source and state["details"] >= 2:
                 oid = "4" * 40
@@ -229,8 +241,17 @@ with tempfile.TemporaryDirectory() as directory:
                 "status": "active",
                 "isDraft": True,
                 "createdBy": {"id": bot},
-                "lastMergeSourceCommit": {"commitId": head},
+                "lastMergeSourceCommit": {"commitId": state.get("refs", {}).get(source, head)},
+                "mergeStatus": "succeeded",
+                "lastMergeTargetCommit": {"commitId": base},
+                **state.get("text", {}),
             }
+            if case == "abandoned":
+                pr["status"] = case
+            if case == "conflicts":
+                pr["mergeStatus"] = case
+            if case == "edited":
+                pr["description"] = "manual edit"
             if case == "foreign":
                 pr["createdBy"]["id"] = "foreign"
             if case == "fork":
@@ -364,4 +385,176 @@ with tempfile.TemporaryDirectory() as directory:
         finally:
             server.shutdown()
             thread.join()
-print("Azure active receipt replay passed")
+
+    # Add then remove a member. Both proposals share one draft but each
+    # replacement must be the full, verified delta against the target base.
+    both = lock_after.replace('"version": "1.0.0"', '"version": "1.0.1"')
+    expanded = copy.deepcopy(report)
+    peer = copy.deepcopy(expanded["updates"][0])
+    peer["declaration"]["name"] = "peer"
+    expanded["updates"].append(peer)
+    patch2 = "".join(difflib.unified_diff(
+        lock_before.splitlines(keepends=True), both.splitlines(keepends=True),
+        "a/nested/package-lock.json", "b/nested/package-lock.json",
+    )).encode()
+    expanded["files"]["nested/package-lock.json"].update(after=digest(both.encode()), content=both)
+    expanded["patch_sha256"] = digest(patch2)
+    (root / "expanded").write_text(json.dumps(expanded))
+    (root / "patch2").write_bytes(patch2)
+    second_preview = json.loads(subprocess.run(
+        [cli, "azure-preview", "--report", "expanded", "--patch", "patch2", "--target", "target"],
+        cwd=root, check=True, capture_output=True, text=True,
+    ).stdout)
+    assert source == second_preview["pull_request"]["sourceRefName"]
+    second = "6" * 40
+    second_marker = marker.replace(digest(patch), digest(patch2))
+    _, second_tree, second_trees = fixture_trees("ok", both)
+    main = "refs/heads/main"
+
+    class Refresh(Azure):
+        def do_GET(self):
+            url = urllib.parse.urlsplit(self.path)
+            q = urllib.parse.parse_qs(url.query)
+            if url.path.endswith("/iterations"):
+                current = head if state["case"] == "old_ci" else state["refs"][source]
+                return self.reply({"value": [{"id": 2, "sourceRefCommit": {"commitId": current}}]})
+            if url.path.endswith("/iterations/2/statuses"):
+                return self.reply({"value": [{"id": 9, "context": {"name": "CI"},
+                                              "iterationId": 2, "state": "failed"}]})
+            if url.path.endswith("/commits/" + second):
+                return self.reply({"commitId": second, "parents": [base],
+                                   "comment": second_marker, "treeId": second_tree})
+            if url.path.endswith("/commits/" + second + "/changes"):
+                return self.get_changes(q, "ok")
+            if "/trees/" in url.path and url.path.split("/")[-1] in second_trees:
+                return self.reply(second_trees[url.path.split("/")[-1]])
+            if url.path.endswith("/items") and q["versionDescriptor.version"] == [second]:
+                return self.get_replacement_item(q["path"][0])
+            return super().do_GET()
+
+        def get_replacement_item(self, path):
+            content = manifest if path.endswith("package.json") else both
+            if state["case"] in ("broken_stage", "pause"):
+                content = "broken"
+            return self.reply({"path": path, "gitObjectType": "blob", "content": content})
+
+        def do_POST(self):
+            assert "Authorization" not in self.headers
+            url = urllib.parse.urlsplit(self.path)
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state["writes"] += 1
+            if url.path.endswith("/pushes"):
+                return self.stage(request)
+            assert url.path.endswith("/refs") and len(request) == 1
+            update = request[0]
+            ref = update["name"]
+            if ref == source:
+                return self.promote(update)
+            assert ref.startswith("refs/heads/upkeep/staging/") and ref not in state["refs"]
+            assert update["oldObjectId"] == "0" * 40 and update["newObjectId"] == base
+            state["refs"][ref] = base
+            return self.reply({})
+
+        def stage(self, request):
+            ref = request["refUpdates"][0]["name"]
+            assert ref.startswith("refs/heads/upkeep/staging/")
+            assert request["refUpdates"] == [{"name": ref, "oldObjectId": base}]
+            assert state["refs"][ref] == base
+            commit, = request["commits"]
+            assert commit["comment"] == (second_marker if state["next"] == second else marker)
+            edit, = commit["changes"]
+            assert edit["item"]["path"] == "/nested/package-lock.json"
+            assert edit["newContent"]["content"] == (both if state["next"] == second else lock_after)
+            state["refs"][ref] = state["next"]
+            if state["case"] == "interrupted":
+                return self.send_error(500)
+            return self.reply({})
+
+        def promote(self, update):
+            if state["case"] == "race":
+                state["refs"][source] = "7" * 40
+            if update["oldObjectId"] != state["refs"][source]:
+                return self.send_error(409)
+            assert update["newObjectId"] == state["next"]
+            state["previous"] = update["oldObjectId"]
+            state["refs"][source] = state["next"]
+            if state["case"] == "lost_response":
+                return self.send_error(500)
+            return self.reply({})
+
+    def run_refresh(reverse=False, expected=None):
+        previous, new = ("report", "patch"), ("expanded", "patch2")
+        if reverse:
+            previous, new = new, previous
+        return subprocess.run(
+            [cli, "azure-refresh", "--target", "target", "--pull-request-id", "17",
+             "--expected-head", expected or (second if reverse else head),
+             "--prior-report", previous[0], "--prior-patch", previous[1],
+             "--report", new[0], "--patch", new[1], "--replay-port", str(server.server_port)],
+            cwd=root, env={**os.environ, "UPKEEP_AZURE_BOT_ID": bot,
+                           "UPKEEP_AZURE_REPOSITORY_ID": preview["target"]["repository_id"],
+                           "UPKEEP_AZURE_TARGET_REF": main},
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+
+    def reset(case):
+        draft = second_preview["pull_request"]
+        state.update(case=case, writes=0, details=0, refs={source: head, main: base}, next=second,
+                     text={k: draft[k] for k in ("title", "description")})
+
+    def check_replacement(case, reverse=False):
+        result = run_refresh(reverse)
+        assert result.returncode == 0, (case, result.stderr)
+        receipt = json.loads(result.stdout)
+        assert receipt["result"] == "refreshed" and receipt["pull_request_id"] == 17
+        assert receipt["source_head"] == state["refs"][source] == state["next"]
+        ci = receipt["iteration_statuses"]
+        if case == "old_ci":
+            assert ci is None
+        else:
+            assert ci["source_commit"] == state["next"] and ci["statuses"][0]["state"] == "failed"
+        writes = state["writes"]
+        retry = run_refresh(reverse)
+        assert retry.returncode == 0 and json.loads(retry.stdout)["result"] == "unchanged"
+        assert state["writes"] == writes
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refresh) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            reset("invalid")
+            for invalid in [dict(expanded, update_group="different"),
+                            dict(expanded, patch_sha256="0" * 64),
+                            dict(expanded, updates=[])]:
+                (root / "expanded").write_text(json.dumps(invalid))
+                assert run_refresh().returncode != 0 and state["writes"] == 0
+            (root / "expanded").write_text(json.dumps(expanded))
+            for case in ["foreign", "fork", "abandoned", "edited", "conflicts", "stale_base",
+                         "wrong_head", "extra", "digest", "broken_stage", "race"]:
+                reset(case)
+                if case == "stale_base":
+                    state["refs"][main] = target_head
+                failure = run_refresh(expected="9" * 40 if case == "wrong_head" else None)
+                assert failure.returncode != 0, case
+                assert state["refs"][source] == ("7" * 40 if case == "race" else head)
+                if case not in ("broken_stage", "race"):
+                    assert state["writes"] == 0, case
+            reset("pause")
+            assert run_refresh().returncode != 0 and state["writes"] == 2
+            assert state["refs"][source] == head
+            state["case"] = "resume"
+            check_replacement("resume")
+            assert state["writes"] == 3
+            state["previous"] = "8" * 40
+            assert run_refresh().returncode != 0 and state["writes"] == 3
+            for case in ["ok", "lost_response", "interrupted", "old_ci"]:
+                reset(case)
+                check_replacement(case)
+                assert state["writes"] == 3
+            state.update(case="remove", next=head,
+                         text={k: preview["pull_request"][k] for k in ("title", "description")})
+            check_replacement("remove", reverse=True)
+        finally:
+            server.shutdown()
+            thread.join()
+print("Azure active receipt and draft refresh replay passed")

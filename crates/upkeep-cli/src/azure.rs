@@ -86,11 +86,60 @@ pub(super) enum Operation {
 }
 
 pub(super) fn run(args: Args, operation: Operation) -> Result<(), Failure> {
-    let result = execute(args, operation)?;
+    output(execute(args, operation)?)
+}
+
+fn output(result: serde_json::Value) -> Result<(), Failure> {
     let mut stdout = io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &result)
         .map_err(|_| Failure::new(1, "cannot write Azure preview"))?;
     writeln!(stdout).map_err(|_| Failure::new(1, "cannot write Azure preview"))
+}
+
+#[derive(ClapArgs)]
+pub(super) struct RefreshArgs {
+    /// ID of the existing bot-owned draft.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    pull_request_id: u64,
+    /// Exact source commit from the trusted prior active receipt.
+    #[arg(long)]
+    expected_head: String,
+    /// Retained preparation report for the expected source.
+    #[arg(long)]
+    prior_report: PathBuf,
+    /// Retained patch for the expected source.
+    #[arg(long)]
+    prior_patch: PathBuf,
+    #[command(flatten)]
+    delivery: Args,
+}
+
+pub(super) fn refresh(args: RefreshArgs) -> Result<(), Failure> {
+    let mut previous = args.delivery.clone();
+    previous.evidence = pr_context::Args {
+        report: args.prior_report,
+        patch: args.prior_patch,
+        template: None,
+        review_note: None,
+    };
+    let old = Delivery::prepare(previous, Operation::OfflinePreview)?;
+    let new = Delivery::prepare(args.delivery, Operation::Publish)?;
+    if new.deferral.is_some() {
+        return output(new.preview(true, None));
+    }
+    if new.source != old.source
+        || new.base != old.base
+        || (new.report.base_revision == old.report.base_revision
+            && new.report.patch_sha256 == old.report.patch_sha256)
+    {
+        return Err(Failure::new(
+            5,
+            "refresh requires a changed candidate with the same Azure update identity",
+        ));
+    }
+    let bot = bot_id("provide the expected Azure DevOps identity ID for publication")?;
+    let remote = remote::Remote::new(&new.target, new.replay_port)?;
+    output(remote.refresh(&bot, args.pull_request_id, &args.expected_head, &old, &new)?)
 }
 
 fn update_identity(
