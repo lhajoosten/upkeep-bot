@@ -18,6 +18,8 @@ For a consumer pipeline, use an approved image digest and the [registry service 
 
 ## Evidence at the v0.4.0 baseline
 
+The [historical implementation log](https://github.com/lhajoosten/upkeep-bot/blob/483e980fee2124646a9852ac131d10d00805cc69/PROGRESS.md) records early decisions and experiments. Its open items reflect that revision.
+
 The CLI can discover, inventory and plan Python and npm updates offline with recorded metadata. The portable journey exercises nested projects and checks that inputs stay unchanged. Local validation at 5e47b9d passed 172 Rust tests, six Python release tests and five Azure simulations. The locked dependency audit failed for serde_json 1.0.154 ([#93](https://github.com/lhajoosten/upkeep-bot/issues/93)). Re-run the [engineering gates](engineering-standards.md) on the revision to be shipped.
 
 The [stable image job](https://github.com/lhajoosten/upkeep-bot/actions/runs/46183712255) reported success for v0.4.0. An anonymous pull check returned 401. Require an authenticated pull by digest and run `bash scripts/check-container.sh "$IMAGE" 0.4.0` from the matching checkout before relying on that artifact. Use the actual version for later images. Record the digest and keep the prior working digest for rollback. See [release operations](releasing.md) and [#97](https://github.com/lhajoosten/upkeep-bot/issues/97).

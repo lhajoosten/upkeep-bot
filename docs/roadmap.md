@@ -1,5 +1,7 @@
 # Roadmap
 
+Upkeep discovers dependencies, checks eligible releases and proposes verified changes for review. Keep local discovery offline and read-only. Treat repository scripts as untrusted.
+
 ## v0.7.0 baseline
 
 [Version 0.7.0](https://github.com/lhajoosten/upkeep-bot/releases/tag/v0.7.0) supports controlled adoption. Start with [report-only monitoring](monitoring.md), review a prepared patch and its evidence, then authorize draft publication for one repository. Keep merging under human review.
