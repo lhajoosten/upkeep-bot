@@ -6,6 +6,26 @@ The CLI can discover, inventory and plan Python and npm updates offline with rec
 
 The [stable image job](https://github.com/lhajoosten/upkeep-bot/actions/runs/46183712255) reported success for v0.4.0. An anonymous pull check returned 401. Require an authenticated pull by digest and run `bash scripts/check-container.sh "$IMAGE" 0.4.0` from the matching checkout before relying on that artifact. Use the actual version for later images. Record the digest and keep the prior working digest for rollback. See [release operations](releasing.md) and [#97](https://github.com/lhajoosten/upkeep-bot/issues/97).
 
+## Measuring exercised code
+
+At ce1f4d8, cargo-llvm-cov 0.9.4 reported 69.36% line coverage from the Rust suite alone. Adding the five CI replays raised coverage to 84.07% (8,231 of 9,791 lines). The Azure remote module went from zero to 82.42%. Preserve both layers when reviewing delivery changes. These numbers measure executed lines, including failure paths. They cannot establish that a real provider accepted a request.
+
+Use Rust's llvm-tools component and cargo-llvm-cov 0.9.4 in a fresh checkout. Run the following in Bash at the repository root. The CLI must write its profiles alongside the instrumented tests.
+
+```bash
+set -e
+cargo llvm-cov --workspace --locked --all-features
+(
+  export LLVM_PROFILE_FILE="$PWD/target/llvm-cov-target/upkeep-%p-%4m.profraw"
+  cli=target/llvm-cov-target/debug/upkeep
+  python3 -B scripts/check-azure-scheduled-advisories.py --cli "$cli"
+  for check in iteration-status active-receipt coordination capacity-stale; do
+    python3 -B "scripts/check-azure-$check.py" "$cli"
+  done
+)
+cargo llvm-cov report
+```
+
 ## Trust boundaries and recovery
 
 | Boundary | Operator control | Evidence to collect |
