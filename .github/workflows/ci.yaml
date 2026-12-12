@@ -44,7 +44,7 @@ jobs:
           cache-bin: false
           cache-workspace-crates: false
       - &cache-evidence
-        name: Record dependency cache result
+        name: Record dependency cache result (${{ steps.rust-cache.outputs.cache-hit || 'unknown' }})
         shell: bash
         env:
           HIT: ${{ steps.rust-cache.outputs.cache-hit }}
