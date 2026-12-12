@@ -168,7 +168,6 @@ class Registry:
         return json.loads(data)
 
     def promote(self, version, manifest):
-        target, _, media_type, content = manifest
         latest = self.manifest("latest")
         if latest:
             latest_digest, config, *_ = latest
@@ -180,15 +179,19 @@ class Registry:
             )
             if version_key(latest_tag) >= version_key(version):
                 return latest_digest
+        return self.put_manifest("latest", manifest)
+
+    def put_manifest(self, tag, manifest):
+        target, _, media_type, content = manifest
         with request(
-            f"{self.root}/manifests/latest",
+            f"{self.root}/manifests/{tag}",
             {**self.headers, "Content-Type": media_type},
             content,
         ):
             pass
-        promoted = self.manifest("latest")
+        promoted = self.manifest(tag)
         require(
-            promoted and promoted[0] == target, "Latest digest verification failed."
+            promoted and promoted[0] == target, f"{tag} digest verification failed."
         )
         return target
 
@@ -206,6 +209,8 @@ def registry_operation(command, tag, revision):
     credential = f"{os.environ['GHCR_ACTOR']}:{os.environ['GHCR_TOKEN']}"
     auth = base64.b64encode(credential.encode()).decode()
     registry = Registry(auth)
+    if command == "publish":
+        return publish(registry, tag, revision, os.environ["VERIFIED_DIGEST"])
     with tempfile.TemporaryDirectory(prefix="upkeep-ghcr-") as directory:
         path = Path(directory)
         fd = os.open(path / "config.json", os.O_CREAT | os.O_WRONLY, 0o600)
@@ -224,7 +229,6 @@ def registry_operation(command, tag, revision):
             )
             require(result.returncode == 0, f"Docker {args[0]} failed.")
 
-        reference = f"{IMAGE}:{tag}"
         existing = registry.manifest(tag)
         if existing:
             require(
@@ -245,7 +249,13 @@ def registry_operation(command, tag, revision):
             config_identity(config) == (tag, revision),
             "Tested image has a conflicting identity.",
         )
+        require(
+            bool(existing) == (os.environ["REUSED"] == "true"),
+            "Stable tag changed while testing the image.",
+        )
         if not existing:
+            tag = f"candidate-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+            reference = f"{IMAGE}:{tag}"
             docker("tag", CANDIDATE, reference)
             docker("push", "--platform", PLATFORM, reference)
         published = registry.manifest(tag)
@@ -253,35 +263,52 @@ def registry_operation(command, tag, revision):
             published and published[1] == config_digest,
             "Version image differs from tested image.",
         )
-        digest = published[0]
-        latest_digest = registry.promote(tag, published)
-        evidence = {
-            "image": reference,
-            "digestReference": f"{IMAGE}@{digest}",
-            "latestDigest": latest_digest,
-            "configDigest": config_digest,
-            "source": SOURCE,
-            "revision": revision,
-            "version": tag[1:],
-            "platform": PLATFORM,
-            "reused": existing is not None,
-        }
-        Path("reports/container-release/publication.json").write_text(
-            json.dumps(evidence, indent=2) + "\n"
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"digest={published[0]}", file=output)
+
+
+def publish(registry, tag, revision, digest):
+    """Promote only the manifest verified on the independent runner."""
+    require(DIGEST.fullmatch(digest), "Expected a verified image digest.")
+    candidate = registry.manifest(digest)
+    require(candidate and candidate[0] == digest, "Verified manifest unavailable.")
+    require(
+        config_identity(registry.config(candidate[1])) == (tag, revision),
+        "Verified image has a conflicting identity.",
+    )
+    existing = registry.manifest(tag)
+    if existing:
+        require(existing[0] == digest, "Stable version has a different digest.")
+    else:
+        registry.put_manifest(tag, candidate)
+    latest_digest = registry.promote(tag, candidate)
+    evidence = {
+        "image": f"{IMAGE}:{tag}",
+        "digestReference": f"{IMAGE}@{digest}",
+        "latestDigest": latest_digest,
+        "configDigest": candidate[1],
+        "source": SOURCE,
+        "revision": revision,
+        "version": tag[1:],
+        "platform": PLATFORM,
+        "reused": existing is not None,
+    }
+    Path("reports/container-release/publication.json").write_text(
+        json.dumps(evidence, indent=2) + "\n"
+    )
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(f"Upkeep image `{IMAGE}@{digest}` from `{revision}`\n", file=summary)
+        print(
+            f"Version `{tag}` · latest `{latest_digest}` · reused `{evidence['reused']}`",
+            file=summary,
         )
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-            print(f"Upkeep image `{IMAGE}@{digest}` from `{revision}`\n", file=summary)
-            print(
-                f"Version `{tag}` · latest `{latest_digest}` · reused `{evidence['reused']}`",
-                file=summary,
-            )
 
 
 def main():
     (command,) = sys.argv[1:]
     require(
-        command in {"validate", "prepare", "publish"},
-        "Use validate, prepare or publish.",
+        command in {"validate", "prepare", "stage", "publish"},
+        "Use validate, prepare, stage or publish.",
     )
     tag = os.environ["RELEASE_TAG"]
     revision = os.environ["RELEASE_SHA"]

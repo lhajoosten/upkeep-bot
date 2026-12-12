@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
@@ -97,13 +98,12 @@ class ContainerReleaseTests(unittest.TestCase):
                 registry.promote(TAG, manifest("a"))
             request.assert_not_called()
 
-    def test_publish_or_retain_the_tested_config(self):
+    def test_stage_writes_only_a_candidate_and_returns_the_tested_digest(self):
         candidate = manifest("a")
         for existing, expected in ((None, ["tag", "push"]), (candidate, [])):
             registry = Mock()
             registry.manifest.side_effect = [existing, candidate]
             registry.config.return_value = config()
-            registry.promote.return_value = candidate[0]
             with (
                 self.subTest(existing=existing),
                 tempfile.TemporaryDirectory() as directory,
@@ -112,7 +112,10 @@ class ContainerReleaseTests(unittest.TestCase):
                     {
                         "GHCR_ACTOR": "test",
                         "GHCR_TOKEN": "unused",
-                        "GITHUB_STEP_SUMMARY": f"{directory}/summary",
+                        "GITHUB_OUTPUT": f"{directory}/output",
+                        "GITHUB_RUN_ID": "42",
+                        "GITHUB_RUN_ATTEMPT": "3",
+                        "REUSED": str(existing is not None).lower(),
                     },
                 ),
                 patch.object(release, "Registry", return_value=registry),
@@ -122,16 +125,62 @@ class ContainerReleaseTests(unittest.TestCase):
                 patch.object(
                     release.subprocess, "run", return_value=Mock(returncode=0)
                 ) as docker,
-                patch.object(release.Path, "write_text") as evidence,
             ):
-                release.registry_operation("publish", TAG, REVISION)
+                release.registry_operation("stage", TAG, REVISION)
                 self.assertEqual(
                     [call.args[0][1] for call in docker.call_args_list], expected
                 )
+                if not existing:
+                    self.assertEqual(
+                        docker.call_args.args[0][-1], f"{release.IMAGE}:candidate-42-3"
+                    )
                 self.assertEqual(
-                    json.loads(evidence.call_args.args[0])["reused"],
-                    existing is not None,
+                    Path(directory, "output").read_text(), f"digest={candidate[0]}\n"
                 )
+                registry.promote.assert_not_called()
+                registry.put_manifest.assert_not_called()
+
+    def test_promote_only_the_verified_manifest_and_retain_it_on_retry(self):
+        candidate = manifest("a")
+        for existing in (None, candidate):
+            registry = Mock()
+            registry.manifest.side_effect = [candidate, existing]
+            registry.config.return_value = config()
+            registry.promote.return_value = candidate[0]
+            with (
+                self.subTest(existing=existing),
+                tempfile.TemporaryDirectory() as directory,
+                patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": f"{directory}/summary"}),
+                patch.object(release.Path, "write_text") as evidence,
+            ):
+                release.publish(registry, TAG, REVISION, candidate[0])
+                if existing:
+                    registry.put_manifest.assert_not_called()
+                else:
+                    registry.put_manifest.assert_called_once_with(TAG, candidate)
+                registry.promote.assert_called_once_with(TAG, candidate)
+                receipt = json.loads(evidence.call_args.args[0])
+                self.assertEqual(receipt["reused"], existing is not None)
+                self.assertEqual(
+                    receipt["digestReference"], f"{release.IMAGE}@{candidate[0]}"
+                )
+
+    def test_missing_or_conflicting_evidence_blocks_release_tags(self):
+        candidate = manifest("a")
+        for digest, found, existing in (
+            ("latest", candidate, None),
+            (candidate[0], None, None),
+            (candidate[0], manifest("b"), None),
+            (candidate[0], candidate, manifest("b")),
+        ):
+            registry = Mock()
+            registry.manifest.side_effect = [found, existing]
+            registry.config.return_value = config()
+            with self.subTest(digest=digest, found=found, existing=existing):
+                with self.assertRaises(release.ReleaseError):
+                    release.publish(registry, TAG, REVISION, digest)
+                registry.put_manifest.assert_not_called()
+                registry.promote.assert_not_called()
 
     def test_existing_version_with_wrong_config_is_never_replaced(self):
         registry = Mock()
@@ -143,5 +192,5 @@ class ContainerReleaseTests(unittest.TestCase):
             patch.object(release.subprocess, "run") as docker,
         ):
             with self.assertRaisesRegex(release.ReleaseError, "conflicting identity"):
-                release.registry_operation("publish", TAG, REVISION)
+                release.registry_operation("stage", TAG, REVISION)
             docker.assert_not_called()

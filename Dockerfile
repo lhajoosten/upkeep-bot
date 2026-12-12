@@ -28,6 +28,8 @@ RUN set -eu; \
 FROM scratch
 COPY --from=build /build/target/x86_64-unknown-linux-musl/release/upkeep /usr/local/bin/upkeep
 COPY --from=build /runtime/ /
+# Include locked build inputs for Rust SBOM discovery in the static image.
+COPY Cargo.lock /usr/share/doc/upkeep/Cargo.lock
 COPY LICENSE /usr/share/doc/upkeep/LICENSE
 COPY licenses/musl-COPYRIGHT /usr/share/doc/upkeep/third-party/musl-COPYRIGHT
 COPY licenses/node-semver-ISC /usr/share/doc/upkeep/third-party/node-semver-ISC
