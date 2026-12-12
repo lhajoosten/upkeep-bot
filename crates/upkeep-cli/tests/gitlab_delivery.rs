@@ -468,7 +468,7 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
             .unwrap();
         }
     });
-    let run = || {
+    let with_options = |options: &[&str]| {
         cargo_bin_cmd!("upkeep")
             .current_dir(root)
             .env("UPKEEP_GITLAB_PROJECT_ID", "7")
@@ -489,9 +489,11 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
                 "--replay-git",
                 bare.to_str().unwrap(),
             ])
+            .args(options)
             .output()
             .unwrap()
     };
+    let run = || with_options(&[]);
     let set_rollout = |rollout: Value| {
         let target = json!({"project_id":7,"project_path":"group/sub/project","bot_id":11,"branch":"feature/main","rollout":rollout});
         fs::write(root.join("target"), target.to_string()).unwrap();
@@ -560,7 +562,37 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
     );
     fs::write(root.join("report"), report.to_string()).unwrap();
     set_rollout(json!({"mode":"publish", "ecosystems":["npm"]}));
-    let first = run();
+    let staged = with_options(&["--stage-branch", "receipt"]);
+    assert!(
+        staged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&staged.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&staged.stdout).unwrap()["observation"]["outcome"],
+        "staged"
+    );
+    assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(run().status.code(), Some(5));
+    let resume = || with_options(&["--resume-branch", "receipt"]);
+    let mut changed_group = report.clone();
+    changed_group["update_group"] = json!("new-family");
+    fs::write(root.join("report"), changed_group.to_string()).unwrap();
+    let mismatched = resume();
+    assert_eq!(mismatched.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&mismatched.stderr).contains("receipt differs"));
+    assert!(!root.join("receipt.sent").exists());
+    fs::write(root.join("report"), report.to_string()).unwrap();
+    let mut invalid: Value =
+        serde_json::from_slice(&fs::read(root.join("receipt")).unwrap()).unwrap();
+    invalid["head"] = json!("0".repeat(40));
+    fs::write(root.join("wrong"), invalid.to_string()).unwrap();
+    assert_eq!(
+        with_options(&["--resume-branch", "wrong"]).status.code(),
+        Some(5)
+    );
+    assert!(!root.join("wrong.sent").exists());
+    let first = resume();
     assert!(
         first.status.success(),
         "{}",
@@ -617,6 +649,8 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
         "existing"
     );
     hide.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(root.join("receipt.sent").exists());
+    assert_eq!(resume().status.code(), Some(5));
     let occupied = run();
     assert_eq!(occupied.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&occupied.stderr).contains("occupied GitLab source"));

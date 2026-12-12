@@ -29,6 +29,8 @@ pub(super) struct Args {
     path: PathBuf,
     #[command(flatten)]
     evidence: pr_context::Args,
+    #[command(flatten)]
+    handoff: crate::branch_handoff::Args,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,7 +72,8 @@ fn encoded(s: &str) -> String {
     result
 }
 impl Args {
-    fn validate_replay(&self, publish: bool) -> Result<(), Failure> {
+    fn validate_options(&self, publish: bool) -> Result<(), Failure> {
+        self.handoff.check(publish)?;
         if self.replay_git.is_some() != (publish && self.replay_port.is_some()) {
             return Err(Failure::new(
                 5,
@@ -151,7 +154,7 @@ fn verified_changes(
 }
 
 pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
-    args.validate_replay(publish)?;
+    args.validate_options(publish)?;
     let target = read_target(&args)?;
     let (report, title, body) = pr_context::render(&args.evidence, None)?;
     let changes = verified_changes(&args, &report)?;
@@ -168,6 +171,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     );
     let observation = if publish && deferral.is_none() {
         Some(publish::create(
+            &args.handoff,
             &target,
             args.replay_port,
             args.replay_git.as_deref(),

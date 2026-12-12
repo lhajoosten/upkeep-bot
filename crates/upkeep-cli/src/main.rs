@@ -1,6 +1,7 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod advisories;
 mod azure;
+mod branch_handoff;
 mod delivery_files;
 mod feeds;
 mod foundry;
