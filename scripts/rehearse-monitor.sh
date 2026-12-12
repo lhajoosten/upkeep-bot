@@ -23,8 +23,20 @@ expected_id=$(yq -er '.jobs[0].parameters.repositoryId' "$caller")
 git cat-file -e "$ref^{commit}"
 template="$fixture/template.yml"
 git show "$ref:examples/azure-pipelines/templates/monitor.yml" > "$template"
-# Run the consumer's pinned template and verify it is also the current provider.
-cmp "$template" examples/azure-pipelines/templates/monitor.yml
+# Keep the deployed caller intact while verifying the provider's optional
+# auth wrapper and the exact job produced when it is omitted.
+provider=examples/azure-pipelines/templates/monitor.yml
+guard="\${{ if ne(parameters.registryServiceConnection, '') }}"
+yq -o=json '.' "$provider" > "$fixture/provider.json"
+jq -e --arg guard "$guard" '
+  def auth($step): .jobs[0].steps[$step][$guard][0];
+  .parameters[1] == {"name": "registryServiceConnection", "type": "string", "default": ""} and
+  auth(1).inputs.command == "login" and auth(3).inputs.command == "logout" and
+  auth(3).condition == "always()" and
+  all(auth(1), auth(3); .task == "Docker@2" and .inputs.containerRegistry == "${{ parameters.registryServiceConnection }}")
+' "$fixture/provider.json" >/dev/null
+jq -S 'del(.parameters[1], .jobs[0].steps[1,3])' "$fixture/provider.json" > "$fixture/anonymous.json"
+yq -o=json '.' "$template" | jq -S . | cmp - "$fixture/anonymous.json"
 # Validate the provider's Azure parameter and environment contract before
 # substituting local fixture values; no general template expansion is attempted.
 [[ "$(yq -r '.parameters | length' "$template")" == 1 ]]

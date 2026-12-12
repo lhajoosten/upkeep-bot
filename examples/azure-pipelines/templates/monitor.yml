@@ -2,6 +2,9 @@
 parameters:
   - name: repositoryId
     type: string
+  - name: registryServiceConnection
+    type: string
+    default: ''
 
 jobs:
   - job: UpkeepMonitor
@@ -14,6 +17,13 @@ jobs:
         clean: true
         fetchDepth: 1
         persistCredentials: false
+
+      - ${{ if ne(parameters.registryServiceConnection, '') }}:
+          - task: Docker@2
+            displayName: GHCR login
+            inputs:
+              command: login
+              containerRegistry: ${{ parameters.registryServiceConnection }}
 
       - bash: |
           set -euo pipefail
@@ -60,6 +70,14 @@ jobs:
           CHECKOUT: $(Build.SourcesDirectory)
           REPORT_DIR: $(Build.ArtifactStagingDirectory)/upkeep-monitor-$(System.JobAttempt)
           UPKEEP_IMAGE: $(UpkeepImage)
+
+      - ${{ if ne(parameters.registryServiceConnection, '') }}:
+          - task: Docker@2
+            displayName: GHCR logout
+            condition: always()
+            inputs:
+              command: logout
+              containerRegistry: ${{ parameters.registryServiceConnection }}
 
       - publish: $(Build.ArtifactStagingDirectory)/upkeep-monitor-$(System.JobAttempt)
         artifact: upkeep-monitor-$(System.JobAttempt)
