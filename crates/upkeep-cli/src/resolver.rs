@@ -328,6 +328,26 @@ fn stage_scanner_inputs(
     Ok(())
 }
 
+/// Only the regenerated lock may leave the disposable filesystem.
+pub(super) fn pnpm(work: &Path, cache: &Path, image: &str, lock: &Path) -> Result<(), Failure> {
+    let mut create = isolated(work, image, true)?;
+    create.args([
+        "--mount",
+        &mount(cache, "/seed", true)?,
+        "--mount",
+        &mount(lock, "/result.lock", false)?,
+        "--entrypoint",
+        "/bin/sh",
+        image,
+        "-ec",
+        include_str!("pnpm/resolve.sh"),
+    ]);
+    execute(
+        create,
+        "isolated pnpm resolution failed; check the pinned image and offline seed",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

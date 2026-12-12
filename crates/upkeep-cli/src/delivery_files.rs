@@ -52,6 +52,18 @@ fn relative(path: &Path) -> Result<&str, Failure> {
 }
 
 fn expected(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
+    if let [member] = &report.updates[..]
+        && member.lockfile == Path::new("pnpm-lock.yaml")
+    {
+        for path in report.files.keys() {
+            relative(path)?;
+        }
+        return super::pnpm::delivery_paths(report, member);
+    }
+    registry_paths(report)
+}
+
+fn registry_paths(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
     let mut paths = BTreeSet::new();
     for member in &report.updates {
         let manifest = &member.declaration.manifest;
@@ -144,6 +156,15 @@ pub(crate) fn apply(
     verified_changes(&work, report, &modified)
 }
 
+fn verify_workspace(work: &Path, report: &Prepared) -> Result<(), Failure> {
+    if let [member] = &report.updates[..]
+        && member.lockfile == Path::new("pnpm-lock.yaml")
+    {
+        super::pnpm::verify_delivery(work, report, member)?;
+    }
+    Ok(())
+}
+
 fn stage_base(repo: &Path, report: &Prepared, work: &Path) -> Result<(), Failure> {
     let mut total = 0;
     for path in expected(report)? {
@@ -160,7 +181,7 @@ fn stage_base(repo: &Path, report: &Prepared, work: &Path) -> Result<(), Failure
     Ok(())
 }
 
-fn base_blob(
+pub(super) fn base_blob(
     repo: &Path,
     report: &Prepared,
     path: &Path,
@@ -259,5 +280,6 @@ fn verified_changes(
     {
         return Err(Failure::new(5, "incomplete delivery patch"));
     }
+    verify_workspace(work, report)?;
     Ok(changes)
 }

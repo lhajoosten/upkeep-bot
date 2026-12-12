@@ -15,7 +15,7 @@ Use a path outside the checkout for the output artifact in automation. The targe
 | `partial` | Some inputs or lookups were incomplete. The plan retains usable entries and identifies the gaps. | 4 |
 | `failed` | The command could not produce a plan. Inspect the exit code and stderr. | Failure code |
 
-A successful or partial summary includes the plan, input digests, evaluated timestamp, excluded ecosystems and counts of manifests, lockfiles, candidates and proposals. An empty checkout and one with disabled ecosystems can both produce a healthy zero-candidate run. Missing lockfile coverage makes a monitoring run partial, including when an exact declaration provides enough information for an ordinary plan. Use `--stdin --as-of <instant>` with recorded registry metadata to repeat a decision. With `--trivy-report <file>`, the run considers direct registry releases listed as fixes in that scanner report.
+A successful or partial summary includes the plan, input digests, evaluated timestamp, excluded ecosystems and counts of manifests, lockfiles, candidates and proposals. An empty checkout and one with disabled ecosystems can both produce a healthy zero-candidate run. Missing lockfile coverage makes a monitoring run partial, including when an exact declaration provides enough information for an ordinary plan. Use `--stdin --as-of <instant>` with recorded registry metadata to repeat a decision. With `--trivy-report <file>`, the run considers direct releases and [supported transitive npm releases](advisories.md#resolve-an-npm-transitive-advisory) listed as fixes in that scanner report.
 
 ## Azure Pipelines
 

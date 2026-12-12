@@ -291,6 +291,14 @@ fn compact_field(value: &str) -> String {
     }
 }
 
+fn common_category(members: &[&Member]) -> Option<String> {
+    let category = &members.first()?.category;
+    members
+        .iter()
+        .all(|member| member.category == *category)
+        .then(|| compact_field(category))
+}
+
 fn compact_rows(report: &Prepared, body: &mut String) -> Result<Vec<(usize, String)>, Failure> {
     let mut groups = std::collections::BTreeMap::new();
     for member in &report.updates {
@@ -313,10 +321,15 @@ fn compact_rows(report: &Prepared, body: &mut String) -> Result<Vec<(usize, Stri
         } else {
             "manifest and lockfile"
         };
+        let common = common_category(&members);
+        let suffix = common
+            .as_ref()
+            .map(|value| format!(" · {value}"))
+            .unwrap_or_default();
         append_text(
             body,
             &format!(
-                "\n\n### {} · {} · {} · {} ({scope})\n",
+                "\n\n### {} · {} · {} · {} ({scope}){suffix}\n",
                 ecosystem_name(ecosystem),
                 compact_field(&manifest.to_string_lossy()),
                 compact_field(group),
@@ -324,14 +337,18 @@ fn compact_rows(report: &Prepared, body: &mut String) -> Result<Vec<(usize, Stri
             ),
         )?;
         for member in members {
+            let category = if common.is_some() {
+                String::new()
+            } else {
+                format!(" ({})", compact_field(&member.category))
+            };
             append_text(
                 body,
                 &format!(
-                    "\n- {} {} → {} ({})",
+                    "\n- {} {} → {}{category}",
                     compact_field(&member.declaration.name),
                     compact_field(&member.baseline),
-                    compact_field(&member.target),
-                    compact_field(&member.category)
+                    compact_field(&member.target)
                 ),
             )?;
             if let Some(link) = release_link(member) {
@@ -364,12 +381,27 @@ fn link_coverage(report: &Prepared, valid: usize) -> String {
     description
 }
 
+// Prefer the descriptive label. Shorten it only if doing so avoids omissions.
+fn fit_labels(links: &mut [(usize, String)], available: usize) -> bool {
+    let size: usize = links
+        .iter()
+        .map(|(_, link)| link.encode_utf16().count())
+        .sum();
+    let saving = ("Release notes".len() - "Notes".len()) * links.len();
+    if size > available && size <= available + saving {
+        for (_, link) in links {
+            *link = link.replacen("[Release notes]", "[Notes]", 1);
+        }
+    }
+    size <= available + saving
+}
+
 fn compact_group(report: &Prepared, limit: usize) -> Result<String, Failure> {
     let mut body = format!(
         "## {} dependency updates\n\nReview API compatibility and transitive lockfile changes.",
         report.updates.len()
     );
-    let links = compact_rows(report, &mut body)?;
+    let mut links = compact_rows(report, &mut body)?;
     append_text(&mut body, &link_coverage(report, links.len()))?;
     let notice = body.len();
     let reserved = omitted_links(links.len());
@@ -384,6 +416,10 @@ fn compact_group(report: &Prepared, limit: usize) -> Result<String, Failure> {
     // Reserve room for every version, the evidence and the omission count
     // before allocating space to complete, validated release links.
     let mut remaining = limit.saturating_sub(body.encode_utf16().count());
+    let available = limit.saturating_sub(body.encode_utf16().count() - reserved.len());
+    if fit_labels(&mut links, available) {
+        remaining = available;
+    }
     let mut omitted = links.len();
     let mut included = Vec::new();
     for (offset, link) in links {

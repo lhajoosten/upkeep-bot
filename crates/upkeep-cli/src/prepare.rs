@@ -15,6 +15,8 @@ use upkeep_core::{Dependency, Ecosystem, planning::same_declaration};
 
 mod azure_run;
 mod private_python;
+mod transitive;
+use super::advisories::leaf;
 pub(super) use azure_run::{RunArgs, prepare_run};
 use upkeep_edit::{constrain_npm, constrain_python, restore_npm_range, update_pin};
 
@@ -187,7 +189,8 @@ fn execute(
     let config_path = config.unwrap_or_else(|| checkout.join("upkeep.yaml"));
     let check_config = || validate_config(&config_path, optional_config, &plan.config_fingerprint);
     check_config()?;
-    let (output_parent, output_path, cache) = preparation_paths(&args, &checkout)?;
+    let (output_parent, output_path, cache) =
+        preparation_paths(&args.output, &args.resolver_cache, &checkout)?;
     let (root, projects) = selected_projects(&args, &checkout, &plan)?;
     let (scratch, security) = resolve_projects(
         &args,
@@ -311,24 +314,26 @@ fn validate_config(path: &Path, optional: bool, fingerprint: &str) -> Result<(),
     Ok(())
 }
 
-fn preparation_paths(args: &Args, checkout: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Failure> {
-    let output_parent = args
-        .output
+pub(super) fn preparation_paths(
+    output: &Path,
+    resolver_cache: &Path,
+    checkout: &Path,
+) -> Result<(PathBuf, PathBuf, PathBuf), Failure> {
+    let output_parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()
         .map_err(|_| fail("patch output directory must exist"))?;
-    if output_parent.starts_with(checkout) || args.output.exists() {
+    if output_parent.starts_with(checkout) || output.exists() {
         return Err(fail("choose a new patch path outside the checkout"));
     }
     let output_path = output_parent.join(
-        args.output
+        output
             .file_name()
             .ok_or_else(|| fail("expected a patch filename"))?,
     );
-    let cache = args
-        .resolver_cache
+    let cache = resolver_cache
         .canonicalize()
         .map_err(|_| fail("offline resolver cache missing"))?;
     if cache.starts_with(checkout) || checkout.starts_with(&cache) || !cache.is_dir() {
@@ -374,7 +379,12 @@ fn verify_routes<'a>(
     routing_config: &'a upkeep_config::Config,
     policy: &'a super::feeds::Feeds,
 ) -> Result<Routes<'a>, Failure> {
-    let npm_provenance = if routing_config.has_private_feeds("npm")
+    let needs_proof = routing_config.has_private_feeds("npm")
+        || projects
+            .values()
+            .flatten()
+            .any(|change| leaf::selected(change.dep));
+    let npm_provenance = if needs_proof
         && projects
             .values()
             .flatten()
@@ -458,7 +468,7 @@ fn prepare_projects(
     Ok(scratch)
 }
 
-fn publish_patch(
+pub(super) fn publish_patch(
     scratch: &Path,
     output_parent: &Path,
     output_path: &Path,
@@ -900,19 +910,19 @@ fn prepare_project(
         verified_inputs(manifest, lockname, root, hashes, routes, changes)?;
     let isolated = tempfile::tempdir().map_err(|_| fail("cannot create isolated project"))?;
     let work = isolated.path();
-    stage_input(work, filename, &original)?;
-    stage_input(work, lockname, &original_lock)?;
-    let initial = inventory(work)?;
-    let edited = edit_manifest(&original, &initial, changes, ecosystem)?;
     let project = ResolverProject {
         work,
         filename,
         lockname,
         ecosystem,
     };
-    let dir = project.resolve_changes(&edited, changes, resolver_inputs, routes)?;
-    verify_inventory(&initial, &inventory(work)?, changes, ecosystem)?;
+    let seed = transitive::seed(&original, &original_lock, changes, routes.npm)?;
+    let (initial, direct) = project.stage(&original, &original_lock, changes, seed.as_ref())?;
+    let edited = edit_manifest(&original, &initial, direct, ecosystem)?;
+    let dir = project.resolve_changes(&edited, direct, resolver_inputs, routes)?;
+    verify_inventory(&initial, &inventory(work)?, direct, ecosystem)?;
     let final_lock = verified_lock(&dir, lockname, routes, &edited, changes[0].target)?;
+    transitive::verify(seed, &final_lock)?;
     stage_patch(
         scratch,
         manifest,
@@ -1045,6 +1055,25 @@ struct ResolverProject<'a> {
     ecosystem: Ecosystem,
 }
 impl ResolverProject<'_> {
+    fn stage<'a>(
+        self,
+        original: &str,
+        lock: &str,
+        changes: &'a [Change<'a>],
+        seed: Option<&serde_json::Value>,
+    ) -> Result<(upkeep_core::Inventory, &'a [Change<'a>]), Failure> {
+        stage_input(self.work, self.filename, original)?;
+        stage_input(self.work, self.lockname, lock)?;
+        let initial = inventory(self.work)?;
+        if let Some(tree) = seed {
+            stage_input(self.work, self.lockname, &tree.to_string())?;
+            // The seeded lock already contains the only selected leaf. npm must
+            // accept it as-is without temporarily pinning a direct dependency.
+            return Ok((initial, &[]));
+        }
+        Ok((initial, changes))
+    }
+
     fn resolve_changes(
         self,
         edited: &str,

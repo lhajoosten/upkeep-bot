@@ -10,7 +10,7 @@ import threading
 import urllib.parse
 
 
-def publish(image, directory, repo, target, draft, patch, focused_ordinary=False):
+def publish(image, directory, repo, target, draft, patch, focused_ordinary=False, native_cli=None):
     bot = "2b311f22-6cf8-409a-8668-680d1e81d3cd"
     base = draft["expected_base"]
     source = draft["pull_request"]["sourceRefName"]
@@ -239,6 +239,17 @@ def publish(image, directory, repo, target, draft, patch, focused_ordinary=False
         assert state["writes"] == []
         assert requests == [], requests
 
+    def recover_creation():
+        interrupted = invoke()
+        assert interrupted.returncode == 5 and "503" in interrupted.stderr, interrupted.stderr
+        for expected in ("created", "unchanged"):
+            result = invoke()
+            assert result.returncode == 0, result.stderr
+            receipt = json.loads(result.stdout)
+            assert receipt["result"] == expected
+            assert receipt["pull_request_id"] == 17 and receipt["source_head"] == head
+        assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
+
     def check_creation():
         template = directory / "oversized-template.json"
         template.write_text(json.dumps({"title": "Update", "body": "😀" * 2001}))
@@ -246,12 +257,7 @@ def publish(image, directory, repo, target, draft, patch, focused_ordinary=False
         oversized = invoke("--template", "/evidence/oversized-template.json")
         assert oversized.returncode == 5 and "shorter --template" in oversized.stderr, oversized.stderr
         assert state["writes"] == []
-        interrupted = invoke()
-        assert interrupted.returncode == 5 and "503" in interrupted.stderr, interrupted.stderr
-        for expected in ("created","unchanged"):
-            result=invoke()
-            assert result.returncode==0,result.stderr
-            assert json.loads(result.stdout)["result"]==expected
+        recover_creation()
         # Azure can return a trailing newline in an otherwise identical marker.
         state["marker"] += "\n"
         current = invoke()
@@ -532,6 +538,13 @@ def publish(image, directory, repo, target, draft, patch, focused_ordinary=False
                      UPKEEP_AZURE_TARGET_REF="refs/heads/main")
             settings = json.loads(target.read_text())
             settings.pop("rollout", None)
+            if native_cli is not None:
+                args = [native_cli, "azure-publish", "--path", repo, "--target", target,
+                        "--report", directory / "prepared.json", "--patch", patch,
+                        "--replay-port", str(server.server_port)]
+                check_rollout()
+                recover_creation()
+                return
             if focused_ordinary:
                 ordinary_publication()
                 return

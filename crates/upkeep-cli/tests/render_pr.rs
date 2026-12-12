@@ -410,6 +410,25 @@ fn azure_groups_keep_all_transitions_and_budget_optional_links_before_publicatio
     assert!(body.contains(&format!("Omitted {} release links", 60 - links)));
     assert!(body.contains(report["patch_sha256"].as_str().unwrap()));
 
+    let mut dense = grouped_report(root, 30);
+    for (i, update) in dense["updates"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        update["release_notes"] = json!(format!(
+            "https://github.com/acme/dependency-{i:03}/releases/tag/v1.0.1"
+        ));
+    }
+    let body = preview(&dense);
+    assert_eq!(body.matches("[Notes](<").count(), 30);
+    assert!(body.encode_utf16().count() <= 4000);
+    assert_eq!(body.matches("`patch`").count(), 2);
+    dense["updates"][0]["category"] = json!("minor");
+    let mixed = preview(&dense);
+    assert!(mixed.contains("(`minor`)") && mixed.contains("(`patch`)"));
+
     let mut sparse = grouped_report(root, 30);
     for update in &mut sparse["updates"].as_array_mut().unwrap()[..28] {
         update["release_notes"] = Value::Null;
