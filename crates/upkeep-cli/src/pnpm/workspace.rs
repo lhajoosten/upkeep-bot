@@ -22,6 +22,8 @@ const WORKSPACE: &str = "pnpm-workspace.yaml";
 pub(crate) struct Prepare {
     #[command(flatten)]
     edit: Edit,
+    #[command(flatten)]
+    notes: super::notes::Options,
     /// Unmodified output of pnpm-inventory for the reviewed workspace.
     #[arg(long)]
     inventory: PathBuf,
@@ -118,7 +120,9 @@ impl Prepare {
             category: category(&self.edit)?,
             baseline: self.edit.from.clone(),
             target: self.edit.to.clone(),
-            release_notes: None,
+            release_notes: self
+                .notes
+                .match_target(&self.edit.path, &dep.name, &self.edit.to)?,
             lockfile: LOCK.into(),
             lockfile_only: false,
         };
