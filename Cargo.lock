@@ -1314,7 +1314,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "upkeep-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "assert_cmd",
  "cap-std",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "upkeep-config"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "jiff",
  "js-semver",
@@ -1357,7 +1357,7 @@ dependencies = [
 
 [[package]]
 name = "upkeep-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "node-semver",
  "pep508_rs",
@@ -1366,7 +1366,7 @@ dependencies = [
 
 [[package]]
 name = "upkeep-edit"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "node-semver",
  "pep508_rs",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "upkeep-managers"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cap-std",
  "js-semver",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "upkeep-registry"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "jiff",
  "node-semver",

@@ -2,6 +2,28 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.7.0
+
+### ✨ Features
+
+- refresh a verified draft against an expected source head ([#174](https://github.com/lhajoosten/upkeep-bot/pull/174)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify private Python pins against the planned index ([#175](https://github.com/lhajoosten/upkeep-bot/pull/175)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify Dockerfile rescans before Azure delivery ([#176](https://github.com/lhajoosten/upkeep-bot/pull/176)) by [@lhajoosten](https://github.com/lhajoosten)
+- collect and replay approved GitHub release evidence ([#177](https://github.com/lhajoosten/upkeep-bot/pull/177)) by [@lhajoosten](https://github.com/lhajoosten)
+- prepare verified workspace patches for Azure drafts ([#178](https://github.com/lhajoosten/upkeep-bot/pull/178)) by [@lhajoosten](https://github.com/lhajoosten)
+- recover staged GitHub and GitLab branches with receipts ([#180](https://github.com/lhajoosten/upkeep-bot/pull/180)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify lock-only fixes for hoisted npm leaves ([#181](https://github.com/lhajoosten/upkeep-bot/pull/181)) by [@lhajoosten](https://github.com/lhajoosten)
+- inventory CI pins and preview verified release changes ([#182](https://github.com/lhajoosten/upkeep-bot/pull/182)) by [@lhajoosten](https://github.com/lhajoosten)
+- select verified fallback release links with optional Foundry ([#184](https://github.com/lhajoosten/upkeep-bot/pull/184)) by [@lhajoosten](https://github.com/lhajoosten)
+- attach verified public release links to workspace drafts ([#185](https://github.com/lhajoosten/upkeep-bot/pull/185)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- verify and reuse container digests across channels ([#173](https://github.com/lhajoosten/upkeep-bot/pull/173)) by [@lhajoosten](https://github.com/lhajoosten)
+- keep more release links in large grouped drafts ([#183](https://github.com/lhajoosten/upkeep-bot/pull/183)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.6.0...v0.7.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.6.0...v0.7.0)
+
 ## v0.6.0
 
 ### ✨ Features
