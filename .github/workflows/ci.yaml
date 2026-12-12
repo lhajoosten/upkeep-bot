@@ -10,6 +10,11 @@ permissions:
   contents: read
   pull-requests: read
 jobs:
+  complexity:
+    permissions:
+      contents: read
+    uses: lhajoosten/lint-gate/.github/workflows/source-complexity.yml@c256846c48e2afee65cbd5478041bb8b6ab7e0bd # v0.5.0
+
   release-proposal:
     if: >-
       github.event_name == 'pull_request' &&
@@ -110,7 +115,7 @@ jobs:
           python3 -B scripts/check-azure-scheduled-preparation.py --local-image upkeep-candidate:release
 
   quality:
-    needs: [release-proposal, rust, portable-windows, portable-macos, container]
+    needs: [complexity, release-proposal, rust, portable-windows, portable-macos, container]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -119,6 +124,7 @@ jobs:
         env:
           PROPOSAL_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'release/next' && github.event.pull_request.head.repo.full_name == github.repository }}
           PROPOSAL_RESULT: ${{ needs.release-proposal.result }}
+          LINT_RESULT: ${{ needs.complexity.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           WINDOWS_RESULT: ${{ needs.portable-windows.result }}
           MACOS_RESULT: ${{ needs.portable-macos.result }}
@@ -128,7 +134,7 @@ jobs:
             echo "::error::Release proposal verification returned $PROPOSAL_RESULT"
             exit 1
           fi
-          if [[ "$RUST_RESULT" != success || "$WINDOWS_RESULT" != success || "$MACOS_RESULT" != success || "$CONTAINER_RESULT" != success ]]; then
-            echo "::error::CI results (rust=$RUST_RESULT, windows=$WINDOWS_RESULT, macos=$MACOS_RESULT, container=$CONTAINER_RESULT)"
+          if [[ "$LINT_RESULT" != success || "$RUST_RESULT" != success || "$WINDOWS_RESULT" != success || "$MACOS_RESULT" != success || "$CONTAINER_RESULT" != success ]]; then
+            echo "::error::CI results (lint=$LINT_RESULT, rust=$RUST_RESULT, windows=$WINDOWS_RESULT, macos=$MACOS_RESULT, container=$CONTAINER_RESULT)"
             exit 1
           fi
