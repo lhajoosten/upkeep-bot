@@ -3,7 +3,7 @@ use assert_cmd::cargo::cargo_bin_cmd;
 use std::path::{Path, PathBuf};
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pnpm")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/pnpm")
 }
 
 fn edit(manifest: &str, name: &str, old: &str, new: &str) -> assert_cmd::assert::Assert {

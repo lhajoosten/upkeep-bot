@@ -64,6 +64,25 @@ fn scalar_offset(source: &str, value: &Spanned<String>) -> Result<usize, EditErr
     Ok(index)
 }
 
+fn catalog_section<'a>(
+    workspace: &'a Workspace,
+    expected: &'a mut serde_json::Value,
+    catalog: &str,
+) -> Result<(&'a Catalog, &'a mut serde_json::Value), EditError> {
+    let (entries, section) = if catalog == "default" && expected.get("catalog").is_some() {
+        if workspace.catalogs.contains_key("default") {
+            return Err(EditError::Invalid);
+        }
+        (&workspace.catalog, &mut expected["catalog"])
+    } else {
+        (
+            workspace.catalogs.get(catalog).ok_or(EditError::Stale)?,
+            &mut expected["catalogs"][catalog],
+        )
+    };
+    Ok((entries, section))
+}
+
 /// Rewrite an exact pnpm catalog pin, preserving references and all other bytes.
 /// Use `default` for the top-level catalog. The caller must regenerate the lock.
 pub fn update_catalog_pin(
@@ -76,14 +95,7 @@ pub fn update_catalog_pin(
     validate_versions(source, from, to)?;
     let workspace: Workspace = read(source)?;
     let mut expected: serde_json::Value = read(source)?;
-    let (entries, section) = if catalog == "default" {
-        (&workspace.catalog, &mut expected["catalog"])
-    } else {
-        (
-            workspace.catalogs.get(catalog).ok_or(EditError::Stale)?,
-            &mut expected["catalogs"][catalog],
-        )
-    };
+    let (entries, section) = catalog_section(&workspace, &mut expected, catalog)?;
     let value = entries.get(package).ok_or(EditError::Stale)?;
     if value.value != from {
         return Err(EditError::Stale);
@@ -122,6 +134,18 @@ mod tests {
             update_catalog_pin(input, "tools", "a", "1.0.0", "1.0.2")?,
             input.replace("a: 1.0.0", "a: 1.0.2")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn nested_default_catalog() -> Result<(), EditError> {
+        let input = "catalogs: {default: {semver: '7.7.1'}}";
+        assert_eq!(
+            update_catalog_pin(input, "default", "semver", "7.7.1", "7.7.2")?,
+            input.replace("7.7.1", "7.7.2")
+        );
+        let ambiguous = format!("catalog: {{semver: '7.7.1'}}\n{input}");
+        assert!(update_catalog_pin(&ambiguous, "default", "semver", "7.7.1", "7.7.2").is_err());
         Ok(())
     }
 

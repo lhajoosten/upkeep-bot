@@ -2,7 +2,7 @@
 
 Run `upkeep pnpm-inventory --path .` at a workspace root with a checked-in `pnpm-workspace.yaml` and `pnpm-lock.yaml`. The command reads the root and selected nested packages, matches importers to their declarations and reports the written requirement, effective constraint, locked version and catalog or local owner. It accepts a v9 lock and the paired YAML documents produced by pnpm 12. It does not execute pnpm or project scripts.
 
-The [fixture](../tests/fixtures/pnpm) shows a default catalog shared by two runtime consumers, a named catalog in a nested package and local `workspace:*` links. Use the consumer manifest to select a registry pin. The default section is `dependencies`. Use `--group devDependencies` or `--group optionalDependencies` for another section.
+The [fixture](../tests/pnpm) shows a default catalog shared by two runtime consumers, a named catalog in a nested package and local `workspace:*` links. Use the consumer manifest to select a registry pin. The default section is `dependencies`. Use `--group devDependencies` or `--group optionalDependencies` for another section.
 
 ```bash
 upkeep pnpm-edit --manifest apps/web/package.json --package semver \
