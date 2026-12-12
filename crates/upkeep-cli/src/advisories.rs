@@ -330,7 +330,7 @@ impl Assessment {
                 r.lockfile == lockfile
                     && r.declarations
                         .iter()
-                        .any(|d| super::prepare::same_declaration(d, dep))
+                        .any(|d| upkeep_core::planning::same_declaration(d, dep))
             })
             .collect();
         let [record] = matching.as_slice() else {
