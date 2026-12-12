@@ -38,9 +38,16 @@ The following example illustrates the schema. The hashes are placeholders. Use t
     "immutable": true,
     "draft": false,
     "prerelease": false,
+    "tree": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
     "tag_name": "v1.2.4",
     "resolved_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "html_url": "https://github.com/org/tool/releases/tag/v1.2.4"
+  },
+  "repository_approval": {
+    "repository_url": "https://github.com/org/tool",
+    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tree": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "approved": true
   }
 }
 ```
@@ -59,11 +66,11 @@ For Azure Repos use `"host": "azure_repos"`, the project/repository name and the
 }
 ```
 
-### Azure repository approval
+### Full repository approval
 
-Every file selected with `--azure` reports `requires_repository_approval: true`, including pipelines referencing GitHub repositories. An Azure `ref` selects the entire repository. An upstream template can check out its alias and execute other files with job credentials even when the caller mentions only one template. Inventory remains available without evidence. A template digest alone cannot authorize an Azure preview.
+Every preview requires explicit approval of the complete target repository tree. The inventory reports `requires_repository_approval: true` without requiring evidence. A GitHub reusable workflow can invoke same-repository actions or use `job.workflow_sha` to check out scripts. An Azure template can check out its repository alias and execute other files. Those files may change while the workflow or template digest remains identical. This requirement applies to GitHub jobs and Azure pipelines on both supported hosts, including callers without a visible checkout.
 
-Have the trusted runner resolve the exact target commit in the approved repository and record its full Git root tree object ID in `release.tree` for either release kind. In an independently verified clone, `git rev-parse "$target_commit^{tree}"` prints this ID. Require a separate review of the complete repository state at that revision, including scripts, nested templates and code reached with privileged credentials. Only after approval, include the following top-level `repository_approval` object in the trusted evidence. Keep this approval under the runner's control. Never generate approval automatically by copying release fields.
+Have the trusted runner resolve the exact target commit in the approved repository and record its full Git root tree object ID in `release.tree` for either release kind. In an independently verified clone, `git rev-parse "$target_commit^{tree}"` prints this ID. Require a separate review of the complete repository state at that revision, including scripts, nested templates and code reached with privileged credentials. Only after approval, include the top-level `repository_approval` object in the trusted evidence. For an Azure Repos source use the following format. Keep this approval under the runner's control. Never generate approval automatically by copying release fields.
 
 ```json
 {
@@ -74,7 +81,7 @@ Have the trusted runner resolve the exact target commit in the approved reposito
 }
 ```
 
-For GitHub sources use the exact canonical URL such as `https://github.com/org/tool`. The repository URL, target commit and 40-character Git tree ID must match the source and release evidence. Missing, denied or mismatched approval stops the preview with exit 4. A successful Azure preview reports `approved_tree`. GitHub job-level reusable workflows keep their existing evidence format.
+For GitHub sources use the exact canonical URL such as `https://github.com/org/tool`. The repository URL, target commit and 40-character Git tree ID must match the source and release evidence. Missing, denied or mismatched approval stops the preview with exit 4. Every successful preview reports `approved_tree`. Regenerate older file-only evidence with a verified release tree and explicit approval before requesting a preview.
 
 ### Run the dry run
 

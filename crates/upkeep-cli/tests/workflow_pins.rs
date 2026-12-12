@@ -71,11 +71,14 @@ fn evidence(dir: &Path, file: &str) -> Value {
         "file":file,"input_sha256":report["files"][file]["input_sha256"],"source":report["files"][file]["pins"][0]["source"],
         "current_commit":OLD,"current_version":"1.2.3","target_commit":NEW,"target_version":"1.2.4","target_file_sha256":"c".repeat(64),
         "release":release});
-    if file == AZURE {
-        record["release"]["tree"] = json!("e".repeat(40));
-        record["repository_approval"] = json!({"repository_url":"https://dev.azure.com/company/Project/_git/tool",
+    let url = if file == AZURE {
+        "https://dev.azure.com/company/Project/_git/tool"
+    } else {
+        "https://github.com/org/tool"
+    };
+    record["release"]["tree"] = json!("e".repeat(40));
+    record["repository_approval"] = json!({"repository_url":url,
             "approved":true,"commit":NEW,"tree":"e".repeat(40)});
-    }
     record
 }
 
@@ -258,14 +261,17 @@ fn conditional_or_uninspected_azure_templates_block_single_path_evidence() {
 }
 
 #[test]
-fn azure_repository_refs_require_full_commit_and_tree_approval_for_both_hosts() {
-    let dir = fixture();
-    let path = dir.path();
-    let file = path.join("repo").join(AZURE);
-    let initial = fs::read_to_string(&file).unwrap();
-    // A template can perform this checkout itself even when no checkout is visible in the caller.
-    for github in [false, true] {
-        let text = if github {
+fn workflow_and_template_pins_require_whole_repository_approval() {
+    // The upstream file digest can stay unchanged while a sibling script changes.
+    // Exercise GitHub workflow calls and Azure resources on both supported hosts.
+    for (caller, github) in [(WORKFLOW, true), (AZURE, false), (AZURE, true)] {
+        let dir = fixture();
+        let path = dir.path();
+        let file = path.join("repo").join(caller);
+        let initial = fs::read_to_string(&file).unwrap();
+        let text = if caller == WORKFLOW {
+            initial
+        } else if github {
             initial.replace(
                 "type: git\n",
                 "type: github\n      endpoint: github-service-connection\n",
@@ -277,19 +283,31 @@ fn azure_repository_refs_require_full_commit_and_tree_approval_for_both_hosts() 
         };
         fs::write(&file, &text).unwrap();
         let report = inventory(path);
-        assert_eq!(report["files"][AZURE]["requires_repository_approval"], true);
         assert_eq!(
-            report["files"][WORKFLOW]["requires_repository_approval"],
-            false
+            report["files"][caller]["requires_repository_approval"],
+            true
         );
-        let mut record = evidence(path, AZURE);
-        if github {
+        let mut record = evidence(path, caller);
+        if caller == AZURE && github {
             record["release"] = json!({"kind":"github","draft":false,"prerelease":false,"immutable":true,
                 "tag_name":"v1.2.4","resolved_commit":NEW,"tree":"e".repeat(40),
                 "html_url":"https://github.com/Project/tool/releases/tag/v1.2.4"});
             record["repository_approval"]["repository_url"] =
                 json!("https://github.com/Project/tool");
         }
+        let mut file_only = record.clone();
+        file_only
+            .as_object_mut()
+            .unwrap()
+            .remove("repository_approval");
+        file_only["release"].as_object_mut().unwrap().remove("tree");
+        assert!(
+            preview(path, &file_only)
+                .code(4)
+                .get_output()
+                .stdout
+                .is_empty()
+        );
         for (pointer, value) in [
             ("/repository_approval", Value::Null),
             ("/repository_approval/approved", json!(false)),

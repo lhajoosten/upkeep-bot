@@ -40,11 +40,11 @@ struct Evidence {
     target_version: String,
     target_file_sha256: String,
     release: Release,
-    repository_approval: Option<RepositoryApproval>,
+    repository_approval: RepositoryApproval,
 }
 
-// Explicit runner approval for all files reachable through an Azure resource ref.
-// Even a single template can check out its own repository and invoke other files.
+// A reusable workflow or template can invoke co-located actions and scripts.
+// Approval always covers the entire repository at the released commit.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepositoryApproval {
@@ -59,7 +59,7 @@ struct RepositoryApproval {
 enum Release {
     Github {
         resolved_commit: String,
-        tree: Option<String>,
+        tree: String,
         immutable: bool,
         draft: bool,
         prerelease: bool,
@@ -72,7 +72,7 @@ enum Release {
         organization: String,
         reviewed: bool,
         manifest_sha256: String,
-        tree: Option<String>,
+        tree: String,
     },
 }
 
@@ -167,17 +167,8 @@ impl Evidence {
         }
     }
 
-    fn approved_tree(&self, file: &Workflow) -> Result<Option<String>, Failure> {
-        if !file.requires_repository_approval {
-            return Ok(None);
-        }
-        let missing = || {
-            Failure::new(
-                4,
-                "Azure repository refs require explicit approval of the full target commit and tree",
-            )
-        };
-        let approval = self.repository_approval.as_ref().ok_or_else(missing)?;
+    fn approved_tree(&self) -> Result<String, Failure> {
+        let approval = &self.repository_approval;
         let repo = &self.source.repository;
         let (url, tree) = match &self.release {
             Release::Github { tree, .. } => (format!("https://github.com/{repo}"), tree),
@@ -195,11 +186,14 @@ impl Evidence {
             || approval.repository_url != url
             || approval.commit != self.target_commit
             || !hex(&approval.tree, 40)
-            || tree.as_ref() != Some(&approval.tree)
+            || tree != &approval.tree
         {
-            return Err(missing());
+            return Err(Failure::new(
+                4,
+                "workflow pins require explicit approval of the full target repository, commit and tree",
+            ));
         }
-        Ok(Some(approval.tree.clone()))
+        Ok(approval.tree.clone())
     }
 
     fn selected<'a>(
@@ -229,7 +223,7 @@ impl Evidence {
         let (pin, file) = self.selected(files)?;
         let text = file.text();
         let release = self.reference()?;
-        let approved_tree = self.approved_tree(file)?;
+        let approved_tree = self.approved_tree()?;
         let edit = upkeep_edit::workflow_edit(
             text,
             pin.offset.ok_or_else(invalid)?,
@@ -261,8 +255,7 @@ struct Preview {
     current_version: String,
     target_version: String,
     release: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    approved_tree: Option<String>,
+    approved_tree: String,
     target_file_sha256: String,
     evidence_sha256: String,
     edit: upkeep_edit::WorkflowEdit,
@@ -282,7 +275,12 @@ fn preview(
         return Err(invalid());
     }
     let bytes = read(path, 64 * 1024).map_err(|_| invalid())?;
-    let evidence: Evidence = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let evidence: Evidence = serde_json::from_slice(&bytes).map_err(|_| {
+        Failure::new(
+            4,
+            "invalid workflow evidence, expected release.tree and explicit repository_approval",
+        )
+    })?;
     evidence.check(args.repository.as_deref(), base)?;
     Ok(Some(evidence.preview(files, digest_bytes(&bytes))?))
 }
@@ -328,7 +326,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
             (
                 path.as_str(),
                 File {
-                    requires_repository_approval: file.requires_repository_approval,
+                    requires_repository_approval: true,
                     input_sha256: digest(file.text()),
                     pins: &file.pins,
                 },
