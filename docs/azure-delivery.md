@@ -59,7 +59,7 @@ Configure branch control on the federated service connection for the protected p
 
 1. Pause other publishers for this source. Verify the old draft, prepare the new candidate against the current target, then run `azure-preview` with the new evidence. Check the same logical source, new membership, versions and every changed file. A failed resolver or overlapping group rule must be resolved before proceeding.
 2. Keep the PR in draft. Review any manual edits with the author. The operator must explicitly align its title and description with the replacement preview. Upkeep never edits that text. While the change is pending, the preview describes the requested replacement, so withhold review until the returned commit and CI evidence have been checked. Restore the original text if the attempt is cancelled with the old head still active.
-3. Run the command with the new evidence and the retained prior evidence. Use the same template and review note as the new preview, if applicable.
+3. Run the command with the new evidence and the retained prior evidence. Use the same template and review note as the new preview, if applicable. Only the replacement needs to fit the Azure text limit. Verification of the old candidate uses its retained report and patch without rendering its previous template.
 
 ```sh
 upkeep azure-refresh --target azure-target.json --pull-request-id 17 \

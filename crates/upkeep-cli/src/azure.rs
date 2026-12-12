@@ -114,21 +114,43 @@ pub(super) struct RefreshArgs {
     delivery: Args,
 }
 
+type Changes = std::collections::BTreeMap<PathBuf, String>;
+
+struct Retained {
+    report: pr_context::Prepared,
+    changes: Changes,
+}
+
+fn changes(
+    path: &std::path::Path,
+    patch: &std::path::Path,
+    report: &pr_context::Prepared,
+) -> Result<Changes, Failure> {
+    match delivery_files::embedded(report)? {
+        Some(changes) => Ok(changes),
+        None => delivery_files::apply(path, report, patch),
+    }
+}
+
 pub(super) fn refresh(args: RefreshArgs) -> Result<(), Failure> {
-    let mut previous = args.delivery.clone();
-    previous.evidence = pr_context::Args {
+    // The old draft may have used a shorter custom template. Only the replacement
+    // needs Azure-renderable text. Bind both reports to the same target snapshot.
+    let prior = pr_context::Args {
         report: args.prior_report,
         patch: args.prior_patch,
         template: None,
         review_note: None,
     };
-    let old = Delivery::prepare(previous, Operation::OfflinePreview)?;
+    let report = pr_context::verified_report(&prior)?;
+    let old = Retained {
+        changes: changes(&args.delivery.path, &prior.patch, &report)?,
+        report,
+    };
     let new = Delivery::prepare(args.delivery, Operation::Publish)?;
     if new.deferral.is_some() {
         return output(new.preview(true, None));
     }
-    if new.source != old.source
-        || new.base != old.base
+    if new.source != source_ref(&new.target, &old.report)?
         || (new.report.base_revision == old.report.base_revision
             && new.report.patch_sha256 == old.report.patch_sha256)
     {
@@ -142,17 +164,7 @@ pub(super) fn refresh(args: RefreshArgs) -> Result<(), Failure> {
     output(remote.refresh(&bot, args.pull_request_id, &args.expected_head, &old, &new)?)
 }
 
-fn update_identity(
-    target: &Target,
-    report: &pr_context::Prepared,
-    description: &str,
-) -> Result<serde_json::Value, Failure> {
-    if description.encode_utf16().count() > 4000 {
-        return Err(Failure::new(
-            5,
-            "Azure PR description exceeds 4000 characters; supply a shorter --template or reduce the update group",
-        ));
-    }
+fn source_ref(target: &Target, report: &pr_context::Prepared) -> Result<String, Failure> {
     let identity = match (&report.update_group, &report.updates[..]) {
         (Some(name), _) => serde_json::json!(["group", name]),
         (None, [m]) => serde_json::json!([
@@ -179,7 +191,10 @@ fn update_identity(
             "configured Azure repository differs from pipeline repository",
         ));
     }
-    Ok(identity)
+    let key = serde_json::to_vec(&(target, &identity))
+        .map_err(|_| Failure::new(5, "invalid target identity"))?;
+    let id = digest_bytes(&key);
+    Ok(format!("refs/heads/upkeep/{}", &id[..32]))
 }
 
 fn authorize_target(
@@ -238,7 +253,13 @@ impl Delivery {
             .unwrap_or_else(|| args.path.join(".upkeep/azure.json"));
         let target = parse_target(&pr_context::read(&target_path, 64 * 1024)?)?;
         let (report, title, description) = pr_context::render(&args.evidence, Some(4000))?;
-        let identity = update_identity(&target, &report, &description)?;
+        if description.encode_utf16().count() > 4000 {
+            return Err(Failure::new(
+                5,
+                "Azure PR description exceeds 4000 characters; supply a shorter --template or reduce the update group",
+            ));
+        }
+        let source = source_ref(&target, &report)?;
         let base = format!("refs/heads/{}", target.branch);
         let deferral = authorize_target(
             &target,
@@ -246,14 +267,7 @@ impl Delivery {
             matches!(operation, Operation::Publish),
             &base,
         )?;
-        let changes = match delivery_files::embedded(&report)? {
-            Some(changes) => changes,
-            None => delivery_files::apply(&args.path, &report, &args.evidence.patch)?,
-        };
-        let key = serde_json::to_vec(&(&target, &identity))
-            .map_err(|_| Failure::new(5, "invalid target identity"))?;
-        let id = digest_bytes(&key);
-        let source = format!("refs/heads/upkeep/{}", &id[..32]);
+        let changes = changes(&args.path, &args.evidence.patch, &report)?;
         let mut draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
         // The create endpoint accepts WebApiTagDefinition objects. Keep labels
         // on this single POST so a lost response never requires a second write.

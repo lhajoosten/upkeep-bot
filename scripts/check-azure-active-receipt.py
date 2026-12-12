@@ -24,15 +24,16 @@ def digest(value):
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
-    manifest = '{"dependencies":{"tool":"^1.0.0","peer":"^1.0.0"}}\n'
+    peers = [f"related-package-{i}" for i in range(120)]
+    dependencies = dict.fromkeys(["tool", *peers], "^1.0.0")
+    manifest = json.dumps({"dependencies": dependencies}) + "\n"
     lock_before = (
         json.dumps(
             {
                 "lockfileVersion": 3,
                 "packages": {
-                    "": {"dependencies": {"tool": "^1.0.0", "peer": "^1.0.0"}},
-                    "node_modules/tool": {"version": "1.0.0"},
-                    "node_modules/peer": {"version": "1.0.0"},
+                    "": {"dependencies": dependencies},
+                    **{f"node_modules/{name}": {"version": "1.0.0"} for name in dependencies},
                 },
             },
             indent=2,
@@ -386,13 +387,14 @@ with tempfile.TemporaryDirectory() as directory:
             server.shutdown()
             thread.join()
 
-    # Add then remove a member. Both proposals share one draft but each
+    # Add then remove a large family. Both proposals share one draft but each
     # replacement must be the full, verified delta against the target base.
     both = lock_after.replace('"version": "1.0.0"', '"version": "1.0.1"')
     expanded = copy.deepcopy(report)
-    peer = copy.deepcopy(expanded["updates"][0])
-    peer["declaration"]["name"] = "peer"
-    expanded["updates"].append(peer)
+    for name in peers:
+        peer = copy.deepcopy(expanded["updates"][0])
+        peer["declaration"]["name"] = name
+        expanded["updates"].append(peer)
     patch2 = "".join(difflib.unified_diff(
         lock_before.splitlines(keepends=True), both.splitlines(keepends=True),
         "a/nested/package-lock.json", "b/nested/package-lock.json",
@@ -401,8 +403,14 @@ with tempfile.TemporaryDirectory() as directory:
     expanded["patch_sha256"] = digest(patch2)
     (root / "expanded").write_text(json.dumps(expanded))
     (root / "patch2").write_bytes(patch2)
+    # This prior report needs a custom template for publication. The reverse
+    # transition must work without having to reconstruct that template.
+    expanded_cmd = [cli, "azure-preview", "--report", "expanded", "--patch", "patch2", "--target", "target"]
+    oversized = subprocess.run(expanded_cmd, cwd=root, capture_output=True, text=True, check=False)
+    assert oversized.returncode == 5 and "4000" in oversized.stderr, oversized.stderr
+    (root / "short").write_text(json.dumps({"title": "{{summary}}", "body": "{{validation}}"}))
     second_preview = json.loads(subprocess.run(
-        [cli, "azure-preview", "--report", "expanded", "--patch", "patch2", "--target", "target"],
+        [*expanded_cmd, "--template", "short"],
         cwd=root, check=True, capture_output=True, text=True,
     ).stdout)
     assert source == second_preview["pull_request"]["sourceRefName"]
@@ -490,6 +498,7 @@ with tempfile.TemporaryDirectory() as directory:
             [cli, "azure-refresh", "--target", "target", "--pull-request-id", "17",
              "--expected-head", expected or (second if reverse else head),
              "--prior-report", previous[0], "--prior-patch", previous[1],
+             *([] if reverse else ["--template", "short"]),
              "--report", new[0], "--patch", new[1], "--replay-port", str(server.server_port)],
             cwd=root, env={**os.environ, "UPKEEP_AZURE_BOT_ID": bot,
                            "UPKEEP_AZURE_REPOSITORY_ID": preview["target"]["repository_id"],

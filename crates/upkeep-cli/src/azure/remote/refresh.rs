@@ -1,7 +1,7 @@
 //! An operator-selected replacement of a single, already active draft.
 //! No PR creation, title/description write or change to the active-PR ledger.
 use super::{ActivePull, Failure, Remote};
-use crate::azure::{Delivery, digest_bytes};
+use crate::azure::{Changes, Delivery, Retained, digest_bytes, pr_context};
 use serde_json::{Value, json};
 
 struct Refresh<'a> {
@@ -18,7 +18,7 @@ impl Remote {
         bot: &str,
         id: u64,
         expected: &str,
-        old: &Delivery,
+        old: &Retained,
         new: &Delivery,
     ) -> Result<Value, Failure> {
         if expected.len() != 40 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -48,7 +48,7 @@ impl Remote {
 }
 
 impl Refresh<'_> {
-    fn run(&self, old: &Delivery) -> Result<Value, Failure> {
+    fn run(&self, old: &Retained) -> Result<Value, Failure> {
         let current = self
             .remote
             .head(self.identity.source)?
@@ -61,7 +61,7 @@ impl Refresh<'_> {
             }
             return self.finish(&current, "unchanged");
         }
-        self.verify(old, self.expected)?;
+        self.verify(&old.report, &old.changes, self.expected)?;
         self.remote.verify_files(&self.new.report, None)?;
         let replacement = self.stage()?;
         self.check_ready(self.expected)?;
@@ -79,21 +79,21 @@ impl Refresh<'_> {
         self.finish(&replacement, "refreshed")
     }
 
-    fn verify(&self, delivery: &Delivery, head: &str) -> Result<Value, Failure> {
+    fn verify(
+        &self,
+        report: &pr_context::Prepared,
+        changes: &Changes,
+        head: &str,
+    ) -> Result<Value, Failure> {
         let ActivePull {
             id,
             bot,
             source,
             base,
         } = self.identity;
-        let receipt = self.remote.verify_active(
-            id,
-            bot,
-            base,
-            source,
-            &delivery.report,
-            &delivery.changes,
-        )?;
+        let receipt = self
+            .remote
+            .verify_active(id, bot, base, source, report, changes)?;
         if receipt["source_head"] != head {
             return Err(Failure::new(5, "Azure draft moved during verification"));
         }
@@ -165,7 +165,7 @@ impl Refresh<'_> {
     }
 
     fn finish(&self, head: &str, outcome: &str) -> Result<Value, Failure> {
-        let mut receipt = self.verify(self.new, head)?;
+        let mut receipt = self.verify(&self.new.report, &self.new.changes, head)?;
         let ActivePull {
             id, source, base, ..
         } = self.identity;
