@@ -62,3 +62,9 @@ Use the bare Azure resource name and the deployment name. The client calls the A
 Only aggregate counts of updates, major/minor/patch changes, lockfile-only edits and a scan-presence flag enter the prompt. No package names, source files, paths or findings are sent. If the token is absent, inference fails or output fails validation, the question is null and rendering retains its defaults. The shell example stops if Azure CLI sign-in fails. Omit the note to proceed offline.
 
 Review the question for relevance and accuracy. The text filter limits syntax and cannot verify meaning. Retain the approved note with the patch and reuse the exact same file for retries. Pass `--review-note review.json` to individual preview and publish commands. A mismatched digest fails validation. An oversized Azure description drops the optional question first. Fixed batch runs do not consume notes.
+
+### Restricted runners
+
+The Foundry client uses the runner's standard HTTPS proxy settings. Only use proxy settings controlled by the operator. On runners with TLS inspection, set `UPKEEP_FOUNDRY_CA_BUNDLE` to an absolute path to a trusted regular PEM file outside the checkout (maximum 1 MiB). This replaces the bundled trust roots for Foundry requests only. Keep TLS verification enabled and never accept a repository-supplied certificate. Leave the variable unset for the built-in public roots.
+
+If the question is null, check stderr. A transport failure points to connectivity, proxy settings or TLS trust. For HTTP 401 check the Entra token audience and expiry. For HTTP 403 check the permitted network and inference role. For HTTP 429 check deployment capacity. The CLI omits response bodies and credentials from these diagnostics. Keep using the original review text when a suggestion is unavailable.
