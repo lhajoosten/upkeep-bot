@@ -77,6 +77,10 @@ fn expected(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
     Ok(paths)
 }
 
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Validate resolver-produced file contents without tools or credentials in the container.
 pub(crate) fn embedded(report: &Prepared) -> Result<Option<BTreeMap<PathBuf, String>>, Failure> {
     if !report.files.values().any(|f| f.content.is_some()) {
@@ -85,7 +89,7 @@ pub(crate) fn embedded(report: &Prepared) -> Result<Option<BTreeMap<PathBuf, Str
     let mut changes = BTreeMap::new();
     for path in expected(report)? {
         let file = &report.files[&path];
-        if file.before.len() != 64 || !file.before.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_digest(&file.before) {
             return Err(Failure::new(5, "invalid base file digest"));
         }
         match &file.content {
@@ -118,67 +122,13 @@ pub(crate) fn apply(
     fs::create_dir(&work)
         .map_err(|_| Failure::new(5, "cannot create isolated delivery directory"))?;
     git(&work, &["init", "-q", "--template="])?;
-    let mut total = 0;
-    for path in expected(report)? {
-        let name = relative(&path)?;
-        let meta = git(repo, &["ls-tree", "-z", &report.base_revision, "--", name])?;
-        if !meta.starts_with(b"100644 blob ") && !meta.starts_with(b"100755 blob ") {
-            return Err(Failure::new(
-                5,
-                "expected a committed regular manifest or lockfile",
-            ));
-        }
-        let object = format!("{}:{name}", report.base_revision);
-        let size = git(repo, &["cat-file", "-s", &object])?;
-        let size = std::str::from_utf8(&size)
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .filter(|n| *n <= 1024 * 1024)
-            .ok_or_else(|| Failure::new(5, "delivery input exceeds file limit"))?;
-        total += size;
-        if total > 32 * 1024 * 1024 {
-            return Err(Failure::new(5, "delivery files exceed 32 MiB"));
-        }
-        let contents = git(repo, &["cat-file", "blob", &object])?;
-        if digest_bytes(&contents) != report.files[&path].before {
-            return Err(Failure::new(
-                5,
-                "prepared bytes differ from the committed base",
-            ));
-        }
-        let staged = work.join(&path);
-        fs::create_dir_all(
-            staged
-                .parent()
-                .ok_or_else(|| Failure::new(5, "invalid path"))?,
-        )
-        .and_then(|()| fs::write(staged, contents))
-        .map_err(|_| Failure::new(5, "cannot stage base files"))?;
-    }
+    stage_base(repo, report, &work)?;
     git(&work, &["add", "--", "."])?;
     let tree = git(&work, &["write-tree"])?;
     let tree = std::str::from_utf8(&tree)
         .map_err(|_| Failure::new(5, "invalid Git tree"))?
         .trim();
-    let bytes = read(patch, 32 * 1024 * 1024)?;
-    if digest_bytes(&bytes) != report.patch_sha256 {
-        return Err(Failure::new(
-            5,
-            "patch changed during delivery verification",
-        ));
-    }
-    fs::write(scratch.path().join("input.patch"), bytes)
-        .map_err(|_| Failure::new(5, "cannot stage patch"))?;
-    if !git(&work, &["apply", "--summary", "../input.patch"])?.is_empty() {
-        return Err(Failure::new(
-            5,
-            "delivery patch contains file creation, deletion, rename or mode changes",
-        ));
-    }
-    git(
-        &work,
-        &["apply", "--index", "--whitespace=nowarn", "../input.patch"],
-    )?;
+    apply_patch(&work, scratch.path(), report, patch)?;
     let modified = git(
         &work,
         &[
@@ -191,6 +141,93 @@ pub(crate) fn apply(
             "--",
         ],
     )?;
+    verified_changes(&work, report, &modified)
+}
+
+fn stage_base(repo: &Path, report: &Prepared, work: &Path) -> Result<(), Failure> {
+    let mut total = 0;
+    for path in expected(report)? {
+        let contents = base_blob(repo, report, &path, &mut total)?;
+        let staged = work.join(&path);
+        fs::create_dir_all(
+            staged
+                .parent()
+                .ok_or_else(|| Failure::new(5, "invalid path"))?,
+        )
+        .and_then(|()| fs::write(staged, contents))
+        .map_err(|_| Failure::new(5, "cannot stage base files"))?;
+    }
+    Ok(())
+}
+
+fn base_blob(
+    repo: &Path,
+    report: &Prepared,
+    path: &Path,
+    total: &mut usize,
+) -> Result<Vec<u8>, Failure> {
+    let name = relative(path)?;
+    let meta = git(repo, &["ls-tree", "-z", &report.base_revision, "--", name])?;
+    if !meta.starts_with(b"100644 blob ") && !meta.starts_with(b"100755 blob ") {
+        return Err(Failure::new(
+            5,
+            "expected a committed regular manifest or lockfile",
+        ));
+    }
+    let object = format!("{}:{name}", report.base_revision);
+    let size = git(repo, &["cat-file", "-s", &object])?;
+    let size = std::str::from_utf8(&size)
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|n| *n <= 1024 * 1024)
+        .ok_or_else(|| Failure::new(5, "delivery input exceeds file limit"))?;
+    *total += size;
+    if *total > 32 * 1024 * 1024 {
+        return Err(Failure::new(5, "delivery files exceed 32 MiB"));
+    }
+    let contents = git(repo, &["cat-file", "blob", &object])?;
+    if digest_bytes(&contents) != report.files[path].before {
+        return Err(Failure::new(
+            5,
+            "prepared bytes differ from the committed base",
+        ));
+    }
+    Ok(contents)
+}
+
+fn apply_patch(
+    work: &Path,
+    scratch: &Path,
+    report: &Prepared,
+    patch: &Path,
+) -> Result<(), Failure> {
+    let bytes = read(patch, 32 * 1024 * 1024)?;
+    if digest_bytes(&bytes) != report.patch_sha256 {
+        return Err(Failure::new(
+            5,
+            "patch changed during delivery verification",
+        ));
+    }
+    fs::write(scratch.join("input.patch"), bytes)
+        .map_err(|_| Failure::new(5, "cannot stage patch"))?;
+    if !git(work, &["apply", "--summary", "../input.patch"])?.is_empty() {
+        return Err(Failure::new(
+            5,
+            "delivery patch contains file creation, deletion, rename or mode changes",
+        ));
+    }
+    git(
+        work,
+        &["apply", "--index", "--whitespace=nowarn", "../input.patch"],
+    )?;
+    Ok(())
+}
+
+fn verified_changes(
+    work: &Path,
+    report: &Prepared,
+    modified: &[u8],
+) -> Result<BTreeMap<PathBuf, String>, Failure> {
     let mut changes = BTreeMap::new();
     for raw in modified.split(|b| *b == 0).filter(|s| !s.is_empty()) {
         let path =
