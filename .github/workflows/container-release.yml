@@ -4,23 +4,38 @@ on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
+  workflow_run:
+    workflows: ["Rust CI"]
+    types: [completed]
+    branches: [main]
+
 permissions:
   contents: read
 
-# Every stable version and the latest alias share one writer queue.
+# One writer queue serializes all alias updates, including reruns.
 concurrency:
   group: container-release
   cancel-in-progress: false
   queue: max
 
 env:
-  RELEASE_TAG: ${{ github.ref_name }}
+  RELEASE_TAG: ${{ github.event_name == 'workflow_run' && format('sha-{0}', github.sha) || github.ref_name }}
   RELEASE_SHA: ${{ github.sha }}
   IMAGE: ghcr.io/lhajoosten/upkeep-bot
 
 jobs:
   candidate:
-    if: github.event.created == true && github.event.deleted == false && github.repository == 'lhajoosten/upkeep-bot'
+    # Never check out a PR head or consume artifacts from the triggering run.
+    if: >-
+      github.repository == 'lhajoosten/upkeep-bot' &&
+      ((github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+       (github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
+        github.ref_protected && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_sha == github.sha))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -30,15 +45,19 @@ jobs:
       attestations: write
     outputs:
       digest: ${{ steps.stage.outputs.digest }}
+      version: ${{ steps.validate.outputs.version }}
     steps:
-      - name: Check out tagged source
+      - name: Check out exact release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify exact stable tag and Cargo version
+      - name: Verify source eligibility and Cargo version
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/container_release.py validate
 
       - name: Check for an already published version
@@ -50,13 +69,17 @@ jobs:
 
       - name: Build Linux/amd64 release candidate
         if: steps.prepare.outputs.reused == 'false'
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
         run: |
           docker build --platform linux/amd64 --provenance=false \
-            --build-arg "UPKEEP_VERSION=${RELEASE_TAG#v}" --build-arg "SOURCE_REVISION=$RELEASE_SHA" \
+            --build-arg "UPKEEP_VERSION=$VERSION" --build-arg "SOURCE_REVISION=$RELEASE_SHA" \
             --tag upkeep-candidate:release .
 
       - name: Smoke test the candidate
-        run: bash scripts/check-container.sh upkeep-candidate:release "${RELEASE_TAG#v}"
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+        run: bash scripts/check-container.sh upkeep-candidate:release "$VERSION"
 
       - name: Create evidence directory
         run: mkdir -p reports/container-release
@@ -72,6 +95,7 @@ jobs:
 
       - name: Record the image and locked Rust build inputs in SPDX
         env:
+          VERSION: ${{ steps.validate.outputs.version }}
           SYFT_CHECK_FOR_APP_UPDATE: 'false'
         run: |
           cd "$RUNNER_TEMP"
@@ -82,7 +106,7 @@ jobs:
           sbom=reports/container-release/sbom.spdx.json
           "$RUNNER_TEMP/syft" scan docker:upkeep-candidate:release \
             --select-catalogers +rust-cargo-lock-cataloger -o "spdx-json=$sbom"
-          jq -e --arg version "${RELEASE_TAG#v}" '
+          jq -e --arg version "$VERSION" '
             .spdxVersion == "SPDX-2.3" and
             any(.packages[]; .name == "upkeep-cli" and .versionInfo == $version) and
             any(.packages[]; .name == "serde_json")
@@ -129,6 +153,7 @@ jobs:
       packages: read
       attestations: read
     env:
+      VERSION: ${{ needs.candidate.outputs.version }}
       REFERENCE: ghcr.io/lhajoosten/upkeep-bot@${{ needs.candidate.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,7 +166,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Verify both signatures against the tag and commit
+      - name: Verify both signatures against the source ref and commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -154,7 +179,7 @@ jobs:
       - name: Pull and test the signed digest on a fresh runner
         run: |
           docker pull --platform linux/amd64 "$REFERENCE"
-          bash scripts/check-container.sh "$REFERENCE" "${RELEASE_TAG#v}"
+          bash scripts/check-container.sh "$REFERENCE" "$VERSION"
 
   publish:
     needs: [candidate, verify]
@@ -169,10 +194,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Promote the verified manifest and reconcile latest
+      - name: Promote the verified manifest and reconcile its channel
         env:
           GHCR_ACTOR: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           VERIFIED_DIGEST: ${{ needs.candidate.outputs.digest }}
         run: |
           mkdir -p reports/container-release
