@@ -79,7 +79,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 | Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md) and [active PR limits](docs/azure-coordination.md) |
 | Create drafts on other providers | [GitHub](docs/github-delivery.md) and [GitLab.com](docs/gitlab-delivery.md) support opt-in, create-only delivery |
 | Check security updates | [Verify Trivy fixes for direct dependencies and supported npm transitive leaves](docs/advisories.md) |
-| Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then build and scan in a trusted runner. |
+| Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then verify operator-built images and prepare an Azure draft. |
 | Operate the container | [Release channels and rollback](docs/releasing.md) and [verification gaps](docs/operational-readiness.md) |
 
 For public npm updates, use [collect-releases](docs/pr-context.md#match-public-npm-releases-offline) to cache evidence from approved GitHub repositories. Planning matches release tags and changelog headings offline. When multiple verified links remain, trusted runners can opt in to [Foundry link selection](docs/pr-context.md#optional-foundry-link-selection).

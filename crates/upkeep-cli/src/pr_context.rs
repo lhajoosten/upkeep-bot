@@ -11,6 +11,9 @@ use upkeep_core::Dependency;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Prepared {
+    // Set only by revalidating an operator-owned runtime evidence bundle.
+    #[serde(skip)]
+    pub runtime: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<SecurityEvidence>,
     #[serde(default)]

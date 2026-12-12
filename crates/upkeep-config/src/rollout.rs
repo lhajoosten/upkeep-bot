@@ -45,7 +45,7 @@ fn scope<'de, D: Deserializer<'de>>(
 }
 
 fn ecosystems<'de, D: Deserializer<'de>>(input: D) -> Result<Option<BTreeSet<String>>, D::Error> {
-    scope(input, |s| matches!(s, "python" | "npm"))
+    scope(input, |s| matches!(s, "python" | "npm" | "dockerfile"))
 }
 
 fn groups<'de, D: Deserializer<'de>>(input: D) -> Result<Option<BTreeSet<String>>, D::Error> {

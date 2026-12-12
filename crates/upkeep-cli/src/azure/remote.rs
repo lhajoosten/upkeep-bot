@@ -1483,7 +1483,7 @@ impl Remote {
         Ok(())
     }
 
-    fn verify_advisory_pr(
+    pub(super) fn verify_advisory_pr(
         &self,
         id: u64,
         source: &str,
@@ -2017,7 +2017,7 @@ impl Publication<'_> {
         let Some(PriorPull::Completed { id, head, merge }) = pr else {
             return Ok(None);
         };
-        if self.report.security.is_some() {
+        if self.report.security.is_some() || self.report.runtime {
             self.remote.verify_advisory_pr(
                 *id,
                 self.source,
@@ -2214,7 +2214,7 @@ impl Publication<'_> {
                 "Azure PR state changed during reconciliation",
             ));
         }
-        if self.report.security.is_some() {
+        if self.report.security.is_some() || self.report.runtime {
             self.remote.verify_advisory_pr(
                 id,
                 self.source,

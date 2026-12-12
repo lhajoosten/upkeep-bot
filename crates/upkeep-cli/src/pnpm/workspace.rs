@@ -131,6 +131,7 @@ impl Prepare {
             patch_sha256: String::new(),
             update_group: None,
             security: None,
+            runtime: false,
         })
     }
 }
