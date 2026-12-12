@@ -31,7 +31,7 @@ expect_used = "warn"
 
 [workspace.dependencies]
 libc = "0.2.191"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.21"
 clap = { version = "4.6.7", features = ["derive"] }
 tracing = "0.1.44"
