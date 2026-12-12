@@ -20,6 +20,8 @@ To roll back, pause the writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow 
 
 ## Container images
 
+See [container evidence](container-evidence.md) for staging, signing, independent verification and rollback.
+
 The Container release workflow starts when the release App creates a canonical stable Git tag containing the workflow. It checks out the tagged commit, verifies the Cargo CLI version and builds the locked Linux/amd64 image. It smoke-tests that image with an offline fixture scan and gates publication on Grype's High and Critical findings, including unfixed findings. It uploads the scan report and publication evidence for 90 days. [Release-log's container delivery pattern](https://github.com/lhajoosten/rolling-release/blob/v0.5.0/docs/container-release.md)
 
 `ghcr.io/lhajoosten/upkeep-bot:vMAJOR.MINOR.PATCH` identifies a version. `ghcr.io/lhajoosten/upkeep-bot:latest` tracks the highest published stable version and shares that version's manifest digest. Use the `ghcr.io/lhajoosten/upkeep-bot@sha256:…` reference in the run summary or `publication.json` to pin deployments.

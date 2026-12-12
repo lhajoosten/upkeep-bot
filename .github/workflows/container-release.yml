@@ -13,17 +13,23 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+  RELEASE_SHA: ${{ github.sha }}
+  IMAGE: ghcr.io/lhajoosten/upkeep-bot
+
 jobs:
-  publish:
+  candidate:
     if: github.event.created == true && github.event.deleted == false && github.repository == 'lhajoosten/upkeep-bot'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
-    env:
-      RELEASE_TAG: ${{ github.ref_name }}
-      RELEASE_SHA: ${{ github.sha }}
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.stage.outputs.digest }}
     steps:
       - name: Check out tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,25 +62,126 @@ jobs:
         run: mkdir -p reports/container-release
 
       - name: Scan the tested image for high and critical vulnerabilities
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: docker:upkeep-candidate:release
-          grype-version: v0.121.2
+          grype-version: v0.122.1
           severity-cutoff: high
           output-format: json
           output-file: reports/container-release/grype.json
 
-      - name: Publish or retain the tested release and reconcile latest
+      - name: Record the image and locked Rust build inputs in SPDX
+        env:
+          SYFT_CHECK_FOR_APP_UPDATE: 'false'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz -o syft.tar.gz
+          echo "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  syft.tar.gz" | sha256sum --check
+          tar -xzf syft.tar.gz syft
+          cd "$GITHUB_WORKSPACE"
+          sbom=reports/container-release/sbom.spdx.json
+          "$RUNNER_TEMP/syft" scan docker:upkeep-candidate:release \
+            --select-catalogers +rust-cargo-lock-cataloger -o "spdx-json=$sbom"
+          jq -e --arg version "${RELEASE_TAG#v}" '
+            .spdxVersion == "SPDX-2.3" and
+            any(.packages[]; .name == "upkeep-cli" and .versionInfo == $version) and
+            any(.packages[]; .name == "serde_json")
+          ' "$sbom"
+
+      - name: Stage the tested manifest without moving release tags
+        id: stage
         env:
           GHCR_ACTOR: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
-        run: python3 scripts/container_release.py publish
+          REUSED: ${{ steps.prepare.outputs.reused }}
+        run: python3 scripts/container_release.py stage
 
-      - name: Upload release evidence
+      - name: Sign build provenance for a new build
+        if: steps.prepare.outputs.reused == 'false'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.stage.outputs.digest }}
+
+      - name: Sign the SPDX inventory for a new build
+        if: steps.prepare.outputs.reused == 'false'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.stage.outputs.digest }}
+          sbom-path: reports/container-release/sbom.spdx.json
+
+      - name: Upload scan evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: container-release-${{ github.run_id }}-${{ github.run_attempt }}
+          name: container-scan-${{ github.run_id }}-${{ github.run_attempt }}
           path: reports/container-release/
           if-no-files-found: warn
+          retention-days: 90
+
+  verify:
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    env:
+      REFERENCE: ghcr.io/lhajoosten/upkeep-bot@${{ needs.candidate.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Verify both signatures against the tag and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for type in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
+            gh attestation verify "oci://$REFERENCE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/container-release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$RELEASE_SHA" --predicate-type "$type"
+          done
+
+      - name: Pull and test the signed digest on a fresh runner
+        run: |
+          docker pull --platform linux/amd64 "$REFERENCE"
+          bash scripts/check-container.sh "$REFERENCE" "${RELEASE_TAG#v}"
+
+  publish:
+    needs: [candidate, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Promote the verified manifest and reconcile latest
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+          VERIFIED_DIGEST: ${{ needs.candidate.outputs.digest }}
+        run: |
+          mkdir -p reports/container-release
+          python3 scripts/container_release.py publish
+
+      - name: Upload publication evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: reports/container-release/publication.json
+          if-no-files-found: error
           retention-days: 90
