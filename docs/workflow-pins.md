@@ -52,11 +52,31 @@ For Azure Repos use `"host": "azure_repos"`, the project/repository name and the
   "kind": "azure_manifest",
   "organization": "company",
   "reviewed": true,
+  "tree": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "version": "1.2.4",
   "manifest_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 }
 ```
+
+### Azure repository approval
+
+Every file selected with `--azure` reports `requires_repository_approval: true`, including pipelines referencing GitHub repositories. An Azure `ref` selects the entire repository. An upstream template can check out its alias and execute other files with job credentials even when the caller mentions only one template. Inventory remains available without evidence. A template digest alone cannot authorize an Azure preview.
+
+Have the trusted runner resolve the exact target commit in the approved repository and record its full Git root tree object ID in `release.tree` for either release kind. In an independently verified clone, `git rev-parse "$target_commit^{tree}"` prints this ID. Require a separate review of the complete repository state at that revision, including scripts, nested templates and code reached with privileged credentials. Only after approval, include the following top-level `repository_approval` object in the trusted evidence. Keep this approval under the runner's control. Never generate approval automatically by copying release fields.
+
+```json
+{
+  "repository_url": "https://dev.azure.com/company/Project/_git/tool",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "tree": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "approved": true
+}
+```
+
+For GitHub sources use the exact canonical URL such as `https://github.com/org/tool`. The repository URL, target commit and 40-character Git tree ID must match the source and release evidence. Missing, denied or mismatched approval stops the preview with exit 4. A successful Azure preview reports `approved_tree`. GitHub job-level reusable workflows keep their existing evidence format.
+
+### Run the dry run
 
 ```sh
 upkeep workflow-pins --path . --repository org/consumer \

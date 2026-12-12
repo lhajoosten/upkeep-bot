@@ -76,6 +76,8 @@ pub struct Pin {
 pub struct Workflow {
     /// References ordered by line.
     pub pins: Vec<Pin>,
+    /// Azure pins select an entire repository, even for templates hosted on GitHub.
+    pub requires_repository_approval: bool,
     text: String,
 }
 
@@ -167,7 +169,11 @@ fn inspect(dir: &Dir, path: &str, azure: bool) -> Result<Workflow, PinError> {
         return Err(PinError::Discovery);
     }
     pins.sort_by_key(|pin| pin.line);
-    Ok(Workflow { pins, text })
+    Ok(Workflow {
+        pins,
+        text,
+        requires_repository_approval: azure,
+    })
 }
 
 fn parse<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, PinError> {

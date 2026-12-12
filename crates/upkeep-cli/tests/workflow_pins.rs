@@ -59,10 +59,16 @@ fn evidence(dir: &Path, file: &str) -> Value {
     } else {
         json!({"kind":"azure_manifest","organization":"company","reviewed":true,"commit":NEW,"version":"1.2.4","manifest_sha256":"d".repeat(64)})
     };
-    json!({"schema_version":1,"repository":"org/consumer","base_revision":report["base_revision"],
+    let mut record = json!({"schema_version":1,"repository":"org/consumer","base_revision":report["base_revision"],
         "file":file,"input_sha256":report["files"][file]["input_sha256"],"source":report["files"][file]["pins"][0]["source"],
         "current_commit":OLD,"current_version":"1.2.3","target_commit":NEW,"target_version":"1.2.4","target_file_sha256":"c".repeat(64),
-        "release":release})
+        "release":release});
+    if file == AZURE {
+        record["release"]["tree"] = json!("e".repeat(40));
+        record["repository_approval"] = json!({"repository_url":"https://dev.azure.com/company/Project/_git/tool",
+            "approved":true,"commit":NEW,"tree":"e".repeat(40)});
+    }
+    record
 }
 
 fn preview(dir: &Path, record: &Value) -> assert_cmd::assert::Assert {
@@ -244,5 +250,59 @@ fn conditional_or_uninspected_azure_templates_block_single_path_evidence() {
                 .iter()
                 .any(|pin| pin["status"] == "unsupported")
         );
+    }
+}
+
+#[test]
+fn azure_repository_refs_require_full_commit_and_tree_approval_for_both_hosts() {
+    let dir = fixture();
+    let path = dir.path();
+    let file = path.join("repo").join(AZURE);
+    let initial = fs::read_to_string(&file).unwrap();
+    // A template can perform this checkout itself even when no checkout is visible in the caller.
+    for github in [false, true] {
+        let text = if github {
+            initial.replace("type: git\n", "type: github\n")
+        } else {
+            format!(
+                "{initial}  - job: publish\n    steps:\n      - checkout: shared\n      - bash: bash shared/run-entrypoint.sh\n"
+            )
+        };
+        fs::write(&file, &text).unwrap();
+        let report = inventory(path);
+        assert_eq!(report["files"][AZURE]["requires_repository_approval"], true);
+        assert_eq!(
+            report["files"][WORKFLOW]["requires_repository_approval"],
+            false
+        );
+        let mut record = evidence(path, AZURE);
+        if github {
+            record["release"] = json!({"kind":"github","draft":false,"prerelease":false,"immutable":true,
+                "tag_name":"v1.2.4","resolved_commit":NEW,"tree":"e".repeat(40),
+                "html_url":"https://github.com/Project/tool/releases/tag/v1.2.4"});
+            record["repository_approval"]["repository_url"] =
+                json!("https://github.com/Project/tool");
+        }
+        for (pointer, value) in [
+            ("/repository_approval", Value::Null),
+            ("/repository_approval/approved", json!(false)),
+            (
+                "/repository_approval/repository_url",
+                json!("https://github.com/other/tool"),
+            ),
+            ("/repository_approval/commit", json!(OLD)),
+            ("/repository_approval/tree", json!("f".repeat(40))),
+            ("/release/tree", Value::Null),
+            ("/release/tree", json!("f".repeat(40))),
+        ] {
+            let mut bad = record.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            let result = preview(path, &bad).code(4);
+            assert!(result.get_output().stdout.is_empty());
+        }
+        let result = preview(path, &record).success();
+        let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(report["preview"]["approved_tree"], "e".repeat(40));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
     }
 }

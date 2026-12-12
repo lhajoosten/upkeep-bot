@@ -40,6 +40,18 @@ struct Evidence {
     target_version: String,
     target_file_sha256: String,
     release: Release,
+    repository_approval: Option<RepositoryApproval>,
+}
+
+// Explicit runner approval for all files reachable through an Azure resource ref.
+// Even a single template can check out its own repository and invoke other files.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepositoryApproval {
+    repository_url: String,
+    commit: String,
+    tree: String,
+    approved: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +59,7 @@ struct Evidence {
 enum Release {
     Github {
         resolved_commit: String,
+        tree: Option<String>,
         immutable: bool,
         draft: bool,
         prerelease: bool,
@@ -59,6 +72,7 @@ enum Release {
         organization: String,
         reviewed: bool,
         manifest_sha256: String,
+        tree: Option<String>,
     },
 }
 
@@ -120,6 +134,7 @@ impl Evidence {
                     prerelease: false,
                     tag_name,
                     html_url,
+                    ..
                 },
             ) if resolved_commit == &self.target_commit
                 && tag_name == &format!("v{}", self.target_version)
@@ -135,6 +150,7 @@ impl Evidence {
                     organization,
                     reviewed: true,
                     manifest_sha256,
+                    ..
                 },
             ) if commit == &self.target_commit
                 && version == &self.target_version
@@ -151,10 +167,45 @@ impl Evidence {
         }
     }
 
+    fn approved_tree(&self, file: &Workflow) -> Result<Option<String>, Failure> {
+        if !file.requires_repository_approval {
+            return Ok(None);
+        }
+        let missing = || {
+            Failure::new(
+                4,
+                "Azure repository refs require explicit approval of the full target commit and tree",
+            )
+        };
+        let approval = self.repository_approval.as_ref().ok_or_else(missing)?;
+        let repo = &self.source.repository;
+        let (url, tree) = match &self.release {
+            Release::Github { tree, .. } => (format!("https://github.com/{repo}"), tree),
+            Release::AzureManifest {
+                organization, tree, ..
+            } => {
+                let (project, name) = repo.split_once('/').ok_or_else(invalid)?;
+                (
+                    format!("https://dev.azure.com/{organization}/{project}/_git/{name}"),
+                    tree,
+                )
+            }
+        };
+        if !approval.approved
+            || approval.repository_url != url
+            || approval.commit != self.target_commit
+            || !hex(&approval.tree, 40)
+            || tree.as_ref() != Some(&approval.tree)
+        {
+            return Err(missing());
+        }
+        Ok(Some(approval.tree.clone()))
+    }
+
     fn selected<'a>(
         &self,
         files: &'a BTreeMap<String, Workflow>,
-    ) -> Result<(&'a Pin, &'a str), Failure> {
+    ) -> Result<(&'a Pin, &'a Workflow), Failure> {
         let file = files.get(&self.file).ok_or_else(invalid)?;
         let mut candidates = file
             .pins
@@ -167,7 +218,7 @@ impl Evidence {
         {
             return Err(invalid());
         }
-        Ok((pin, file.text()))
+        Ok((pin, file))
     }
 
     fn preview(
@@ -175,8 +226,10 @@ impl Evidence {
         files: &BTreeMap<String, Workflow>,
         evidence_sha256: String,
     ) -> Result<Preview, Failure> {
-        let (pin, text) = self.selected(files)?;
+        let (pin, file) = self.selected(files)?;
+        let text = file.text();
         let release = self.reference()?;
+        let approved_tree = self.approved_tree(file)?;
         let edit = upkeep_edit::workflow_edit(
             text,
             pin.offset.ok_or_else(invalid)?,
@@ -191,6 +244,7 @@ impl Evidence {
         Ok(Preview {
             file: self.file.clone(),
             release,
+            approved_tree,
             current_version: self.current_version.clone(),
             target_version: self.target_version.clone(),
             target_file_sha256: self.target_file_sha256.clone(),
@@ -207,6 +261,8 @@ struct Preview {
     current_version: String,
     target_version: String,
     release: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approved_tree: Option<String>,
     target_file_sha256: String,
     evidence_sha256: String,
     edit: upkeep_edit::WorkflowEdit,
@@ -233,6 +289,7 @@ fn preview(
 
 #[derive(Serialize)]
 struct File<'a> {
+    requires_repository_approval: bool,
     input_sha256: String,
     pins: &'a [Pin],
 }
@@ -271,6 +328,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
             (
                 path.as_str(),
                 File {
+                    requires_repository_approval: file.requires_repository_approval,
                     input_sha256: digest(file.text()),
                     pins: &file.pins,
                 },
