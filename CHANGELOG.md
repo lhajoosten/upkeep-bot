@@ -2,6 +2,19 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.4.1
+
+### 🐛 Fixes
+
+- update serde&#95;json to 1.0.157 ([#96](https://github.com/lhajoosten/upkeep-bot/pull/96)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- pin reusable workflows to sha ([#92](https://github.com/lhajoosten/upkeep-bot/pull/92)) by [@lhajoosten](https://github.com/lhajoosten)
+- classify protected pushes with Rolling Release v0.10.2 ([#104](https://github.com/lhajoosten/upkeep-bot/pull/104)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.4.0...v0.4.1](https://github.com/lhajoosten/upkeep-bot/compare/v0.4.0...v0.4.1)
+
 ## v0.4.0
 
 ### ✨ Features
