@@ -400,6 +400,7 @@ with tempfile.TemporaryDirectory() as tmp:
             state['delay_create'] = True
             uncertain = publish()
             assert uncertain[0] == 5 and 'HTTP 503' in uncertain[1], uncertain
+            assert sum(kind == 'pr' for kind, _ in state['posts']) == 1
             state['delay_create'] = False
             assert state['pending'] is not None and len(state['prs']) == 0
             waiting = publish(False)

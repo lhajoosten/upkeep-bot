@@ -1,7 +1,36 @@
 //! Read Azure repository state through the fixed service origin or a loopback replay.
 use super::{Failure, Target};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+// A server delay is a minimum. Leave ambiguous or unsupported values (including
+// HTTP dates) to a later run instead of guessing when the service is ready.
+fn retry_delay(response: &ureq::http::Response<ureq::Body>, attempt: usize) -> Option<Duration> {
+    use ring::rand::SecureRandom;
+
+    if !matches!(response.status().as_u16(), 429 | 502..=504) {
+        return None;
+    }
+    let backoff = *[100, 200].get(attempt)?;
+    let mut values = response.headers().get_all("Retry-After").iter();
+    let seconds = match values.next() {
+        None => 0,
+        Some(value) => {
+            let text = value.to_str().ok()?;
+            if values.next().is_some() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            text.parse().ok()?
+        }
+    };
+    let mut jitter = [0];
+    ring::rand::SystemRandom::new().fill(&mut jitter).ok()?;
+    Duration::from_secs(seconds)
+        .max(Duration::from_millis(backoff))
+        .checked_add(Duration::from_millis(u64::from(jitter[0] % 64)))
+}
 
 pub(super) struct Remote {
     agent: ureq::Agent,
@@ -176,7 +205,7 @@ impl Remote {
             agent: ureq::Agent::config_builder()
                 .proxy(None)
                 .max_redirects(0)
-                .timeout_global(Some(Duration::from_secs(15)))
+                .timeout_global(Some(REQUEST_TIMEOUT))
                 .http_status_as_error(false)
                 .build()
                 .new_agent(),
@@ -199,21 +228,39 @@ impl Remote {
         version: &str,
         query: &[(&str, &str)],
     ) -> Result<T, Failure> {
-        let mut req = self
-            .agent
-            .get(url)
-            .query("api-version", version)
-            .header("Accept", "application/json");
-        for (key, value) in query {
-            req = req.query(*key, *value);
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let mut attempt = 0;
+        loop {
+            let mut req = self
+                .agent
+                .get(url)
+                .query("api-version", version)
+                .header("Accept", "application/json");
+            for (key, value) in query {
+                req = req.query(*key, *value);
+            }
+            if let Some(token) = &self.bearer {
+                req = req.header("Authorization", format!("Bearer {token}"));
+            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|time| !time.is_zero())
+                .ok_or_else(|| Failure::new(5, "Azure read deadline exceeded"))?;
+            let response = req
+                .config()
+                .timeout_global(Some(remaining))
+                .build()
+                .call()
+                .map_err(|_| Failure::new(5, "Azure request failed"))?;
+            let Some(delay) = retry_delay(&response, attempt)
+                .filter(|delay| *delay < deadline.saturating_duration_since(Instant::now()))
+            else {
+                return Self::decode(response);
+            };
+            drop(response);
+            std::thread::sleep(delay);
+            attempt += 1;
         }
-        if let Some(token) = &self.bearer {
-            req = req.header("Authorization", format!("Bearer {token}"));
-        }
-        let response = req
-            .call()
-            .map_err(|_| Failure::new(5, "Azure request failed"))?;
-        Self::decode(response)
     }
     fn decode<T: DeserializeOwned>(
         mut response: ureq::http::Response<ureq::Body>,
