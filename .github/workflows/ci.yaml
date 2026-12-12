@@ -35,12 +35,21 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component rustfmt --component clippy --component rust-analyzer
-      - name: Cache Rust dependencies
+      - &rust-cache
+        name: Cache Rust dependencies
+        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-bin: false
           cache-workspace-crates: false
+      - &cache-evidence
+        name: Record dependency cache result
+        shell: bash
+        env:
+          HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: |
+          echo "Rust dependency cache exact hit: ${HIT:-unknown}" >> "$GITHUB_STEP_SUMMARY"
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -80,6 +89,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *rust-cache
+      - *cache-evidence
       - name: Exercise offline CLI journey
         run: cargo test -p upkeep-cli --test portable_journey --locked
 
@@ -90,6 +101,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *rust-cache
+      - *cache-evidence
       - name: Exercise offline CLI journey
         run: cargo test -p upkeep-cli --test portable_journey --locked
 

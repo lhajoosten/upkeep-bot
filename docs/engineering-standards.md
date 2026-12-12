@@ -19,7 +19,7 @@ CI runs these checks for pull requests and pushes to main, avoiding duplicate fe
 
 The Rust checks, native CLI journey, and Linux container smoke test run in parallel. Branch protection uses the `quality` job to report their combined result and honor release-controller skips. CI verifies the SHA-256 of the pinned upstream `cargo-deny` executable archive before running the same dependency policy command as local development.
 
-The Rust job caches dependencies, excluding workspace crates and installed binaries; only pushes to main save the cache. Pull requests may restore it but still run every check. To assess the hosted benefit, compare cache restore and save times plus Rust job duration across representative cold and warm runs, including changes to the lockfile or toolchain. Hosted savings are not yet verified.
+The Linux, macOS and Windows jobs cache dependencies separately using the job and toolchain keys. Workspace crates and installed binaries are excluded. Only pushes to main save the cache. Pull requests may restore it but still run every check. To assess the hosted benefit, compare cache restore and save times plus Rust job duration across representative cold and warm runs, including changes to the lockfile or toolchain. Each job summary records an exact cache hit when available. A partial restore may still save work on an exact miss.
 
 ## Lints and dependency policy
 
