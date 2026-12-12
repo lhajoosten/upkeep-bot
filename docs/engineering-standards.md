@@ -11,7 +11,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo build --workspace --release
-cargo install cargo-deny --version 0.21.0 --locked
+cargo install cargo-deny --version 0.22.3 --locked
 cargo deny --locked check
 ```
 
@@ -25,7 +25,7 @@ The Rust job caches dependencies, excluding workspace crates and installed binar
 
 The workspace forbids unsafe code, documents public interfaces, and warns on missing Debug implementations. Clippy checks include fallible `unwrap`/`expect`; CI treats warnings as errors. Any future exception must be narrow and explain its invariant or test-only purpose. Test setup/assertions narrowly allow `clippy::unwrap_used` to fail fast; production code propagates errors. No broad warning suppression is permitted.
 
-`deny.toml` checks advisories, licenses, dependency bans, and sources across all features. It permits MIT, Apache-2.0, BSD-3-Clause (encoding_rs), and Unicode-3.0 (unicode-ident), rejects wildcard requirements and unknown sources, and ignores no advisories. Review policy changes with the dependency that requires them. Multiple transitive versions warn and require review rather than forced incompatible upgrades.
+`deny.toml` checks advisories, licenses, dependency bans, and sources across all features. It permits MIT, Apache-2.0, BSD-3-Clause (encoding_rs), and Unicode-3.0 (unicode-ident), rejects wildcard requirements and unknown sources, and ignores no advisories. We explicitly check unmaintained advisories across the entire dependency graph because cargo-deny 0.22 narrowed the default to workspace crates. Review policy changes with the dependency that requires them. Multiple transitive versions warn and require review rather than forced incompatible upgrades.
 
 ## Later tooling
 
