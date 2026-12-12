@@ -12,7 +12,9 @@ mod plan;
 mod pnpm;
 mod pr_context;
 mod prepare;
+mod release_evidence;
 mod resolver;
+mod tls;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -95,6 +97,8 @@ enum DeliveryCommand {
 
 #[derive(Subcommand)]
 enum LocalCommand {
+    /// Collect public GitHub releases and changelog headings from approved sources.
+    CollectReleases(release_evidence::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
@@ -227,6 +231,7 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
 
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
+        LocalCommand::CollectReleases(args) => release_evidence::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),
         LocalCommand::Monitor(args) => monitor::run(args, config),
         LocalCommand::Plan(args) => plan::run(args, config),

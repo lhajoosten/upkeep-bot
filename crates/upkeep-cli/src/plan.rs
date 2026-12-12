@@ -37,7 +37,7 @@ pub(super) struct Options {
     /// Runner-owned JSON feed policy outside the repository.
     #[arg(long)]
     feed_policy: Option<PathBuf>,
-    /// Trusted GitHub releases JSON array for offline public npm release links.
+    /// Trusted GitHub release evidence snapshot for offline public npm release links.
     #[arg(long)]
     github_releases: Option<PathBuf>,
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
