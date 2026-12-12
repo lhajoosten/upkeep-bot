@@ -1,0 +1,11 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'packages/nested/*'
+
+catalog:
+  semver: '7.7.1'
+
+catalogs:
+  shared:
+    picocolors: '1.1.0'

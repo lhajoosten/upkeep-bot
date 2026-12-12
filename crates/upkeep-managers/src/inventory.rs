@@ -31,7 +31,7 @@ pub(super) fn issue(path: &Path, code: DiagnosticCode, message: &str) -> Diagnos
     }
 }
 
-fn sha256(input: &str) -> String {
+pub(super) fn sha256(input: &str) -> String {
     use std::fmt::Write;
     let hash = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
     let mut hex = String::with_capacity(64);
