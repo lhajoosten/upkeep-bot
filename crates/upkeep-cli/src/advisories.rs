@@ -183,58 +183,81 @@ fn inspect_result(
         ));
     }
     for vuln in result.vulnerabilities {
-        if vuln.id.is_empty()
-            || vuln.id.len() > 128
-            || !vuln
-                .id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        {
-            return Err(Failure::new(4, "invalid advisory ID"));
-        }
-        let key = identity(ecosystem, &vuln.pkg_name, &vuln.installed_version)?;
-        let (status, location) = match index.get(&key).map(Vec::as_slice) {
-            Some([p]) => (
-                if p.declarations.is_empty() {
-                    "transitive"
-                } else {
-                    "direct"
-                },
-                Some(p.location.clone()),
-            ),
-            Some(_) => ("ambiguous", None),
-            None => ("unmatched", None),
-        };
-        if location.is_none() {
-            diagnostics.insert((result.target.clone(), "finding_without_unique_resolution"));
-        }
-        let mut fixes = BTreeSet::new();
-        let mut fix_evidence = "none_reported";
-        if !vuln.fixed_version.trim().is_empty() {
-            fix_evidence = "reported";
-            for fix in vuln.fixed_version.split(',').map(str::trim) {
-                if version(ecosystem, fix).is_ok() {
-                    fixes.insert(fix.to_owned());
-                } else {
-                    fix_evidence = "incomplete";
-                    diagnostics.insert((result.target.clone(), "unrecognized_fix_version"));
-                }
-            }
-        }
-        findings.insert(Finding {
-            deferrals: Vec::new(),
-            severity: vuln.severity,
-            lockfile: result.target.clone(),
-            name: key.0,
-            installed_version: vuln.installed_version,
-            advisory: vuln.id,
-            reported_fixes: fixes,
-            fix_evidence,
-            match_status: status,
-            location,
-        });
+        findings.insert(match_finding(
+            vuln,
+            ecosystem,
+            &index,
+            &result.target,
+            diagnostics,
+        )?);
     }
     Ok(())
+}
+
+fn match_finding(
+    vuln: Vulnerability,
+    ecosystem: Ecosystem,
+    index: &BTreeMap<(String, Version), Vec<&ResolvedPackage>>,
+    target: &Path,
+    diagnostics: &mut BTreeSet<(PathBuf, &'static str)>,
+) -> Result<Finding, Failure> {
+    if vuln.id.is_empty()
+        || vuln.id.len() > 128
+        || !vuln
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err(Failure::new(4, "invalid advisory ID"));
+    }
+    let key = identity(ecosystem, &vuln.pkg_name, &vuln.installed_version)?;
+    let (status, location) = match index.get(&key).map(Vec::as_slice) {
+        Some([p]) => (
+            if p.declarations.is_empty() {
+                "transitive"
+            } else {
+                "direct"
+            },
+            Some(p.location.clone()),
+        ),
+        Some(_) => ("ambiguous", None),
+        None => ("unmatched", None),
+    };
+    if location.is_none() {
+        diagnostics.insert((target.to_owned(), "finding_without_unique_resolution"));
+    }
+    let (fixes, fix_evidence) = reported_fixes(ecosystem, &vuln.fixed_version);
+    if fix_evidence == "incomplete" {
+        diagnostics.insert((target.to_owned(), "unrecognized_fix_version"));
+    }
+    Ok(Finding {
+        deferrals: Vec::new(),
+        severity: vuln.severity,
+        lockfile: target.to_owned(),
+        name: key.0,
+        installed_version: vuln.installed_version,
+        advisory: vuln.id,
+        reported_fixes: fixes,
+        fix_evidence,
+        match_status: status,
+        location,
+    })
+}
+
+fn reported_fixes(ecosystem: Ecosystem, versions: &str) -> (BTreeSet<String>, &'static str) {
+    let mut fixes = BTreeSet::new();
+    let mut fix_evidence = "none_reported";
+    if !versions.trim().is_empty() {
+        fix_evidence = "reported";
+        for fix in versions.split(',').map(str::trim) {
+            if version(ecosystem, fix).is_ok() {
+                fixes.insert(fix.to_owned());
+            } else {
+                fix_evidence = "incomplete";
+            }
+        }
+    }
+    (fixes, fix_evidence)
 }
 
 #[derive(Serialize)]
@@ -394,23 +417,7 @@ pub(super) fn assess(
     path: &Path,
     inventory: &upkeep_core::Inventory,
 ) -> Result<Assessment, Failure> {
-    let bytes = read(path, 16 * 1024 * 1024)?;
-    let report: Report =
-        serde_json::from_slice(&bytes).map_err(|_| Failure::new(4, "invalid Trivy JSON report"))?;
-    if report.schema_version != 2
-        || !matches!(report.artifact_type.as_str(), "filesystem" | "repository")
-    {
-        return Err(Failure::new(
-            4,
-            "expected Trivy schema 2 filesystem or repository report",
-        ));
-    }
-    let scanner_version = report.trivy.and_then(|scanner| scanner.version);
-    if let Some(value) = &scanner_version
-        && (value.len() > 64 || node_semver::Version::parse(value).is_err())
-    {
-        return Err(Failure::new(4, "invalid Trivy scanner version"));
-    }
+    let (results, scanner_version, report_sha256) = read_scanner_report(path)?;
     let mut installed = BTreeMap::new();
     for lock in &inventory.lockfiles {
         installed.insert(lock.as_path(), Vec::new());
@@ -423,35 +430,7 @@ pub(super) fn assess(
     }
     let mut findings = BTreeSet::new();
     let mut diagnostics = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    for result in report.results {
-        let ecosystem = match (result.class.as_str(), result.kind.as_str()) {
-            ("lang-pkgs", "npm") => Ecosystem::Npm,
-            ("lang-pkgs", "uv") => Ecosystem::Python,
-            _ => continue,
-        };
-        let expected = match ecosystem {
-            Ecosystem::Npm => "package-lock.json",
-            Ecosystem::Python => "uv.lock",
-        };
-        let Some(packages) = installed.get(result.target.as_path()) else {
-            diagnostics.insert((PathBuf::new(), "unknown_scanner_target"));
-            continue;
-        };
-        if result.target.file_name() != Some(expected.as_ref())
-            || !seen.insert(result.target.clone())
-        {
-            diagnostics.insert((result.target, "conflicting_scanner_target"));
-            continue;
-        }
-        inspect_result(result, ecosystem, packages, &mut findings, &mut diagnostics)?;
-    }
-    for path in installed.keys().filter(|path| !seen.contains::<Path>(path)) {
-        diagnostics.insert((path.to_path_buf(), "unscanned_lockfile"));
-    }
-    if installed.is_empty() {
-        diagnostics.insert((PathBuf::new(), "no_supported_lockfiles"));
-    }
+    check_coverage(results, &installed, &mut findings, &mut diagnostics)?;
     let complete = inventory.complete() && diagnostics.is_empty();
     let diagnostics: Vec<_> = diagnostics
         .into_iter()
@@ -463,7 +442,7 @@ pub(super) fn assess(
     Ok(Assessment {
         complete,
         scanner_version,
-        report_sha256: digest_bytes(&bytes),
+        report_sha256,
         findings,
         diagnostics,
         resolved: inventory.resolved.clone(),
@@ -502,5 +481,68 @@ pub(super) fn run(args: Args, config: Option<PathBuf>) -> Result<(), Failure> {
             4,
             "advisory inventory is incomplete; see scanner, discovery and inventory diagnostics in JSON",
         ))
+    }
+}
+
+fn read_scanner_report(path: &Path) -> Result<(Vec<ScanResult>, Option<String>, String), Failure> {
+    let bytes = read(path, 16 * 1024 * 1024)?;
+    let report: Report =
+        serde_json::from_slice(&bytes).map_err(|_| Failure::new(4, "invalid Trivy JSON report"))?;
+    if report.schema_version != 2
+        || !matches!(report.artifact_type.as_str(), "filesystem" | "repository")
+    {
+        return Err(Failure::new(
+            4,
+            "expected Trivy schema 2 filesystem or repository report",
+        ));
+    }
+    let scanner_version = report.trivy.and_then(|scanner| scanner.version);
+    if let Some(value) = &scanner_version
+        && (value.len() > 64 || node_semver::Version::parse(value).is_err())
+    {
+        return Err(Failure::new(4, "invalid Trivy scanner version"));
+    }
+    Ok((report.results, scanner_version, digest_bytes(&bytes)))
+}
+
+fn check_coverage(
+    results: Vec<ScanResult>,
+    installed: &BTreeMap<&Path, Vec<&ResolvedPackage>>,
+    findings: &mut BTreeSet<Finding>,
+    diagnostics: &mut BTreeSet<(PathBuf, &'static str)>,
+) -> Result<(), Failure> {
+    let mut seen = BTreeSet::new();
+    for result in results {
+        let Some((ecosystem, expected)) = result.lock_target() else {
+            continue;
+        };
+        let Some(packages) = installed.get(result.target.as_path()) else {
+            diagnostics.insert((PathBuf::new(), "unknown_scanner_target"));
+            continue;
+        };
+        if result.target.file_name() != Some(expected.as_ref())
+            || !seen.insert(result.target.clone())
+        {
+            diagnostics.insert((result.target, "conflicting_scanner_target"));
+            continue;
+        }
+        inspect_result(result, ecosystem, packages, findings, diagnostics)?;
+    }
+    for path in installed.keys().filter(|path| !seen.contains::<Path>(path)) {
+        diagnostics.insert((path.to_path_buf(), "unscanned_lockfile"));
+    }
+    if installed.is_empty() {
+        diagnostics.insert((PathBuf::new(), "no_supported_lockfiles"));
+    }
+    Ok(())
+}
+
+impl ScanResult {
+    fn lock_target(&self) -> Option<(Ecosystem, &'static str)> {
+        match (self.class.as_str(), self.kind.as_str()) {
+            ("lang-pkgs", "npm") => Some((Ecosystem::Npm, "package-lock.json")),
+            ("lang-pkgs", "uv") => Some((Ecosystem::Python, "uv.lock")),
+            _ => None,
+        }
     }
 }
