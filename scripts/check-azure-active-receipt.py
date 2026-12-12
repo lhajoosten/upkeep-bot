@@ -179,41 +179,10 @@ with tempfile.TemporaryDirectory() as directory:
             assert "Authorization" not in self.headers
             case = state["case"]
             before_root, after_root, trees = fixture_trees(case)
-            pr = {
-                "pullRequestId": 17,
-                "sourceRefName": source,
-                "targetRefName": "refs/heads/main",
-                "status": "active",
-                "isDraft": True,
-                "createdBy": {"id": bot},
-                "lastMergeSourceCommit": {"commitId": head},
-            }
-            if case == "foreign":
-                pr["createdBy"]["id"] = "foreign"
-            if case == "fork":
-                pr["forkSource"] = {"repository": {}}
             if url.path.endswith("/refs"):
-                name = "refs/" + q["filter"][0]
-                oid = target_head if name == "refs/heads/main" else head
-                if case == "moved" and name == source and state["details"] >= 2:
-                    oid = "4" * 40
-                return self.reply({"value": [{"name": name, "objectId": oid}]})
-            if url.path.endswith("/pullrequests/17"):
-                state["details"] += 1
-                if case == "changed_pr" and state["details"] == 2:
-                    pr["isDraft"] = False
-                return self.reply(pr)
-            if url.path.endswith("/pullrequests"):
-                assert q["$top"] == ["101"]
-                return self.reply(
-                    {
-                        "value": []
-                        if case == "missing"
-                        else [pr, pr]
-                        if case == "duplicate"
-                        else [pr]
-                    }
-                )
+                return self.get_ref(q, case)
+            if url.path.endswith(("/pullrequests/17", "/pullrequests")):
+                return self.get_pull_requests(url.path, q, case)
             if url.path.endswith("/pushes"):
                 return self.reply(
                     {
@@ -226,39 +195,7 @@ with tempfile.TemporaryDirectory() as directory:
                     }
                 )
             if url.path.endswith("/commits/" + head + "/changes"):
-                assert q["top"] == ["1001"] and q["skip"] == ["0"]
-                rows = [
-                    {
-                        "changeType": "edit",
-                        "item": {"gitObjectType": "tree", "path": "/nested"},
-                    },
-                    {
-                        "changeType": "edit",
-                        "item": {
-                            "gitObjectType": "blob",
-                            "path": "/nested/package-lock.json",
-                        },
-                    },
-                ]
-                if case == "extra":
-                    rows.append(
-                        {
-                            "changeType": "edit",
-                            "item": {"gitObjectType": "blob", "path": "/other"},
-                        }
-                    )
-                if case == "missing_leaf":
-                    rows.pop()
-                if case == "tree":
-                    rows[0]["item"]["path"] = "/unrelated"
-                if case == "delete":
-                    rows[1]["changeType"] = "delete"
-                return self.reply(
-                    {
-                        "changeCounts": {"Edit": len(rows) + (case == "counts")},
-                        "changes": rows,
-                    }
-                )
+                return self.get_changes(q, case)
             if url.path.endswith("/commits/" + head):
                 return self.reply(
                     {
@@ -274,22 +211,90 @@ with tempfile.TemporaryDirectory() as directory:
             if "/trees/" in url.path:
                 return self.reply(trees[url.path.rsplit("/", 1)[1]])
             if url.path.endswith("/items"):
-                path = q["path"][0]
-                version = q["versionDescriptor.version"][0]
-                if path == "/nested/package.json":
-                    content = manifest
-                else:
-                    assert path == "/nested/package-lock.json"
-                    assert version in (head, base)
-                    content = lock_after if version == head else lock_before
-                if (case == "digest" and version == head) or (
-                    case == "base_digest" and version == base
-                ):
-                    content = "wrong"
-                return self.reply(
-                    {"path": path, "gitObjectType": "blob", "content": content}
-                )
+                return self.get_item(q, case)
             self.send_error(404)
+
+        def get_ref(self, q, case):
+            name = "refs/" + q["filter"][0]
+            oid = target_head if name == "refs/heads/main" else head
+            if case == "moved" and name == source and state["details"] >= 2:
+                oid = "4" * 40
+            return self.reply({"value": [{"name": name, "objectId": oid}]})
+
+        def get_pull_requests(self, path, q, case):
+            pr = {
+                "pullRequestId": 17,
+                "sourceRefName": source,
+                "targetRefName": "refs/heads/main",
+                "status": "active",
+                "isDraft": True,
+                "createdBy": {"id": bot},
+                "lastMergeSourceCommit": {"commitId": head},
+            }
+            if case == "foreign":
+                pr["createdBy"]["id"] = "foreign"
+            if case == "fork":
+                pr["forkSource"] = {"repository": {}}
+            if path.endswith("/pullrequests/17"):
+                state["details"] += 1
+                if case == "changed_pr" and state["details"] == 2:
+                    pr["isDraft"] = False
+                return self.reply(pr)
+            assert q["$top"] == ["101"]
+            rows = {"missing": [], "duplicate": [pr, pr]}.get(case, [pr])
+            return self.reply({"value": rows})
+
+        def get_changes(self, q, case):
+            assert q["top"] == ["1001"] and q["skip"] == ["0"]
+            rows = [
+                {
+                    "changeType": "edit",
+                    "item": {"gitObjectType": "tree", "path": "/nested"},
+                },
+                {
+                    "changeType": "edit",
+                    "item": {
+                        "gitObjectType": "blob",
+                        "path": "/nested/package-lock.json",
+                    },
+                },
+            ]
+            if case == "extra":
+                rows.append(
+                    {
+                        "changeType": "edit",
+                        "item": {"gitObjectType": "blob", "path": "/other"},
+                    }
+                )
+            if case == "missing_leaf":
+                rows.pop()
+            if case == "tree":
+                rows[0]["item"]["path"] = "/unrelated"
+            if case == "delete":
+                rows[1]["changeType"] = "delete"
+            return self.reply(
+                {
+                    "changeCounts": {"Edit": len(rows) + (case == "counts")},
+                    "changes": rows,
+                }
+            )
+
+        def get_item(self, q, case):
+            path = q["path"][0]
+            version = q["versionDescriptor.version"][0]
+            if path == "/nested/package.json":
+                content = manifest
+            else:
+                assert path == "/nested/package-lock.json"
+                assert version in (head, base)
+                content = lock_after if version == head else lock_before
+            if (case == "digest" and version == head) or (
+                case == "base_digest" and version == base
+            ):
+                content = "wrong"
+            return self.reply(
+                {"path": path, "gitObjectType": "blob", "content": content}
+            )
 
         def log_message(self, *args):
             pass

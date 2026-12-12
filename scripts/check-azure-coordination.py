@@ -50,61 +50,108 @@ with tempfile.TemporaryDirectory() as tmp:
     class Handler(http.server.BaseHTTPRequestHandler):
         def reply(self, value, status=200):
             data=json.dumps(value).encode(); self.send_response(status); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+
         def do_GET(self):
-            url=urllib.parse.urlsplit(self.path); q=urllib.parse.parse_qs(url.query); path=url.path
+            url = urllib.parse.urlsplit(self.path)
+            q = urllib.parse.parse_qs(url.query)
+            path = url.path
             if path.endswith('/connectionData'):
-                if state.get('swap'):
-                    state['swap']=False
-                    for file in ['target.json','prepared.json','prepared2.json','update.patch']:
-                        (root/file).write_text('swapped')
-                if state.get('fail_connection'): return self.reply({},503)
-                return self.reply({'authenticatedUser':{'id':bot}})
+                return self.connection_data()
             if path.endswith('/refs'):
-                name='refs/'+q['filter'][0]; oid=state['refs'].get(name)
-                return self.reply({'value':[{'name':name,'objectId':oid,'creator':{'id':bot}}] if oid else []})
+                name = 'refs/' + q['filter'][0]
+                oid = state['refs'].get(name)
+                rows = [{'name': name, 'objectId': oid, 'creator': {'id': bot}}] if oid else []
+                return self.reply({'value': rows})
             if path.endswith('/items'):
-                name=q['path'][0]
-                if name == '/.upkeep-coordination': return self.reply({'path':name,'gitObjectType':'blob','content':state['commits'][q['versionDescriptor.version'][0]]['coord_file']})
-                merged=q['versionDescriptor.version'][0]=='9'*40
-                content=(after if name == '/package.json' else lock_after) if merged else (before if name == '/package.json' else lock_before)
-                return self.reply({'path':name,'gitObjectType':'blob','content':content})
+                return self.get_item(q)
             if path.endswith('/pullrequests'):
-                requested=q.get('searchCriteria.sourceRefName'); status=q['searchCriteria.status'][0]
-                rows=[pr for pr in [state['pr'],state['extra']] if pr and (not requested or requested[0] == pr['sourceRefName']) and (status == 'all' or pr['status'] == status)]
-                return self.reply({'value':rows})
+                return self.list_pull_requests(q)
             if '/pullrequests/' in path:
-                id=int(path.rsplit('/',1)[1]); pr=next((p for p in [state['pr'],state['extra']] if p and p['pullRequestId']==id),None)
-                return self.reply(pr or {},200 if pr else 404)
-            if path.endswith('/pushes'): return self.reply({'value':[state['pushes'][q['searchCriteria.refName'][0]]]})
-            if '/commits/' in path: return self.reply(state['commits'][path.rsplit('/',1)[1]])
-            return self.reply({},404)
-        def do_POST(self):
-            body=json.loads(self.rfile.read(int(self.headers['Content-Length']))); path=urllib.parse.urlsplit(self.path).path
-            if path.endswith('/refs'):
-                name=body[0]['name']
-                with mutex: state['refs'][name]=base
-                return self.reply({'value':[{'name':name,'newObjectId':base,'success':True}]})
+                return self.get_pull_request(int(path.rsplit('/', 1)[1]))
             if path.endswith('/pushes'):
-                update=body['refUpdates'][0]; name=update['name']; old=update['oldObjectId']
-                if name == coord and state['barrier'] and json.loads(state['commits'][old]['coord_file'])['held'] is None:
-                    state['barrier'].wait(timeout=10)
+                return self.reply({'value': [state['pushes'][q['searchCriteria.refName'][0]]]})
+            if '/commits/' in path:
+                return self.reply(state['commits'][path.rsplit('/', 1)[1]])
+            return self.reply({}, 404)
+
+        def connection_data(self):
+            if state.get('swap'):
+                state['swap'] = False
+                for file in ['target.json', 'prepared.json', 'prepared2.json', 'update.patch']:
+                    (root / file).write_text('swapped')
+            if state.get('fail_connection'):
+                return self.reply({}, 503)
+            return self.reply({'authenticatedUser': {'id': bot}})
+
+        def get_item(self, q):
+            name = q['path'][0]
+            version = q['versionDescriptor.version'][0]
+            if name == '/.upkeep-coordination':
+                content = state['commits'][version]['coord_file']
+            elif name == '/package.json':
+                content = after if version == '9' * 40 else before
+            else:
+                content = lock_after if version == '9' * 40 else lock_before
+            return self.reply({'path': name, 'gitObjectType': 'blob', 'content': content})
+
+        def list_pull_requests(self, q):
+            requested = q.get('searchCriteria.sourceRefName')
+            status = q['searchCriteria.status'][0]
+            rows = [
+                pr for pr in [state['pr'], state['extra']]
+                if pr and (not requested or requested[0] == pr['sourceRefName'])
+                and (status == 'all' or pr['status'] == status)
+            ]
+            return self.reply({'value': rows})
+
+        def get_pull_request(self, request_id):
+            pr = next((p for p in [state['pr'], state['extra']]
+                       if p and p['pullRequestId'] == request_id), None)
+            return self.reply(pr or {}, 200 if pr else 404)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            path = urllib.parse.urlsplit(self.path).path
+            if path.endswith('/refs'):
+                name = body[0]['name']
                 with mutex:
-                    if name == coord: state['pushes_attempted']+=1
-                    if state['refs'].get(name) != old: return self.reply({},409)
-                    state['counter']+=1; new=f"{state['counter']:040x}"
-                    state['refs'][name]=new
-                    state['commits'][new]={'commitId':new,'parents':[old],'comment':body['commits'][0]['comment'],'push':{'pushedBy':{'id':bot}}}
-                    if name == coord: state['commits'][new]['coord_file']=body['commits'][0]['changes'][0]['newContent']['content']
-                    update={**update,'newObjectId':new}
-                    state['pushes'][name]={'pushedBy':{'id':bot},'refUpdates':[update]}
-                if name == coord and state['ambiguous']:
-                    return self.reply({},503)
-                return self.reply({'commits':[{'commitId':new}],'refUpdates':[update]},201)
+                    state['refs'][name] = base
+                return self.reply({'value': [{'name': name, 'newObjectId': base, 'success': True}]})
+            if path.endswith('/pushes'):
+                return self.push(body)
             if path.endswith('/pullrequests'):
-                state['pr']={**body,'createdBy':{'id':bot},'pullRequestId':17,'status':'active'}
-                if state.get('fail_after_create'): state['fail_connection']=True
-                return self.reply(state['pr'],201)
-            return self.reply({},404)
+                state['pr'] = {**body, 'createdBy': {'id': bot}, 'pullRequestId': 17, 'status': 'active'}
+                if state.get('fail_after_create'):
+                    state['fail_connection'] = True
+                return self.reply(state['pr'], 201)
+            return self.reply({}, 404)
+
+        def push(self, body):
+            update = body['refUpdates'][0]
+            name, old = update['name'], update['oldObjectId']
+            # Both contenders must see the same unlocked ledger before either can update it.
+            if name == coord and state['barrier'] and json.loads(state['commits'][old]['coord_file'])['held'] is None:
+                state['barrier'].wait(timeout=10)
+            with mutex:
+                if name == coord:
+                    state['pushes_attempted'] += 1
+                if state['refs'].get(name) != old:
+                    return self.reply({}, 409)
+                state['counter'] += 1
+                new = f"{state['counter']:040x}"
+                state['refs'][name] = new
+                state['commits'][new] = {
+                    'commitId': new, 'parents': [old], 'comment': body['commits'][0]['comment'],
+                    'push': {'pushedBy': {'id': bot}},
+                }
+                if name == coord:
+                    state['commits'][new]['coord_file'] = body['commits'][0]['changes'][0]['newContent']['content']
+                update = {**update, 'newObjectId': new}
+                state['pushes'][name] = {'pushedBy': {'id': bot}, 'refUpdates': [update]}
+            if name == coord and state['ambiguous']:
+                return self.reply({}, 503)
+            return self.reply({'commits': [{'commitId': new}], 'refUpdates': [update]}, 201)
+
         def log_message(self,*args): pass
     with http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
         thread=threading.Thread(target=server.serve_forever); thread.start()

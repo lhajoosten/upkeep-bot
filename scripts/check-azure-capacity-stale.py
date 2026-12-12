@@ -90,48 +90,62 @@ with tempfile.TemporaryDirectory() as tmp:
                 return self.reply({'value': [{'name': name, 'objectId': oid,
                                               'creator': {'id': bot}}] if oid else []})
             if path == 'items':
-                file_name = query['path'][0]
-                if file_name == '/.upkeep-coordination':
-                    contents=state['commits'][query['versionDescriptor.version'][0]]['coord_file']
-                    return self.reply({'path':file_name,'gitObjectType':'blob','content':contents})
-                merged = query['versionDescriptor.version'][0] == '9' * 40
-                if file_name == '/package.json':
-                    content = after if merged else before
-                else:
-                    content = lock_after if merged else lock_before
-                return self.reply({'path': file_name, 'gitObjectType': 'blob',
-                                   'content': content})
+                return self.get_item(query)
             if path == 'pullrequests':
-                asked = query.get('searchCriteria.sourceRefName', [None])[0]
-                status = query['searchCriteria.status'][0]
-                target_ref = query.get('searchCriteria.targetRefName', [None])[0]
-                creator = query.get('searchCriteria.creatorId', [None])[0]
-                rows = state['prs']
-                continuation = None
-                if asked is None:
-                    assert status == 'active' and target_ref == 'refs/heads/main'
-                    state['count_lists'] += 1
-                    continuation = state['count_header']
-                    if state['count_visibility'] is not None:
-                        rows = state['count_visibility']
-                subset = [row for row in rows
-                          if (asked is None or asked == row['sourceRefName'])
-                          and (status == 'all' or row['status'] == status)
-                          and (target_ref is None or row['targetRefName'] == target_ref)
-                          and (creator is None or row['createdBy']['id'].lower() == creator.lower())]
-                skip = int(query.get('$skip', [0])[0])
-                top = int(query.get('$top', [101])[0])
-                return self.reply({'value': subset[skip:skip + top]},
-                                  continuation=continuation)
+                return self.list_pull_requests(query)
             if '/pullrequests/' in url.path:
-                pr = next((row for row in state['prs']
-                           if str(row['pullRequestId']) == path), None)
-                return self.reply(state.get('detail', pr or {}), 200 if pr else 404)
+                return self.get_pull_request(path)
             if path == 'pushes':
                 return self.reply({'value': [state['pushes'][query['searchCriteria.refName'][0]]]})
             if '/commits/' in url.path:
                 return self.reply(state['commits'][path])
             return self.reply({}, 404)
+
+        def get_item(self, query):
+            file_name = query['path'][0]
+            if file_name == '/.upkeep-coordination':
+                contents = state['commits'][query['versionDescriptor.version'][0]]['coord_file']
+                return self.reply({'path': file_name, 'gitObjectType': 'blob', 'content': contents})
+            merged = query['versionDescriptor.version'][0] == '9' * 40
+            if file_name == '/package.json':
+                content = after if merged else before
+            else:
+                content = lock_after if merged else lock_before
+            return self.reply({'path': file_name, 'gitObjectType': 'blob',
+                               'content': content})
+
+        def get_pull_request(self, path):
+            pr = next((row for row in state['prs']
+                       if str(row['pullRequestId']) == path), None)
+            return self.reply(state.get('detail', pr or {}), 200 if pr else 404)
+
+        def list_pull_requests(self, query):
+            asked = query.get('searchCriteria.sourceRefName', [None])[0]
+            status = query['searchCriteria.status'][0]
+            target_ref = query.get('searchCriteria.targetRefName', [None])[0]
+            creator = query.get('searchCriteria.creatorId', [None])[0]
+            rows = state['prs']
+            continuation = None
+            if asked is None:
+                assert status == 'active' and target_ref == 'refs/heads/main'
+                state['count_lists'] += 1
+                continuation = state['count_header']
+                if state['count_visibility'] is not None:
+                    rows = state['count_visibility']
+
+            def matches(row):
+                return (
+                    (asked is None or asked == row['sourceRefName'])
+                    and (status == 'all' or row['status'] == status)
+                    and (target_ref is None or row['targetRefName'] == target_ref)
+                    and (creator is None or row['createdBy']['id'].lower() == creator.lower())
+                )
+
+            subset = [row for row in rows if matches(row)]
+            skip = int(query.get('$skip', [0])[0])
+            top = int(query.get('$top', [101])[0])
+            return self.reply({'value': subset[skip:skip + top]},
+                              continuation=continuation)
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -147,39 +161,50 @@ with tempfile.TemporaryDirectory() as tmp:
                     return self.reply({'value': [{'name': name, 'newObjectId': base,
                                                   'success': True}]})
                 if path == 'pushes':
-                    update = body['refUpdates'][0]
-                    name, old = update['name'], update['oldObjectId']
-                    if state['refs'].get(name) != old:
-                        return self.reply({}, 409)
-                    state['counter'] += 1
-                    new = f"{state['counter']:040x}"
-                    state['refs'][name] = new
-                    mark = body['commits'][0]['comment']
-                    state['commits'][new] = {'commitId': new, 'parents': [old],
-                                             'comment': mark, 'push': {'pushedBy': {'id': bot}}}
-                    if body['commits'][0]['changes'][0]['item']['path'] == '/.upkeep-coordination':
-                        state['commits'][new]['coord_file'] = body['commits'][0]['changes'][0]['newContent']['content']
-                        ledger=json.loads(state['commits'][new]['coord_file'])
-                        if state['advance_on_pending'] and None in ledger['slots'].values():
-                            state['refs']['refs/heads/main']='c'*40
-                            state['advance_on_pending']=False
-                    update = {**update, 'newObjectId': new}
-                    state['pushes'][name] = {'pushedBy': {'id': bot}, 'refUpdates': [update]}
-                    state['posts'].append(('coord' if name == coord else 'source-push', mark))
-                    return self.reply({'commits': [{'commitId': new}],
-                                       'refUpdates': [update]}, state.get('push_status', 201))
+                    return self.push(body)
                 if path == 'pullrequests':
-                    name = body['sourceRefName']
-                    pr = pr_row(name, 2000 + len(state['prs']))
-                    state['posts'].append(('pr', name))
-                    if state['delay_create']:
-                        state['pending'] = pr
-                        return self.reply({}, 503)
-                    if state['complete_on_create']:
-                        pr.update(status='completed', mergeStatus='succeeded', lastMergeSourceCommit={'commitId':state['refs'][name]}, lastMergeCommit={'commitId':'9'*40})
-                    state['prs'].append(pr)
-                    return self.reply(pr, 201)
+                    return self.create_pull_request(body)
             return self.reply({}, 404)
+
+        def push(self, body):
+            update = body['refUpdates'][0]
+            name, old = update['name'], update['oldObjectId']
+            if state['refs'].get(name) != old:
+                return self.reply({}, 409)
+            state['counter'] += 1
+            new = f"{state['counter']:040x}"
+            state['refs'][name] = new
+            mark = body['commits'][0]['comment']
+            state['commits'][new] = {'commitId': new, 'parents': [old],
+                                     'comment': mark, 'push': {'pushedBy': {'id': bot}}}
+            if body['commits'][0]['changes'][0]['item']['path'] == '/.upkeep-coordination':
+                state['commits'][new]['coord_file'] = body['commits'][0]['changes'][0]['newContent']['content']
+                ledger = json.loads(state['commits'][new]['coord_file'])
+                if state['advance_on_pending'] and None in ledger['slots'].values():
+                    state['refs']['refs/heads/main'] = 'c' * 40
+                    state['advance_on_pending'] = False
+            update = {**update, 'newObjectId': new}
+            state['pushes'][name] = {'pushedBy': {'id': bot}, 'refUpdates': [update]}
+            state['posts'].append(('coord' if name == coord else 'source-push', mark))
+            return self.reply({'commits': [{'commitId': new}],
+                               'refUpdates': [update]}, state.get('push_status', 201))
+
+        def create_pull_request(self, body):
+            name = body['sourceRefName']
+            pr = pr_row(name, 2000 + len(state['prs']))
+            state['posts'].append(('pr', name))
+            if state['delay_create']:
+                state['pending'] = pr
+                return self.reply({}, 503)
+            if state['complete_on_create']:
+                pr.update(
+                    status='completed',
+                    mergeStatus='succeeded',
+                    lastMergeSourceCommit={'commitId': state['refs'][name]},
+                    lastMergeCommit={'commitId': '9' * 40},
+                )
+            state['prs'].append(pr)
+            return self.reply(pr, 201)
 
         def log_message(self, *_args):
             pass
