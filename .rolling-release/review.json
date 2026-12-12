@@ -4,54 +4,246 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "c79139c47e9f029d559b263e7701e3834962a331",
-  "source": "bca8dc71a26dfc0b52491d3ca223a32a4d908da2",
-  "previousVersion": "0.4.1",
+  "baseline": "ec9e9183c7e30605ffeea63f31f767c28f3b9dc0",
+  "source": "eaa7c333d52e8c143e51264b2e49a8842334c515",
+  "previousVersion": "0.4.2",
   "changes": [
     {
-      "number": 105,
-      "title": "ci: require Lint Gate v0.5.0 analysis in quality",
+      "number": 112,
+      "title": "ci(release): promote successful protected main builds by SHA and edge",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 107,
-      "title": "fix(azure): retry throttled reads within one deadline",
+      "number": 113,
+      "title": "refactor(azure): separate active PR validation and push reconciliation",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 109,
-      "title": "fix(deps): replace yanked crates and preserve full advisory checks",
+      "number": 114,
+      "title": "docs: record operational controls and measured readiness",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 110,
-      "title": "ci: reuse Rust dependencies across portable runs and report hits",
+      "number": 116,
+      "title": "ci: enforce strict Lint Gate errors for every enabled rule",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 111,
-      "title": "ci(release): verify signed container evidence before promotion",
+      "number": 117,
+      "title": "refactor(core): own version precedence and declaration identity",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 118,
+      "title": "refactor(edit): separate manifest lookup and baseline validation",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 119,
+      "title": "refactor(config): separate exception validation and npm range parsing",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 122,
+      "title": "refactor(ci): isolate protection preflight and verification",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 124,
+      "title": "refactor(registry): isolate Simple API metadata and wheel validation",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 125,
+      "title": "docs: add security reporting, code ownership and issue forms",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 126,
+      "title": "docs: start the README with a reproducible dependency update plan",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 127,
+      "title": "refactor(registry): isolate npm publication and graph verification",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 128,
+      "title": "refactor(managers): separate discovery and lockfile ownership checks",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 129,
+      "title": "ci(release): identify superseded protected main images",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 130,
+      "title": "refactor(test): isolate Azure replay endpoints",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 131,
+      "title": "refactor(test): separate Azure and private feed rehearsal scenarios",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 132,
+      "title": "refactor(cli): separate local commands and delivery dispatch",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 133,
+      "title": "refactor(cli): separate feed access from registry inspection",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 134,
+      "title": "refactor(cli): separate advisory coverage and fix evidence",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 135,
+      "title": "refactor(plan): isolate release selection and report rendering",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 136,
+      "title": "refactor(prepare): separate verified inputs, selection and resolution",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 137,
+      "title": "refactor(delivery): separate patch checks and PR evidence rendering",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 140,
+      "title": "refactor(github): separate draft validation and creation",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 141,
+      "title": "refactor(gitlab): isolate remote validation and draft reconciliation",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 142,
+      "title": "refactor(azure): separate operation dispatch and evidence staging",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 143,
+      "title": "refactor(azure): separate remote observation and evidence validation",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 144,
+      "title": "refactor(azure): isolate capacity and coordination decisions",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 145,
+      "title": "refactor(azure): separate publication and uncertain write recovery",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 146,
+      "title": "feat(azure): apply explicit dependency labels when creating drafts",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 149,
+      "title": "feat(delivery): explain dependency changes, release notes and security evidence",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 152,
+      "title": "test(ci): verify interleaved frontend and backend dependency groups",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 153,
+      "title": "test(prepare): exercise grouping and rollout configuration with offline uv",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 154,
+      "title": "test(scale): exercise npm and Python dependency workloads",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 156,
+      "title": "feat(pnpm): inventory workspaces and edit catalog and package pins",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 158,
+      "title": "docs(azure): add a reusable setup prompt for Azure Repos and Pipelines",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 159,
+      "title": "feat(edit): prepare explicit Dockerfile image and package overrides",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 160,
+      "title": "feat(review): add optional Foundry review questions with Entra",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.2",
+  "version": "0.5.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "e9c9d361a350feaeb42cad646caf2ec1068c979b0aa280f534d37edee8c8cfbd"
+      "sha256": "1ddbd3f409924ecc1a5d42797bde858c63a7a13705f7f5c0e648c2a6ac68f442"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "5b1545021495cb005eb8cd528ae8bbac6cc8a2bf2d8447ac985a45a7f5eed6a8"
+      "sha256": "bbee9d4c38a51785503aa5189164e06f51485406b81e7a4c9b7cda5b72fc5b24"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "c6b7a3e52e9b1801d009d33cbf50ab11e8d1d3c02a8480ae876c2e91cfa4a1b4"
+      "sha256": "1afaecb71fc99746990dc3861821e9786fec66fba7f7ed29798003dc195497b7"
     }
   ]
 }
