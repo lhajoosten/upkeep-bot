@@ -1,6 +1,24 @@
 # Operational readiness
 
+## v0.7.0 adoption boundary
+
+Start in report-only mode and enable draft delivery for one approved repository. Keep review and merge under operator control. The [roadmap](roadmap.md) lists the evidence still needed for unattended operation.
+
+The following Azure rehearsals used isolated test branches and pinned builds. Run numbers identify the test project. The fixtures used different revisions as features landed. They demonstrate particular paths and do not certify every capability of the published image.
+
+| Runs | Result | Limitation |
+| --- | --- | --- |
+| 58 and 62 | nginx and OpenSSL Dockerfile drafts passed before and after checks and unchanged replay. | The override fixture still had 270 findings, including a critical one. Never deploy that image. |
+| 59 and 60 | pnpm default and named catalogs, a nested direct dependency, and Python grouped and single updates produced five drafts. | Frozen offline checks use a trusted seed. Private feed compatibility needs separate evidence. |
+| 61 and 68 | Direct lodash and h11 updates removed the original findings on rescan. The Python case changed only pyproject.toml and uv.lock. | A scan covers the selected database and inventory. It cannot establish application reachability. |
+| 63 | Two 30-package npm drafts displayed 24 frontend and 26 backend links. Replay preserved both heads and draft IDs. | Ten targets lacked an unambiguous supported match. No model was used. |
+| 65–67 | Separate npm and Python branches verified one v0.6.0 image archive and completed monitoring in 8.15 and 8.20 seconds on fresh agents. | A fixed Azure artifact substituted for a private GHCR pull. The two jobs measured report-only monitoring. |
+
+For a consumer pipeline, use an approved image digest and the [registry service connection](monitoring.md#private-container-pulls). Azure Cache@2 scoped identical binary keys to different test branches in runs 58 and 62. Replaying the same branch in run 64 restored the executable in 4.2 seconds. Avoid compiling Upkeep in consumer jobs.
+
 ## Evidence at the v0.4.0 baseline
+
+The [historical implementation log](https://github.com/lhajoosten/upkeep-bot/blob/483e980fee2124646a9852ac131d10d00805cc69/PROGRESS.md) records early decisions and experiments. Its open items reflect that revision.
 
 The CLI can discover, inventory and plan Python and npm updates offline with recorded metadata. The portable journey exercises nested projects and checks that inputs stay unchanged. Local validation at 5e47b9d passed 172 Rust tests, six Python release tests and five Azure simulations. The locked dependency audit failed for serde_json 1.0.154 ([#93](https://github.com/lhajoosten/upkeep-bot/issues/93)). Re-run the [engineering gates](engineering-standards.md) on the revision to be shipped.
 

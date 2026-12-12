@@ -52,6 +52,8 @@ struct Target {
     rollout: upkeep_config::Rollout,
     #[serde(default, skip_serializing)]
     labels: Vec<String>,
+    #[serde(default, skip_serializing)]
+    refreshable_groups: bool,
 }
 
 fn guid(id: &str) -> bool {
@@ -153,6 +155,13 @@ pub(super) fn refresh(args: RefreshArgs) -> Result<(), Failure> {
     if new.deferral.is_some() {
         return output(new.preview(true, None));
     }
+    validate_transition(&new, &old)?;
+    let bot = bot_id("provide the expected Azure DevOps identity ID for publication")?;
+    let remote = remote::Remote::new(&new.target, new.replay_port)?;
+    output(remote.refresh(&bot, args.pull_request_id, &args.expected_head, &old, &new)?)
+}
+
+fn validate_transition(new: &Delivery, old: &Retained) -> Result<(), Failure> {
     if new.source != source_ref(&new.target, &old.report)?
         || (new.report.base_revision == old.report.base_revision
             && new.report.patch_sha256 == old.report.patch_sha256)
@@ -162,9 +171,15 @@ pub(super) fn refresh(args: RefreshArgs) -> Result<(), Failure> {
             "refresh requires a changed candidate with the same Azure update identity",
         ));
     }
-    let bot = bot_id("provide the expected Azure DevOps identity ID for publication")?;
-    let remote = remote::Remote::new(&new.target, new.replay_port)?;
-    output(remote.refresh(&bot, args.pull_request_id, &args.expected_head, &old, &new)?)
+    if new.target.refreshable_groups
+        && (old.report.security.is_some() || old.report.base_revision != new.report.base_revision)
+    {
+        return Err(Failure::new(
+            5,
+            "refreshable groups require routine proposals on the same target commit",
+        ));
+    }
+    Ok(())
 }
 
 fn source_ref(target: &Target, report: &pr_context::Prepared) -> Result<String, Failure> {
@@ -249,14 +264,47 @@ struct Delivery {
     changes: std::collections::BTreeMap<PathBuf, String>,
     deferral: Option<&'static str>,
     replay_port: Option<u16>,
+    group_marker: Option<String>,
 }
 
 impl Args {
-    fn render(&self) -> Result<(pr_context::Prepared, String, String), Failure> {
+    fn render(&self, target: &Target) -> Result<(pr_context::Prepared, String, String), Failure> {
+        if target.refreshable_groups {
+            return self.group_draft();
+        }
         match &self.runtime_evidence {
             Some(dir) => super::runtime::render(&self.path, dir, &self.evidence),
             None => pr_context::render(&self.evidence, Some(4000)),
         }
+    }
+
+    fn group_draft(&self) -> Result<(pr_context::Prepared, String, String), Failure> {
+        let report = pr_context::verified_report(&self.evidence)?;
+        if report.security.is_some()
+            || self.evidence.template.is_some()
+            || self.evidence.review_note.is_some()
+            || self.runtime_evidence.is_some()
+        {
+            return Err(Failure::new(
+                5,
+                "refreshable groups cannot replace advisory evidence, runtime evidence, templates or review notes",
+            ));
+        }
+        let name = report
+            .update_group
+            .as_deref()
+            .filter(|n| {
+                !n.is_empty()
+                    && n.len() <= 80
+                    && n.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+            .ok_or_else(|| Failure::new(5, "refreshable groups require a valid named group"))?;
+        let title = format!("chore(deps): update dependency group {name}");
+        let description = format!(
+            "## Dependency group `{name}`\n\nMembership may change while this draft is open. Review the full Files diff against the target for current packages and versions. The latest source commit records the update count, base commit, patch SHA-256 and preparation report digest. Older commits describe earlier proposals.\n\nCheck the retained preparation report and require fresh CI and review for the latest source commit before merging."
+        );
+        Ok((report, title, description))
     }
 }
 
@@ -267,7 +315,7 @@ impl Delivery {
             .clone()
             .unwrap_or_else(|| args.path.join(".upkeep/azure.json"));
         let target = parse_target(&pr_context::read(&target_path, 64 * 1024)?)?;
-        let (report, title, description) = args.render()?;
+        let (report, title, description) = args.render(&target)?;
         if description.encode_utf16().count() > 4000 {
             return Err(Failure::new(
                 5,
@@ -293,7 +341,12 @@ impl Delivery {
                 .map(|name| serde_json::json!({"name": name}))
                 .collect();
         }
+        let group_marker = target
+            .refreshable_groups
+            .then(|| remote::groups::marker(&report))
+            .transpose()?;
         Ok(Self {
+            group_marker,
             operation,
             target,
             report,
@@ -323,7 +376,7 @@ impl Delivery {
 
     fn verify_active(&self, remote: remote::Remote, id: u64) -> Result<serde_json::Value, Failure> {
         let bot = bot_id("provide the expected Azure DevOps bot identity ID")?;
-        if self.report.runtime {
+        if self.report.runtime || self.target.refreshable_groups {
             remote.verify_advisory_pr(id, &self.source, &self.base, &bot, "active", &self.draft)?;
         }
         remote.verify_active(
@@ -385,6 +438,9 @@ impl Delivery {
             "pull_request_endpoint": endpoint,
             "pull_request": draft,
         });
+        if let Some(marker) = self.group_marker {
+            preview["commit_message"] = marker.into();
+        }
         if publish {
             preview["result"] = "deferred".into();
         }

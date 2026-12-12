@@ -12,11 +12,11 @@ import threading
 import zipfile
 
 
-def wheel(version):
+def wheel(name, version):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
-        metadata = f"widget-{version}.dist-info"
-        archive.writestr(f"{metadata}/METADATA", f"Metadata-Version: 2.1\nName: widget\nVersion: {version}\n")
+        metadata = f"{name}-{version}.dist-info"
+        archive.writestr(f"{metadata}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
         archive.writestr(f"{metadata}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         archive.writestr(f"{metadata}/RECORD", "")
     return data.getvalue()
@@ -28,8 +28,8 @@ class Feed(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.requests.append((self.path, self.headers.get("Authorization")))
-        if self.path == "/simple/widget/":
-            data = json.dumps(self.server.project).encode()
+        if self.path in self.server.projects:
+            data = json.dumps(self.server.projects[self.path]).encode()
             content = "application/vnd.pypi.simple.v1+json"
         elif self.path in self.server.wheels:
             data = self.server.wheels[self.path]
@@ -52,16 +52,20 @@ def setup(server):
     server.status = 200
     server.endpoint = f"http://127.0.0.1:{server.server_port}/simple"
     server.wheels = {}
+    server.projects = {f"/simple/{name}/": project(server, name) for name in ("widget", "alpha")}
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def project(server, name):
     files = []
     for version in ["1.0.0", "1.0.1"]:
-        filename = f"widget-{version}-py3-none-any.whl"
-        blob = wheel(version)
-        server.wheels["/simple/widget/" + filename] = blob
+        filename = f"{name}-{version}-py3-none-any.whl"
+        blob = wheel(name, version)
+        server.wheels[f"/simple/{name}/" + filename] = blob
         files.append({"filename": filename, "hashes": {"sha256": hashlib.sha256(blob).hexdigest()},
-                      "url": server.endpoint + "/widget/" + filename, "size": len(blob),
+                      "url": server.endpoint + f"/{name}/" + filename, "size": len(blob),
                       "upload-time": "2024-01-01T00:00:00Z"})
-    server.project = {"name": "widget", "files": files, "meta": {"api-version": "1.0"}}
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return {"name": name, "files": files, "meta": {"api-version": "1.0"}}
 
 
 def seed(folder, server, cache):
@@ -70,7 +74,7 @@ def seed(folder, server, cache):
     manifest = folder / "pyproject.toml"
     for version in ["1.0.1", "1.0.0"]:
         manifest.write_text('[project]\nname="app"\nversion="0.1.0"\nrequires-python=">=3.11"\n'
-                            f'dependencies=["widget=={version}"]\n')
+                            f'dependencies=["widget=={version}", "alpha=={version}"]\n')
         subprocess.run(lock, cwd=folder, check=True, env={"PATH": os.environ["PATH"], "HOME": str(folder.parent)})
     server.requests.clear()
 
@@ -84,7 +88,9 @@ def rehearse(args, root, server, other):
     alternate.mkdir()
     seed(alternate, other, root / "wrong")
     seed(repo, server, root / "seed")
-    (repo / "upkeep.yaml").write_text("version: 1\nfeeds:\n  python:\n    default: internal\n")
+    config = repo / "upkeep.yaml"
+    base = "version: 1\nfeeds:\n  python:\n    default: internal\n"
+    config.write_text(base)
     for command in [["init", "-q"], ["add", "."], ["-c", "user.name=Fixture",
             "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "seed"]]:
         subprocess.run(["git", *command], cwd=repo, check=True)
@@ -99,12 +105,18 @@ def rehearse(args, root, server, other):
             "authorization_env": f"FIXTURE_{alias.upper()}", "endpoint": url}
             for alias, url in [("internal", endpoint), ("other", other.endpoint)]}}))
 
-    def invoke(command, code=0, requests=1, stdin=None):
+    def invoke(command, code=0, requests=2, stdin=None, split=False):
         server.requests.clear()
+        other.requests.clear()
         result = subprocess.run([args.cli, *command, "--feed-policy", policy], cwd=repo, env=env,
                                 capture_output=True, text=True, timeout=100, input=stdin)
-        assert not other.requests
-        assert server.requests == [("/simple/widget/", token)] * requests
+        expected = [("/simple/alpha/", token), ("/simple/widget/", token)]
+        if split:
+            assert other.requests == [("/simple/alpha/", "Bearer fixture-other")]
+            assert server.requests == expected[1:]
+        else:
+            assert not other.requests
+            assert server.requests == expected[:requests], result.stderr
         assert "fixture-private" not in result.stdout + result.stderr
         assert "fixture-other" not in result.stdout + result.stderr
         assert result.returncode == code, result.stderr
@@ -118,7 +130,7 @@ def rehearse(args, root, server, other):
                "--group", "project", "--target", "1.0.1", "--resolver-image", args.resolver_image,
                "--resolver-cache", cache, "--output", patch, "--report"]
     plan.write_text(invoke(preview + ["--stdin"], requests=0,
-                           stdin=json.dumps({"internal:pypi": {"widget": server.project}})))
+                           stdin=json.dumps({"internal:pypi": {item["name"]: item for item in server.projects.values()}})))
     invoke(prepare, 5, 0)
     plan.write_text(invoke(preview))
     assert server.endpoint not in plan.read_text()
@@ -136,16 +148,39 @@ def rehearse(args, root, server, other):
     invoke(prepare, 5, 0)
     route(server.endpoint)
     server.status = 401
-    invoke(prepare, 5)
+    invoke(prepare, 5, 1)
     server.status = 200
-    server.project["files"][1]["yanked"] = True
-    invoke(prepare, 5)
-    del server.project["files"][1]["yanked"]
+    # Even an unselected sibling must still match its planned metadata.
+    sibling = server.projects["/simple/alpha/"]["files"][0]
+    sibling["yanked"] = True
+    invoke(prepare, 5, 1)
+    del sibling["yanked"]
     invoke(prepare)
     assert "fixture-private" not in patch.read_text()
-    subprocess.run(["git", "apply", patch], cwd=repo, check=True)
-    assert 'widget==1.0.1' in (repo / "pyproject.toml").read_text()
-    assert server.project["files"][1]["hashes"]["sha256"] in (repo / "uv.lock").read_text()
+    check_patch(repo, patch, server, "1.0.0")
+    patch.unlink()
+    # Planning isolates the authorization headers. Mixed routes must stop
+    # before either endpoint is contacted during offline preparation.
+    config.write_text(base + "    packages:\n      alpha: other\n")
+    plan.write_text(invoke(preview, split=True))
+    invoke(prepare, 5, 0)
+    config.write_text(base + "updates:\n  groups:\n    tools:\n      ecosystem: python\n      packages: ['widget', 'alpha']\n")
+    plan.write_text(invoke(preview))
+    group = ["prepare", "--plan", plan, "--update-group", "tools", *prepare[prepare.index("--resolver-image"):]]
+    invoke(group)
+    check_patch(repo, patch, server, "1.0.1")
+
+
+def check_patch(repo, patch, server, alpha):
+    with tempfile.TemporaryDirectory() as output:
+        subprocess.run(["git", "clone", "-q", repo, output], check=True)
+        subprocess.run(["git", "apply", patch], cwd=output, check=True)
+        manifest = (Path(output) / "pyproject.toml").read_text()
+        lock = (Path(output) / "uv.lock").read_text()
+        for name, version in [("widget", "1.0.1"), ("alpha", alpha)]:
+            assert f"{name}=={version}" in manifest
+            file = server.projects[f"/simple/{name}/"]["files"][int(version[-1])]
+            assert file["hashes"]["sha256"] in lock
 
 
 if __name__ == "__main__":

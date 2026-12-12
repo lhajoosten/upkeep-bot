@@ -64,7 +64,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 
 1. In your project's root, run `upkeep scan` and `upkeep inventory`. Check that inventory reports `"complete": true`.
 2. Both ecosystems are enabled by default. To customize policy, run `upkeep init` once, edit `upkeep.yaml`, then run `upkeep check`. Existing files are preserved by default.
-3. **Configure [private feed routing](docs/configuration.md#registry-feed-routing) before online planning** if package names are confidential. By default, `upkeep plan --format json` queries public registries. Review the proposed versions, policy decisions and affected files. Before preparing private Python updates, check the [Simple JSON and uv restrictions](docs/preparation.md#private-python-preparation).
+3. **Configure [private feed routing](docs/configuration.md#registry-feed-routing) before online planning** if package names are confidential. By default, `upkeep plan --format json` queries public registries. Review the proposed versions, policy decisions and affected files. For individual or grouped private Python pins, check the [Simple JSON and uv restrictions](docs/preparation.md#private-python-preparation).
 4. Follow [change preparation](docs/preparation.md) to resolve a selected update or group with Git, Docker and a trusted offline cache. Review the patch and [preview the PR](docs/pr-context.md) before granting a publishing job write access.
 
 ## Set up automation
@@ -76,7 +76,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 | Update a pnpm workspace | [Inspect subpackages and prepare an offline catalog or direct pin update](docs/pnpm.md) for Azure Repos draft delivery. |
 | Schedule checks in Azure Pipelines | [Report-only monitoring](docs/monitoring.md) and [scheduled preparation](docs/preparation.md#scheduled-azure-producer) |
 | Preview draft wording | [Render a title and body](docs/pr-context.md) from verified update data and a built-in or operator-supplied template. Default rendering runs offline. |
-| Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md) and [active PR limits](docs/azure-coordination.md) |
+| Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md), [fast-forward group refresh](docs/azure-delivery.md#refresh-a-routine-group-without-force-push) and [active PR limits](docs/azure-coordination.md) |
 | Create drafts on other providers | [GitHub](docs/github-delivery.md) and [GitLab.com](docs/gitlab-delivery.md) support opt-in, create-only delivery |
 | Check security updates | [Verify Trivy fixes for direct dependencies and supported npm transitive leaves](docs/advisories.md) |
 | Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then verify operator-built images and prepare an Azure draft. |

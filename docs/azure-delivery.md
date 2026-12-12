@@ -55,9 +55,45 @@ When rerunning an already merged candidate, publication checks the bot-owned PR,
 
 Configure branch control on the federated service connection for the protected pipeline and producer branch. The sample also checks the selected checkout and preparation run are on `refs/heads/main`. Use a project-scoped Azure DevOps identity with the required rights on the intended repository and reserve `refs/heads/upkeep/` for that identity. Keep the image digest and bot identity in protected pipeline configuration. Inspect mode can use a separate read-only identity.
 
+## Refresh a routine group without force push
+
+For **new, non-advisory named groups** on an unchanged target commit, add `"refreshable_groups": true` to an operator-controlled Azure target. Use that same descriptor from first publication through every refresh and replay. The default is off. This setting refuses ungrouped updates, security or runtime reports, templates and review notes so the fixed draft cannot hide required evidence. Existing proposals with the original commit format use the [operator-assisted procedure](#replace-a-verified-draft-explicitly).
+
+```json
+{
+  "organization": "example",
+  "project_id": "00000000-0000-4000-8000-000000000001",
+  "repository_id": "00000000-0000-4000-8000-000000000002",
+  "branch": "main",
+  "refreshable_groups": true,
+  "rollout": {"mode": "publish", "groups": ["tools"]}
+}
+```
+
+The title and description identify the group and point reviewers to the complete Files diff and latest source commit. The `commit_message` in the preview includes the update count, target commit, patch SHA-256 and SHA-256 of the parsed preparation report serialized as compact JSON by this CLI. Preserve the trusted reports, patches, receipts and CLI version. Compare the preview marker directly with the commit. Hashing the pretty-printed JSON file can give a different result.
+
+1. Prepare and validate the entire group. If rules overlap or resolution fails, skip this group without modifying the PR. Continue independent groups with their own evidence. Use `azure-preview` and `azure-publish` for the first candidate. Save the returned PR ID and source head in trusted storage.
+2. On changed membership or versions, prepare the complete replacement against the same target commit. Check the original PR ID and exact head against the trusted receipt. Keep the PR in draft. Ordinary publication continues to defer changed candidates.
+3. Use the existing runner identity and target bindings for the explicit replacement. For example, with `old` and `next` pointing to separate evidence directories, run the following in a protected job.
+
+```bash
+prior=(--report "$old/prepared.json" --patch "$old/update.patch")
+candidate=(--report "$next/prepared.json" --patch "$next/update.patch")
+upkeep azure-preview --target group-target.json "${prior[@]}" \
+  --verify-active "$pr_id" > "$next/active.json"
+test "$(jq -r .source_head "$next/active.json")" = "$trusted_head" || exit 1
+upkeep azure-refresh --target group-target.json --pull-request-id "$pr_id" \
+  --expected-head "$trusted_head" --prior-report "$old/prepared.json" \
+  --prior-patch "$old/update.patch" "${candidate[@]}" > "$next/refresh.json"
+```
+
+Upkeep checks the single-parent history against Azure's bot-owned pushes, verifies the old tree and stages a child of the exact old head. Files dropped by the new group are restored from verified target bytes. The parent-relative edits and the complete proposed tree against the target must match before the existing PR source advances by conditional fast-forward. There is no PR metadata write and no new PR. A title or description edit, stale ref, fork, conflict, abandonment, incomplete push history or altered commit stops verification.
+
+Keep the staging ref. On an uncertain result, retry the same `azure-refresh` invocation with the same prior inputs and expected head after Azure settles. A verified retry returns `unchanged`. After success, retain the returned `source_head` as the next trusted head. Require fresh CI and review on that commit. Missing or stale iteration statuses do not prove success. PR metadata, merge simulation and refs can change independently, so inspect the latest draft after any post-write failure. This mode stops at 32 source commits including the initial proposal. It rejects a changed target base or missing history. Pause for operator review in those cases. Never grant broad force permissions as a workaround.
+
 ## Replace a verified draft explicitly
 
-`azure-refresh` is an opt-in, operator-assisted command for an **existing draft**. It supports changed group membership, updated versions and freshly prepared bases. Use a protected runner, the same authorized target and bot as publication, and only trusted reports and patches from successful preparation runs. Retain the old evidence and the exact `source_head` from its `azure-preview --verify-active` receipt. Never substitute a newly observed head to bypass a mismatch. Keep ordinary scheduled jobs on `azure-publish` or `azure-run`, which still defer changed candidates.
+With `refreshable_groups` omitted or false, `azure-refresh` is an opt-in, operator-assisted command for an **existing draft**. It supports changed group membership, updated versions and freshly prepared bases. Use a protected runner, the same authorized target and bot as publication, and only trusted reports and patches from successful preparation runs. Retain the old evidence and the exact `source_head` from its `azure-preview --verify-active` receipt. Never substitute a newly observed head to bypass a mismatch. Keep ordinary scheduled jobs on `azure-publish` or `azure-run`, which still defer changed candidates.
 
 1. Pause other publishers for this source. Verify the old draft, prepare the new candidate against the current target, then run `azure-preview` with the new evidence. Check the same logical source, new membership, versions and every changed file. A failed resolver or overlapping group rule must be resolved before proceeding.
 2. Keep the PR in draft. Review any manual edits with the author. The operator must explicitly align its title and description with the replacement preview. Upkeep never edits that text. While the change is pending, the preview describes the requested replacement, so withhold review until the returned commit and CI evidence have been checked. Restore the original text if the attempt is cancelled with the old head still active.
