@@ -145,8 +145,9 @@ def replay(root, server, cli):
                              input=json.dumps(recorded), text=True, capture_output=True, check=True)
     assert json.loads(offline.stdout)["entries"][0]["policy"] == "report"
     (root / "plan").write_text(json.dumps(preview))
-    for mode in ("changed", "drift", "failed", "persistent", "stale", "success"):
-        server.changed = mode == "changed"
+    for mode in ("changed", "postinstall", "bin", "engines", "removed", "drift",
+                 "failed", "persistent", "stale", "success"):
+        server.mode = mode
         artifact = root / mode
         result = run(cli, "azure-prepare-run", "--plan", root / "plan",
                      "--feed-policy", root / "feeds", "--resolver-image", "sha256:" + "1"*64,
@@ -156,6 +157,9 @@ def replay(root, server, cli):
             assert result.returncode == 5 and not artifact.exists(), (mode, result.stderr)
             if mode == "changed":
                 assert "publication changed" in result.stderr and not (root / "state").exists()
+            if mode in ("postinstall", "bin", "engines", "removed"):
+                assert "unsupported transitive npm metadata" in result.stderr, result.stderr
+                assert not (root / "state").exists()
             continue
         assert result.returncode == 0, (mode, result.stderr)
         receipt = json.loads((artifact / "candidate-0.json").read_text())
@@ -173,8 +177,18 @@ class Registry(http.server.BaseHTTPRequestHandler):
         name = self.path.strip("/")
         versions = ["2.0.0"] if name == "parent" else ["1.0.0", "1.0.1"]
         records = {v: publish(name, v) for v in versions}
-        if self.server.changed and name == "child":
-            records["1.0.1"]["dist"]["integrity"] = "sha512-" + "C"*86 + "=="
+        if name == "child":
+            mode = self.server.mode
+            if mode == "changed":
+                records["1.0.1"]["dist"]["integrity"] = "sha512-" + "C"*86 + "=="
+            if mode == "postinstall":
+                records["1.0.1"]["scripts"] = {"postinstall": "fixture"}
+            if mode == "bin":
+                records["1.0.1"]["bin"] = {"tool": "tool.js"}
+            if mode == "engines":
+                records["1.0.1"]["engines"] = {"node": ">=25"}
+            if mode == "removed":
+                records["1.0.0"]["bin"] = {"tool": "tool.js"}
         body = json.dumps({"name": name, "versions": records,
                            "time": {v: "2024-01-01T00:00:00Z" for v in versions}}).encode()
         self.send_response(200)
@@ -188,7 +202,7 @@ if __name__ == "__main__":
         docker(sys.argv[1:])
     else:
         with http.server.HTTPServer(("127.0.0.1", 0), Registry) as fixture, tempfile.TemporaryDirectory() as tmp:
-            fixture.changed = False
+            fixture.mode = ""
             threading.Thread(target=fixture.serve_forever, daemon=True).start()
             replay(Path(tmp), fixture, str(Path(sys.argv[1]).resolve()))
             fixture.shutdown()
