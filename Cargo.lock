@@ -1324,6 +1324,7 @@ dependencies = [
  "node-semver",
  "pep508_rs",
  "ring",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

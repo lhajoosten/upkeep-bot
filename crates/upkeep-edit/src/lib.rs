@@ -75,3 +75,6 @@ pub fn restore_npm_range(
 
 mod pnpm;
 pub use pnpm::update_catalog_pin;
+
+mod workflow;
+pub use workflow::{WorkflowEdit, workflow_edit};
