@@ -23,6 +23,7 @@ def config(tag=TAG, revision=REVISION):
         "architecture": "amd64",
         "config": {
             "Labels": {
+                release.BUILD_REF: f"refs/tags/{tag}",
                 "org.opencontainers.image.source": release.SOURCE,
                 "org.opencontainers.image.version": tag[1:],
                 "org.opencontainers.image.revision": revision,
@@ -103,7 +104,7 @@ class ContainerReleaseTests(unittest.TestCase):
         candidate = manifest("a")
         for existing, expected in ((None, ["tag", "push"]), (candidate, [])):
             registry = Mock()
-            registry.manifest.side_effect = [existing, candidate]
+            registry.manifest.side_effect = [existing, None, candidate]
             registry.config.return_value = config()
             with (
                 self.subTest(existing=existing),
@@ -116,7 +117,8 @@ class ContainerReleaseTests(unittest.TestCase):
                         "GITHUB_OUTPUT": f"{directory}/output",
                         "GITHUB_RUN_ID": "42",
                         "GITHUB_RUN_ATTEMPT": "3",
-                        "REUSED": str(existing is not None).lower(),
+                        "RETAINED_DIGEST": candidate[0] if existing else "",
+                        "PRODUCER_REF": f"refs/tags/{TAG}",
                     },
                 ),
                 patch.object(release, "Registry", return_value=registry),
@@ -229,6 +231,7 @@ class RollingContainerTests(unittest.TestCase):
         registry = Mock()
         registry.manifest.side_effect = tags.get
         registry.config.return_value = config()
+        registry.config.return_value["config"]["Labels"][release.BUILD_REF] = "refs/heads/main"
 
         def put(tag, value):
             tags[tag] = value
@@ -356,6 +359,7 @@ class SupersessionTests(unittest.TestCase):
         registry = Mock()
         registry.manifest.side_effect = [candidate, None, None]
         registry.config.return_value = config()
+        registry.config.return_value["config"]["Labels"][release.BUILD_REF] = "refs/heads/main"
         registry.put_manifest.return_value = candidate[0]
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory, "output")
@@ -416,3 +420,177 @@ class SupersessionTests(unittest.TestCase):
         self.assertIn(f"::notice title=Verified release image::{reference}", log)
         self.assertIn(reference, summary)
         self.assertEqual(json.loads(receipt.call_args.args[0])["digestReference"], reference)
+
+
+class CrossChannelTests(unittest.TestCase):
+    sha_tag = f"sha-{REVISION}"
+
+    def setUp(self):
+        self.candidate = manifest("a")
+        self.registry = Mock()
+        self.tags = {self.candidate[0]: self.candidate}
+        self.registry.manifest.side_effect = self.tags.get
+        self.registry.put_manifest.side_effect = self.put
+        self.registry.config.return_value = config()
+        self.registry.promote.return_value = self.candidate[0]
+        self.enterContext(patch.object(release, "cli_version", return_value=TAG[1:]))
+        self.git = self.enterContext(
+            patch.object(release.subprocess, "check_output", return_value=TAG + "\n")
+        )
+        self.current = self.enterContext(patch.object(release, "require_current_main"))
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {
+            "GITHUB_STEP_SUMMARY": f"{directory}/summary",
+            "GITHUB_OUTPUT": f"{directory}/output",
+            "GHCR_TOKEN": "unused",
+            "GHCR_ACTOR": "fixture",
+        }))
+
+    def put(self, tag, image):
+        self.assertNotIn(tag, self.tags)
+        self.tags[tag] = image
+        return image[0]
+
+    def publish(self, tag):
+        with patch.object(release.Path, "write_text") as receipt:
+            release.publish(self.registry, tag, REVISION, self.candidate[0])
+            return json.loads(receipt.call_args.args[0])
+
+    def test_one_build_for_both_orders_and_alias_failure_retry(self):
+        for first, second in ((TAG, self.sha_tag), (self.sha_tag, TAG)):
+            with self.subTest(first=first):
+                self.tags.clear()
+                self.tags[self.candidate[0]] = self.candidate
+                producer = release.release_ref(first)
+                self.registry.config.return_value["config"]["Labels"][release.BUILD_REF] = producer
+                self.assertEqual(
+                    release.retained_image(self.registry, first, REVISION), (None, producer)
+                )
+                self.assertFalse(self.publish(first)["reused"])
+                retained = release.retained_image(self.registry, second, REVISION)
+                self.assertEqual(retained, (self.candidate, producer))
+                alias = "latest" if second == TAG else "edge"
+                promote = "promote" if alias == "latest" else "put_manifest"
+                original = self.registry.put_manifest if alias == "edge" else self.registry.promote
+
+                def fail_alias(tag, image):
+                    if tag == second and alias == "edge":
+                        return original(tag, image)
+                    raise release.ReleaseError("alias failure")
+
+                with patch.object(self.registry, promote, side_effect=fail_alias):
+                    with self.assertRaisesRegex(release.ReleaseError, "alias failure"):
+                        self.publish(second)
+                for _ in range(2):
+                    self.assertEqual(
+                        release.retained_image(self.registry, second, REVISION),
+                        (self.candidate, producer),
+                    )
+                    receipt = self.publish(second)
+                    self.assertTrue(receipt["reused"])
+                    self.assertEqual(receipt["producerRef"], producer)
+                    self.assertEqual(receipt[f"{alias}Digest"], self.candidate[0])
+                    self.assertEqual(self.tags[first], self.tags[second])
+
+    def test_superseded_tag_first_keeps_stable_without_rolling_writes(self):
+        self.tags[TAG] = self.candidate
+        self.current.side_effect = release.Superseded
+        with self.assertRaises(release.Superseded):
+            self.publish(self.sha_tag)
+        self.registry.put_manifest.assert_not_called()
+        self.registry.promote.assert_not_called()
+
+    def test_unrelated_tag_and_legacy_build_require_new_candidate(self):
+        self.tags[TAG] = self.candidate
+        self.git.return_value = ""
+        expected = (None, "refs/heads/main")
+        self.assertEqual(release.retained_image(self.registry, self.sha_tag, REVISION), expected)
+        self.registry.manifest.assert_called_once_with(self.sha_tag)
+        self.git.return_value = TAG
+        del self.registry.config.return_value["config"]["Labels"][release.BUILD_REF]
+        self.assertEqual(release.retained_image(self.registry, self.sha_tag, REVISION), expected)
+
+    def test_incompatible_or_changed_producer_stops_promotion(self):
+        self.tags[TAG] = self.candidate
+        wrong_ref = config()
+        wrong_ref["config"]["Labels"][release.BUILD_REF] = "refs/heads/fork"
+        for invalid in (config(tag="v0.1.0"), config(revision="3" * 40),
+                        config() | {"architecture": "arm64"}, wrong_ref):
+            self.registry.config.return_value = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(release.ReleaseError):
+                release.retained_image(self.registry, self.sha_tag, REVISION)
+        self.registry.config.return_value = config()
+        self.tags[TAG] = manifest("c")
+        with self.assertRaisesRegex(release.ReleaseError, "producer changed"):
+            self.publish(self.sha_tag)
+        self.registry.put_manifest.assert_not_called()
+
+    def test_reuse_pulls_by_digest_and_never_pushes_a_candidate(self):
+        self.tags[TAG] = self.candidate
+        reference = f"{release.IMAGE}@{self.candidate[0]}"
+        producer = release.release_ref(TAG)
+        with (
+            patch.object(release, "Registry", return_value=self.registry),
+            patch.object(release, "image_config", return_value=(CONFIG_DIGEST, config())),
+            patch.object(release.subprocess, "run", return_value=Mock(returncode=0)) as run,
+        ):
+            release.registry_operation("prepare", self.sha_tag, REVISION)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ["bash", "scripts/verify-container-attestations.sh", reference, producer],
+                ["docker", "pull", "--platform", release.PLATFORM, reference],
+                ["docker", "tag", reference, release.CANDIDATE],
+            ])
+            output = Path(os.environ["GITHUB_OUTPUT"])
+            values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(values["reused"], "true")
+            with patch.dict(os.environ, {k.upper(): v for k, v in values.items()}):
+                release.registry_operation("stage", self.sha_tag, REVISION)
+            self.assertEqual(run.call_count, 3)
+            self.assertIn(f"digest={self.candidate[0]}", output.read_text().splitlines())
+
+    def test_signature_failure_stops_before_pull(self):
+        docker = Mock()
+        with (
+            patch.object(release.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "gh")),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            release.prepare_image(docker, "unused", self.candidate, release.release_ref(TAG), REVISION)
+        docker.assert_not_called()
+
+    def test_stage_rejects_producer_race_without_push(self):
+        self.tags[TAG] = self.candidate
+        with (
+            patch.object(release, "Registry", return_value=self.registry),
+            patch.object(release, "image_config", return_value=(CONFIG_DIGEST, config())),
+            patch.object(release.subprocess, "run") as docker,
+            patch.dict(os.environ, {"RETAINED_DIGEST": manifest("b")[0]}),
+            self.assertRaisesRegex(release.ReleaseError, "changed while testing"),
+        ):
+            release.registry_operation("stage", self.sha_tag, REVISION)
+        docker.assert_not_called()
+
+    def test_verify_original_signer_and_destination_acceptance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            gh = Path(directory, "gh")
+            gh.write_text('#!/bin/sh\necho "$*"\n')
+            gh.chmod(0o700)
+            source = release.release_ref(TAG)
+            destination = release.release_ref(self.sha_tag)
+            command = ["bash", "scripts/verify-container-attestations.sh",
+                       f"{release.IMAGE}@{self.candidate[0]}", source]
+            env = {"PATH": f"{directory}:/usr/bin", "VERSION": TAG[1:], "RELEASE_SHA": REVISION}
+            # Don't mock the subprocess running the actual verification script.
+            result = subprocess.run([*command, destination], env=env, text=True,
+                                    capture_output=True, check=True)
+            lines = result.stdout.splitlines()
+            self.assertEqual(len(lines), 3)
+            for line, ref, predicate in zip(
+                lines, (source, source, destination),
+                ("slsa.dev/provenance/v1", "spdx.dev/Document/v2.3", "attestations/channel/v1"),
+            ):
+                self.assertIn(f"--source-ref {ref} --source-digest {REVISION}", line)
+                self.assertIn(f"--signer-workflow {release.PACKAGE}/.github/workflows/container-release.yml", line)
+                self.assertTrue(line.endswith(predicate))
+            rejected = subprocess.run([*command, "refs/tags/v9.0.0"], env=env, capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(rejected.stdout, b"")

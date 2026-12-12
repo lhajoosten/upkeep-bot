@@ -73,6 +73,7 @@ jobs:
       attestations: write
     outputs:
       digest: ${{ steps.stage.outputs.digest }}
+      producer_ref: ${{ steps.prepare.outputs.producer_ref }}
       version: ${{ needs.eligibility.outputs.version }}
     env:
       VERSION: ${{ needs.eligibility.outputs.version }}
@@ -83,7 +84,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check for an already published version
+      - name: Verify reusable images by digest and original signing ref
         id: prepare
         env:
           GHCR_ACTOR: ${{ github.actor }}
@@ -94,6 +95,7 @@ jobs:
         if: steps.prepare.outputs.reused == 'false'
         run: |
           docker build --platform linux/amd64 --provenance=false \
+            --label "io.upkeep.build-ref=$GITHUB_REF" \
             --build-arg "UPKEEP_VERSION=$VERSION" --build-arg "SOURCE_REVISION=$RELEASE_SHA" \
             --tag upkeep-candidate:release .
 
@@ -135,7 +137,8 @@ jobs:
         env:
           GHCR_ACTOR: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
-          REUSED: ${{ steps.prepare.outputs.reused }}
+          RETAINED_DIGEST: ${{ steps.prepare.outputs.retained_digest }}
+          PRODUCER_REF: ${{ steps.prepare.outputs.producer_ref }}
         run: python3 scripts/container_release.py stage
 
       - name: Sign build provenance for a new build
@@ -152,6 +155,15 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.stage.outputs.digest }}
           sbom-path: reports/container-release/sbom.spdx.json
+
+      - name: Attest cross-channel acceptance without claiming a new build
+        if: steps.prepare.outputs.producer_ref != github.ref
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.stage.outputs.digest }}
+          predicate-type: https://github.com/lhajoosten/upkeep-bot/attestations/channel/v1
+          predicate: '{"producerRef":"${{ steps.prepare.outputs.producer_ref }}","destinationRef":"${{ github.ref }}"}'
 
       - name: Upload scan evidence
         if: always()
@@ -184,15 +196,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Verify both signatures against the source ref and commit
+      - name: Check original provenance, SPDX and destination acceptance
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          for type in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
-            gh attestation verify "oci://$REFERENCE" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/container-release.yml" \
-              --source-ref "$GITHUB_REF" --source-digest "$RELEASE_SHA" --predicate-type "$type"
-          done
+          PRODUCER_REF: ${{ needs.candidate.outputs.producer_ref }}
+        run: bash scripts/verify-container-attestations.sh "$REFERENCE" "$PRODUCER_REF" "$GITHUB_REF"
 
       - name: Pull and test the signed digest on a fresh runner
         run: |
