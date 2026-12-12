@@ -58,6 +58,13 @@ jobs:
         run: cargo test --workspace --all-features --locked
       - name: Release build
         run: cargo build --workspace --release --locked
+      - name: Check mixed frontend and backend dependency groups
+        env:
+          NODE_IMAGE: node@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+        run: |
+          docker pull "$NODE_IMAGE"
+          image=$(docker image inspect "$NODE_IMAGE" --format '{{.Id}}')
+          python3 -B scripts/check-mixed-groups.py target/release/upkeep "$image"
       - name: Replay scheduled advisory producer
         run: python3 -B scripts/check-azure-scheduled-advisories.py --cli target/release/upkeep
       - name: Replay Azure iteration inspection
