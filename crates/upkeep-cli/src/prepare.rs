@@ -14,6 +14,7 @@ use std::{
 use upkeep_core::{Dependency, Ecosystem, planning::same_declaration};
 
 mod azure_run;
+mod private_python;
 pub(super) use azure_run::{RunArgs, prepare_run};
 use upkeep_edit::{constrain_npm, constrain_python, restore_npm_range, update_pin};
 
@@ -101,6 +102,7 @@ struct Entry {
     declaration: Dependency,
     feed: Option<String>,
     npm_evidence: Option<NpmEvidence>,
+    python_evidence: Option<super::feeds::PythonEvidence>,
     action: String,
     policy: Option<String>,
     target: Option<String>,
@@ -232,9 +234,12 @@ fn resolve_projects(
     ),
     Failure,
 > {
-    let (routing_config, _) = config_snapshot(config_path, optional_config)?;
+    let (routing_config, fingerprint) = config_snapshot(config_path, optional_config)?;
+    if fingerprint != plan.config_fingerprint {
+        return Err(fail("plan configuration changed; regenerate the preview"));
+    }
     let policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), checkout)?;
-    let npm_provenance = verify_routes(projects, plan, &routing_config, &policy)?;
+    let routes = verify_routes(projects, plan, &routing_config, &policy)?;
     let scanner = verify_scanner(plan, args.scanner_image.as_deref(), projects)?;
     let scratch = prepare_projects(
         projects,
@@ -242,7 +247,7 @@ fn resolve_projects(
         &plan.input_sha256,
         cache,
         &args.resolver_image,
-        npm_provenance.as_ref(),
+        &routes,
     )?;
     let security = scanner
         .map(|(scan, image)| verify_security(scratch.path(), projects, scan, image))
@@ -333,12 +338,43 @@ fn preparation_paths(args: &Args, checkout: &Path) -> Result<(PathBuf, PathBuf, 
     Ok((output_parent, output_path, cache))
 }
 
+struct Routes<'a> {
+    npm: Option<NpmProvenance<'a>>,
+    config: &'a upkeep_config::Config,
+    policy: &'a super::feeds::Feeds,
+}
+
+struct ProjectRoutes<'a> {
+    npm: Option<&'a NpmProvenance<'a>>,
+    python: Option<private_python::Index>,
+}
+
+impl Routes<'_> {
+    fn project(&self, entries: &[Change], cache: &Path) -> Result<ProjectRoutes<'_>, Failure> {
+        let python = entries[0].dep.ecosystem == Ecosystem::Python;
+        let index = if python && self.config.has_private_feeds("python") {
+            Some(private_python::Index::new(
+                entries,
+                self.config,
+                self.policy,
+                cache,
+            )?)
+        } else {
+            None
+        };
+        Ok(ProjectRoutes {
+            npm: if python { None } else { self.npm.as_ref() },
+            python: index,
+        })
+    }
+}
+
 fn verify_routes<'a>(
     projects: &Projects<'_>,
     plan: &Report,
     routing_config: &'a upkeep_config::Config,
     policy: &'a super::feeds::Feeds,
-) -> Result<Option<NpmProvenance<'a>>, Failure> {
+) -> Result<Routes<'a>, Failure> {
     let npm_provenance = if routing_config.has_private_feeds("npm")
         && projects
             .values()
@@ -358,17 +394,11 @@ fn verify_routes<'a>(
     } else {
         None
     };
-    if routing_config.has_private_feeds("python")
-        && projects
-            .values()
-            .flatten()
-            .any(|e| e.dep.ecosystem == Ecosystem::Python)
-    {
-        return Err(fail(
-            "preparation does not support private feed resolver isolation",
-        ));
-    }
-    Ok(npm_provenance)
+    Ok(Routes {
+        npm: npm_provenance,
+        config: routing_config,
+        policy,
+    })
 }
 
 fn verify_scanner<'a>(
@@ -412,7 +442,7 @@ fn prepare_projects(
     hashes: &BTreeMap<PathBuf, String>,
     cache: &Path,
     image: &str,
-    npm_provenance: Option<&NpmProvenance>,
+    routes: &Routes,
 ) -> Result<tempfile::TempDir, Failure> {
     let scratch = tempfile::tempdir().map_err(|_| fail("cannot create isolated copy"))?;
     for (manifest, entries) in projects {
@@ -423,11 +453,7 @@ fn prepare_projects(
             hashes,
             scratch.path(),
             (cache, image),
-            if entries[0].dep.ecosystem == Ecosystem::Npm {
-                npm_provenance
-            } else {
-                None
-            },
+            &routes.project(entries, cache)?,
         )?;
     }
     Ok(scratch)
@@ -568,6 +594,7 @@ struct Change<'a> {
     dep: &'a Dependency,
     feed: Option<&'a str>,
     npm_evidence: Option<&'a NpmEvidence>,
+    python_evidence: Option<&'a super::feeds::PythonEvidence>,
     category: &'a str,
     notes: Option<&'a str>,
     target: &'a str,
@@ -694,6 +721,7 @@ fn select<'a>(args: &Args, entries: &'a [Entry]) -> Result<Projects<'a>, Failure
                 dep,
                 feed: e.feed.as_deref(),
                 npm_evidence: e.npm_evidence.as_ref(),
+                python_evidence: e.python_evidence.as_ref(),
                 category: e
                     .category
                     .as_deref()
@@ -866,11 +894,11 @@ fn prepare_project(
     hashes: &BTreeMap<PathBuf, String>,
     scratch: &Path,
     resolver_inputs: (&Path, &str),
-    provenance: Option<&NpmProvenance>,
+    routes: &ProjectRoutes,
 ) -> Result<(), Failure> {
     let (filename, lockname, ecosystem) = project_kind(manifest)?;
     let (original, original_lock) =
-        verified_inputs(manifest, lockname, root, hashes, provenance, changes)?;
+        verified_inputs(manifest, lockname, root, hashes, routes, changes)?;
     let isolated = tempfile::tempdir().map_err(|_| fail("cannot create isolated project"))?;
     let work = isolated.path();
     stage_input(work, filename, &original)?;
@@ -883,9 +911,9 @@ fn prepare_project(
         lockname,
         ecosystem,
     };
-    let dir = project.resolve_changes(&edited, changes, resolver_inputs, provenance)?;
+    let dir = project.resolve_changes(&edited, changes, resolver_inputs, routes)?;
     verify_inventory(&initial, &inventory(work)?, changes, ecosystem)?;
-    let final_lock = verified_lock(&dir, lockname, provenance, &edited)?;
+    let final_lock = verified_lock(&dir, lockname, routes, &edited, changes[0].target)?;
     stage_patch(
         scratch,
         manifest,
@@ -898,12 +926,16 @@ fn prepare_project(
 fn verified_lock(
     dir: &Dir,
     lockname: &str,
-    provenance: Option<&NpmProvenance>,
+    routes: &ProjectRoutes,
     edited: &str,
+    target: &str,
 ) -> Result<String, Failure> {
     let final_lock = read(dir, Path::new(lockname))?;
-    if let Some(provenance) = provenance {
+    if let Some(provenance) = routes.npm {
         provenance.verify_lock(edited, &final_lock)?;
+    }
+    if let Some(index) = &routes.python {
+        index.verify(edited, &final_lock, target)?;
     }
     Ok(final_lock)
 }
@@ -927,7 +959,7 @@ fn verified_inputs(
     lockname: &str,
     root: &Dir,
     hashes: &BTreeMap<PathBuf, String>,
-    provenance: Option<&NpmProvenance>,
+    routes: &ProjectRoutes,
     changes: &[Change],
 ) -> Result<(String, String), Failure> {
     let lockfile = manifest.with_file_name(lockname);
@@ -940,7 +972,10 @@ fn verified_inputs(
     };
     let original = sealed(manifest)?;
     let original_lock = sealed(&lockfile)?;
-    if let Some(provenance) = provenance {
+    if let Some(index) = &routes.python {
+        index.verify(&original, &original_lock, changes[0].baseline)?;
+    }
+    if let Some(provenance) = routes.npm {
         provenance.verify_lock(&original, &original_lock)?;
         provenance.verify_selected(changes)?;
     }
@@ -1016,7 +1051,7 @@ impl ResolverProject<'_> {
         edited: &str,
         changes: &[Change],
         resolver_inputs: (&Path, &str),
-        provenance: Option<&NpmProvenance>,
+        routes: &ProjectRoutes,
     ) -> Result<Dir, Failure> {
         let Self {
             work,
@@ -1030,10 +1065,14 @@ impl ResolverProject<'_> {
         let resolve = || {
             resolver::resolve(
                 work,
-                resolver_inputs.0,
+                routes
+                    .python
+                    .as_ref()
+                    .map_or(resolver_inputs.0, |p| p.cache.as_path()),
                 resolver_inputs.1,
                 ecosystem,
-                provenance.map(|p| p.config.path()),
+                routes.npm.map(|p| p.config.path()),
+                routes.python.as_ref().map(|p| p.endpoint.as_str()),
             )
         };
         resolve()?;
@@ -1174,6 +1213,7 @@ mod tests {
             dep: &dep,
             feed: None,
             npm_evidence: None,
+            python_evidence: None,
             baseline: "1.0.0",
             target: "1.0.1",
             category: "patch",
