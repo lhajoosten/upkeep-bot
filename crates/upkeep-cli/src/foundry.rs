@@ -123,10 +123,10 @@ fn fetch(agent: &ureq::Agent, url: &str, token: &str, payload: Value) -> Result<
         .read_to_vec()
         .map_err(|_| "failed to read bounded response")?;
     let result: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid response JSON")?;
-    question_from(&result).ok_or_else(|| "missing, incomplete or rejected question".to_owned())
+    content_from(&result).ok_or_else(|| "missing, incomplete or rejected response".to_owned())
 }
 
-fn question_from(result: &Value) -> Option<String> {
+fn content_from(result: &Value) -> Option<String> {
     let choice = &result["choices"][0];
     if choice["finish_reason"] != "stop" || !choice["message"]["refusal"].is_null() {
         return None;
@@ -134,8 +134,21 @@ fn question_from(result: &Value) -> Option<String> {
     choice["message"]["content"]
         .as_str()
         .map(str::trim)
-        .filter(|s| valid_question(s))
+        .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+fn complete(url: &str, payload: Value) -> Result<String, String> {
+    let token = std::env::var("UPKEEP_FOUNDRY_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty() && s.len() <= 16384 && s.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| "missing or invalid Entra token".to_owned())?;
+    fetch(&agent()?, url, &token, payload)
+}
+
+pub(crate) fn rank(resource: &str, payload: Value) -> Result<String, String> {
+    let url = endpoint(resource).ok_or("invalid Foundry resource name")?;
+    complete(&url, payload)
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
@@ -147,17 +160,11 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     })?;
     let url =
         endpoint(&args.resource).ok_or_else(|| Failure::new(5, "invalid Foundry resource name"))?;
-    let question = std::env::var("UPKEEP_FOUNDRY_TOKEN")
-        .ok()
-        .filter(|s| !s.is_empty() && s.len() <= 16384 && s.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or_else(|| "missing or invalid Entra token".to_owned())
-        .and_then(|token| {
-            fetch(
-                &agent()?,
-                &url,
-                &token,
-                request(&report, &args.deployment, &args.effort),
-            )
+    let question = complete(&url, request(&report, &args.deployment, &args.effort))
+        .and_then(|answer| {
+            valid_question(&answer)
+                .then_some(answer)
+                .ok_or_else(|| "rejected question".to_owned())
         })
         .map_err(|reason| {
             eprintln!(
@@ -175,7 +182,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     .map_err(|_| Failure::new(1, "cannot write review note"))
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
@@ -232,23 +239,28 @@ mod tests {
         let question = "Which regression tests cover the updated dependencies?";
         let body = json!({"choices":[{"finish_reason":"stop","message":{"content":question}}]})
             .to_string();
-        assert_eq!(round_trip("200 OK", body)?.as_deref(), Ok(question));
         assert_eq!(
-            round_trip("403 Forbidden", "sensitive response text".into())?.as_deref(),
+            round_trip("200 OK", body, json!({}))?.as_deref(),
+            Ok(question)
+        );
+        assert_eq!(
+            round_trip("403 Forbidden", "sensitive response text".into(), json!({}))?.as_deref(),
             Err(&"HTTP 403".to_string())
         );
         Ok(())
     }
 
-    fn round_trip(
+    pub(crate) fn round_trip(
         status: &'static str,
         body: String,
+        request: Value,
     ) -> Result<Result<String, String>, Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!(
             "http://{}/openai/v1/chat/completions",
             listener.local_addr()?
         );
+        let expected = request.to_string();
         let server = thread::spawn(move || -> std::io::Result<()> {
             let (mut stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -263,9 +275,9 @@ mod tests {
             let headers = String::from_utf8_lossy(&input).to_lowercase();
             assert!(headers.starts_with("post /openai/v1/chat/completions "));
             assert!(headers.contains("authorization: bearer test-only"));
-            let mut payload = [0; 2];
+            let mut payload = vec![0; expected.len()];
             reader.read_exact(&mut payload)?;
-            assert_eq!(&payload, b"{}");
+            assert_eq!(payload, expected.as_bytes());
             write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -278,7 +290,7 @@ mod tests {
             .proxy(None)
             .build()
             .new_agent();
-        let result = fetch(&local, &url, "test-only", json!({}));
+        let result = fetch(&local, &url, "test-only", request);
         server.join().map_err(|_| "mock server failed")??;
         Ok(result)
     }

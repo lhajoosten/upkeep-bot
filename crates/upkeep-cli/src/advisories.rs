@@ -1,4 +1,5 @@
 //! Match a bounded, operator-supplied Trivy filesystem report to local lockfile evidence.
+pub(crate) mod leaf;
 use super::{Failure, digest_bytes, local_inventory, pr_context::read};
 use clap::Args as ClapArgs;
 use pep508_rs::{PackageName, pep440_rs::Version as PythonVersion};
@@ -309,9 +310,9 @@ impl Assessment {
             .collect();
     }
     /// Index reported fixes by their unique installation within a particular lockfile.
-    pub(super) fn direct_fixes(&self) -> Result<Locations, Failure> {
+    pub(super) fn fixes(&self) -> Result<Locations, Failure> {
         let mut index = Locations::new();
-        for finding in self.findings.iter().filter(|f| f.match_status == "direct") {
+        for finding in &self.findings {
             let Some(location) = &finding.location else {
                 continue;
             };
@@ -346,14 +347,19 @@ impl Assessment {
     ) -> Result<BTreeSet<&str>, Failure> {
         let baseline = version(dep.ecosystem, baseline)?;
         let target = version(dep.ecosystem, target)?;
+        let transitive = leaf::selected(dep);
         let matching: Vec<_> = self
             .resolved
             .iter()
             .filter(|r| {
                 r.lockfile == lockfile
-                    && r.declarations
-                        .iter()
-                        .any(|d| upkeep_core::planning::same_declaration(d, dep))
+                    && if transitive {
+                        leaf::matches(r, dep)
+                    } else {
+                        r.declarations
+                            .iter()
+                            .any(|d| upkeep_core::planning::same_declaration(d, dep))
+                    }
             })
             .collect();
         let [record] = matching.as_slice() else {
@@ -372,7 +378,7 @@ impl Assessment {
         for finding in self.findings.iter().filter(|f| {
             f.lockfile == lockfile
                 && f.name == dep.name
-                && f.match_status == "direct"
+                && f.match_status == if transitive { "transitive" } else { "direct" }
                 && f.location.as_deref() == Some(record.location.as_str())
         }) {
             if version(dep.ecosystem, &finding.installed_version)? == baseline {

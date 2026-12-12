@@ -475,3 +475,59 @@ fn check_requirement(record: &LockedPublication, requirement: &str) -> Result<()
     }
     Ok(())
 }
+
+/// Identify hoisted leaves with a single incoming edge from a direct dependency.
+/// The returned value is the parent name and its original range. Publication
+/// identity still needs to be verified against the trusted registry.
+pub fn hoisted_leaves(
+    manifest: &[u8],
+    lock: &[u8],
+) -> Result<BTreeMap<String, (String, String)>, ProvenanceError> {
+    let records = locked_publications(lock)?;
+    if records.len() > 256 {
+        return Err(ProvenanceError);
+    }
+    verify_dependency_graph(&records, manifest, lock)?;
+    let root = verified_root(manifest, lock)?;
+
+    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    let mut count = BTreeMap::<_, usize>::new();
+    for record in &records {
+        *count.entry(&record.name).or_default() += 1;
+        for (child, requirement) in &record.dependencies {
+            incoming
+                .entry(child)
+                .or_default()
+                .push((record, requirement));
+        }
+    }
+    let mut leaves = BTreeMap::new();
+    for child in &records {
+        let Some([(parent, range)]) = incoming.get(&child.name).map(Vec::as_slice) else {
+            continue;
+        };
+        if count.get(&child.name) == Some(&1) && root.supports_leaf(parent, child, range) {
+            leaves.insert(child.name.clone(), (parent.name.clone(), (*range).clone()));
+        }
+    }
+    Ok(leaves)
+}
+
+impl Root {
+    fn supports_leaf(
+        &self,
+        parent: &LockedPublication,
+        child: &LockedPublication,
+        range: &str,
+    ) -> bool {
+        let direct = |name: &str| {
+            self.dependencies.contains_key(name) || self.dev_dependencies.contains_key(name)
+        };
+        !direct(&child.name)
+            && child.dependencies.is_empty()
+            && child.path == format!("node_modules/{}", child.name)
+            && direct(&parent.name)
+            && parent.path == format!("node_modules/{}", parent.name)
+            && node_semver::Version::parse(range.trim_start_matches('=')).is_err()
+    }
+}

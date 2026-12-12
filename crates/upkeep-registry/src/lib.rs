@@ -33,5 +33,8 @@ pub fn review_link(raw: &str) -> Option<String> {
     if raw.len() > 4096 || !raw.starts_with("https://") || raw.chars().any(char::is_whitespace) {
         return None;
     }
+    if github::anchored_link(raw) {
+        return Some(raw.to_owned());
+    }
     source_link(Some(raw))
 }

@@ -8,7 +8,7 @@ pub(super) struct Args {
     /// Approved GitHub OWNER/REPO, repeatable.
     #[arg(long)]
     repository: Vec<String>,
-    /// Approved OWNER/REPO/[directory/]CHANGELOG.md, repeatable.
+    /// Approved GitHub path to CHANGELOG.md, HISTORY.md, History.md or changelog.md, repeatable.
     #[arg(long)]
     changelog: Vec<String>,
     /// Reuse matching sources from a prior collection outside the target checkout.

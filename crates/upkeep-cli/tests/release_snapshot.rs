@@ -14,6 +14,15 @@ fn notes(metadata: Value, releases: Vec<Value>, private: bool) -> Value {
 }
 
 fn replay(metadata: Value, snapshot: Value, private: bool) -> Value {
+    replay_with_model(metadata, snapshot, private, false).0
+}
+
+fn replay_with_model(
+    metadata: Value,
+    snapshot: Value,
+    private: bool,
+    enabled: bool,
+) -> (Value, bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(
@@ -33,7 +42,9 @@ fn replay(metadata: Value, snapshot: Value, private: bool) -> Value {
     };
     fs::write(root.join("snapshot"), snapshot.to_string()).unwrap();
     let catalog = json!({(feed):{"widget":{"name":"widget","versions":{"1.0.1":metadata},"time":{"1.0.1":"2020-01-01T00:00:00Z"}}}});
-    let result = cargo_bin_cmd!("upkeep")
+    let mut command = cargo_bin_cmd!("upkeep");
+    command.env_remove("UPKEEP_FOUNDRY_TOKEN");
+    let result = command
         .current_dir(root)
         .args([
             "plan",
@@ -43,13 +54,27 @@ fn replay(metadata: Value, snapshot: Value, private: bool) -> Value {
             "--github-releases",
             "snapshot",
         ])
+        .args(
+            enabled
+                .then_some([
+                    "--ai-release-links",
+                    "--foundry-resource",
+                    "fixture",
+                    "--foundry-deployment",
+                    "fixture",
+                ])
+                .into_iter()
+                .flatten(),
+        )
         .write_stdin(catalog.to_string())
         .assert()
         .success();
     let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     let row = &report["entries"][0];
     assert_eq!(row["target"], "1.0.1");
-    row["release_notes"].clone()
+    let attempted = String::from_utf8_lossy(&result.get_output().stderr)
+        .contains("Foundry link selection unavailable");
+    (row["release_notes"].clone(), attempted)
 }
 
 #[test]
@@ -216,4 +241,88 @@ fn legacy_recordings_import_offline_without_following_external_urls() {
     assert!(!snapshot.to_string().contains("secret"));
     let meta = json!({"repository":"https://github.com/acme/widget"});
     assert_eq!(replay(meta, snapshot, false), release("v1.0.1")["html_url"]);
+}
+
+#[test]
+fn legacy_github_transport_is_only_an_exact_repository_identity() {
+    let tag = release("v1.0.1");
+    assert_eq!(
+        notes(
+            json!({"repository":"git://github.com/acme/widget.git"}),
+            vec![tag.clone()],
+            false
+        ),
+        tag["html_url"]
+    );
+    for repo in [
+        "git://github.com/acme/widget",
+        "git://github.com/acme/widget.git/",
+        "git://github.com/acme/widget.git?key=secret",
+        "git://github.com/acme/widget.git#branch",
+        "git://github.com/acme/other/../widget.git",
+        "git://user@github.com/acme/widget.git",
+        "git://github.com.evil/acme/widget.git",
+        "git+git://github.com/acme/widget.git",
+    ] {
+        assert_eq!(
+            notes(json!({"repository":{"url":repo}}), vec![tag.clone()], false),
+            Value::Null
+        );
+    }
+}
+
+#[test]
+fn one_alternate_changelog_is_deterministic_and_stays_with_its_member() {
+    let metadata =
+        json!({"repository":{"url":"git://github.com/acme/widget.git","directory":"pkg/widget"}});
+    for filename in ["HISTORY.md", "History.md", "changelog.md", "CHANGELOG.md"] {
+        let path = format!("acme/widget/pkg/widget/{filename}");
+        let sha = "a".repeat(40);
+        let mut snapshot = json!({
+            "schema_version":1,"unavailable":[],"rate_limited":false,
+            "sources":{(path.clone()):{"commit":sha,"entries":["widget@1.0.1","widget@1.0.10"],"lines":[8,15],"rejected":0}}
+        });
+        let link = format!("https://github.com/acme/widget/blob/{sha}/pkg/widget/{filename}#L8");
+        assert_eq!(replay(metadata.clone(), snapshot.clone(), false), link);
+        assert_eq!(upkeep_registry::review_link(&link), Some(link));
+        assert_eq!(
+            replay(metadata.clone(), snapshot.clone(), true),
+            Value::Null
+        );
+        snapshot["sources"][&path]["entries"][0] = json!("1.0.1");
+        assert_eq!(replay(metadata.clone(), snapshot, false), Value::Null);
+    }
+}
+
+#[test]
+fn only_an_opted_in_ambiguous_public_match_needs_inference() {
+    let mut metadata = json!({"repository":"https://github.com/acme/widget"});
+    let one = json!([release("1.0.1")]);
+    let both = json!([release("v1.0.1"), release("1.0.1")]);
+    let direct = one[0]["html_url"].clone();
+    assert_eq!(
+        replay_with_model(metadata.clone(), one, false, true),
+        (direct, false)
+    );
+    assert_eq!(
+        replay_with_model(metadata.clone(), json!([]), false, true),
+        (Value::Null, false)
+    );
+    assert_eq!(
+        replay_with_model(metadata.clone(), both.clone(), true, true),
+        (Value::Null, false)
+    );
+    assert_eq!(
+        replay_with_model(metadata.clone(), both.clone(), false, false),
+        (Value::Null, false)
+    );
+    assert_eq!(
+        replay_with_model(metadata.clone(), both.clone(), false, true),
+        (Value::Null, true)
+    );
+    metadata["changelog"] = json!("https://example.org/changes");
+    assert_eq!(
+        replay_with_model(metadata.clone(), both, false, true),
+        (metadata["changelog"].clone(), false)
+    );
 }
