@@ -66,19 +66,48 @@ def validate_ci_run(run, revision):
     )
 
 
-def require_current_main(revision):
-    branch = json.loads(
-        read(
-            request(
-                f"https://api.github.com/repos/{PACKAGE}/branches/main",
-                {"Authorization": f"Bearer {os.environ['GH_TOKEN']}"},
-            )
+class Superseded(Exception):
+    """The protected branch has advanced to a verified descendant."""
+
+
+def github_metadata(path):
+    try:
+        response = request(
+            f"https://api.github.com/repos/{PACKAGE}/{path}",
+            {"Authorization": f"Bearer {os.environ['GH_TOKEN']}"},
         )
-    )
+    except HTTPError as error:
+        raise ReleaseError(f"GitHub request failed (HTTP {error.code}).") from error
+    metadata = json.loads(read(response))
+    require(isinstance(metadata, dict), "Unexpected GitHub metadata.")
+    return metadata
+
+
+def require_current_main(revision):
+    branch = github_metadata("branches/main")
     require(
-        branch["protected"] is True and branch["commit"]["sha"] == revision,
-        "Release superseded or main is no longer protected.",
+        branch.get("name") == "main" and branch.get("protected") is True,
+        "Expected protected main.",
     )
+    head = branch["commit"]["sha"]
+    require(isinstance(head, str) and REVISION.fullmatch(head), "Malformed main head.")
+    if head == revision:
+        return
+    # Page two retains comparison metadata but omits potentially large file
+    # patches. The checkout may predate the new head, so compare exact SHAs.
+    comparison = github_metadata(f"compare/{revision}...{head}?per_page=1&page=2")
+    require(
+        comparison["status"] == "ahead"
+        and comparison["url"] == f"https://api.github.com/repos/{PACKAGE}/compare/{revision}...{head}"
+        and type(comparison["ahead_by"]) is int
+        and comparison["ahead_by"] > 0
+        and type(comparison["behind_by"]) is int
+        and comparison["behind_by"] == 0
+        and comparison["base_commit"]["sha"] == revision
+        and comparison["merge_base_commit"]["sha"] == revision,
+        "Main is not a confirmed descendant of the release revision.",
+    )
+    raise Superseded(f"Protected main advanced from {revision} to {head}. Edge unchanged.")
 
 
 def validate(tag, revision):
@@ -123,7 +152,7 @@ def request(url, headers=None, data=None):
 def read(response):
     with response:
         body = response.read(1024 * 1024 + 1)
-    require(len(body) <= 1024 * 1024, "Registry image metadata exceeds size limit.")
+    require(len(body) <= 1024 * 1024, "Response metadata exceeds size limit.")
     return body
 
 
@@ -377,6 +406,17 @@ def publish(registry, tag, revision, digest):
         )
 
 
+def run(command, tag, revision):
+    version = validate(tag, revision)
+    if command != "validate":
+        registry_operation(command, tag, revision)
+        return
+    if tag == f"sha-{revision}":
+        require_current_main(revision)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"version={version}", file=output)
+
+
 def main():
     (command,) = sys.argv[1:]
     require(
@@ -385,14 +425,23 @@ def main():
     )
     tag = os.environ["RELEASE_TAG"]
     revision = os.environ["RELEASE_SHA"]
-    version = validate(tag, revision)
-    if command == "validate":
-        if tag == f"sha-{revision}":
-            require_current_main(revision)
-        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print(f"version={version}", file=output)
+    try:
+        run(command, tag, revision)
+    except Superseded as error:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print(f"### Superseded rolling release\n\n{error}", file=summary)
+        print(f"::notice title=Superseded rolling release::{error}")
+        outcome = "superseded"
     else:
-        registry_operation(command, tag, revision)
+        if command not in {"validate", "publish"}:
+            return
+        outcome = "ready" if command == "validate" else "published"
+        if command == "publish":
+            # Both values passed strict format and registry identity checks.
+            digest = os.environ["VERIFIED_DIGEST"]
+            print(f"::notice title=Verified release image::{IMAGE}@{digest} from {revision}")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"outcome={outcome}", file=output)
 
 
 if __name__ == "__main__":

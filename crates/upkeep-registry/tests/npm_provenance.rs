@@ -316,3 +316,79 @@ fn unsupported_flag_only_packages_and_legacy_records_fail_closed() {
         assert!(locked_publications(legacy.as_bytes()).is_err(), "{flag}");
     }
 }
+
+#[test]
+fn rejects_unsupported_feed_edges_even_with_matching_dist() -> Result<(), Box<dyn std::error::Error>>
+{
+    let url = "https://a.example/pkg.tgz";
+    let hash = integrity('A');
+    let records = locked_publications(&lock(url, &hash))?;
+    let package = records
+        .iter()
+        .find(|r| r.name() == "@scope/pkg")
+        .ok_or("missing package")?;
+    for (field, value) in [
+        ("peerDependencies", json!({"other":"1"})),
+        ("optionalDependencies", json!({"other":"1"})),
+        ("bundleDependencies", json!([])),
+        ("bundledDependencies", json!(false)),
+    ] {
+        let mut feed: serde_json::Value =
+            serde_json::from_slice(&metadata("@scope/pkg", "1.0.0", url, &hash))?;
+        feed["versions"]["1.0.0"][field] = value;
+        assert!(
+            package.verify(&serde_json::to_vec(&feed)?).is_err(),
+            "{field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn validates_each_installation_segment_before_selecting_the_leaf()
+-> Result<(), Box<dyn std::error::Error>> {
+    let at = |path: &str| {
+        json!({"lockfileVersion":3,"packages":{path:{
+            "version":"1.0.0","resolved":"https://feed.test/pkg.tgz","integrity":integrity('A')
+        }}})
+        .to_string()
+    };
+    let valid = at("node_modules/@scope/parent/node_modules/@scope/pkg");
+    let records = locked_publications(valid.as_bytes())?;
+    assert_eq!(records[0].name(), "@scope/pkg");
+    for parent in [
+        "@/parent",
+        "@scope",
+        ".hidden",
+        "@scope/.hidden",
+        &"p".repeat(215),
+    ] {
+        let invalid = at(&format!("node_modules/{parent}/node_modules/pkg"));
+        assert!(locked_publications(invalid.as_bytes()).is_err(), "{parent}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nearest_ancestor_wins_over_a_satisfying_root_copy() -> Result<(), Box<dyn std::error::Error>> {
+    use upkeep_registry::npm_provenance::verify_dependency_graph;
+    let manifest = json!({"dependencies":{"parent":"1","child":"1"}});
+    let entry = |version: &str| json!({"version":version,"resolved":"https://feed.test/pkg.tgz","integrity":integrity('A')});
+    let mut lock = json!({"lockfileVersion":3,"packages":{
+        "":manifest,
+        "node_modules/parent":entry("1.0.0"),
+        "node_modules/child":entry("1.0.0"),
+        "node_modules/parent/node_modules/child":entry("2.0.0"),
+        "node_modules/parent/node_modules/helper":entry("1.0.0")
+    }});
+    lock["packages"]["node_modules/parent"]["dependencies"] = json!({"child":"2","helper":"1"});
+    for version in ["2", "1"] {
+        lock["packages"]["node_modules/parent/node_modules/helper"]["dependencies"] =
+            json!({"child":version});
+        let bytes = serde_json::to_vec(&lock)?;
+        let records = locked_publications(&bytes)?;
+        let result = verify_dependency_graph(&records, &serde_json::to_vec(&manifest)?, &bytes);
+        assert_eq!(result.is_ok(), version == "2");
+    }
+    Ok(())
+}

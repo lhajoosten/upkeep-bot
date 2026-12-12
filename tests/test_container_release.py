@@ -1,4 +1,4 @@
-"""Credential-free checks for stable-tag publication and retries."""
+"""Credential-free checks for stable and rolling publication and retries."""
 
 import io
 import json
@@ -222,17 +222,6 @@ class RollingContainerTests(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(release.ReleaseError):
                 release.validate_ci_run(run | override, REVISION)
 
-    def test_publication_requires_current_protected_main(self):
-        for protected, head in ((False, REVISION), (True, "b" * 40)):
-            branch = {"protected": protected, "commit": {"sha": head}}
-            with (
-                self.subTest(branch=branch),
-                patch.dict(os.environ, {"GH_TOKEN": "unused"}),
-                patch.object(release, "request", return_value=io.BytesIO(json.dumps(branch).encode())),
-                self.assertRaisesRegex(release.ReleaseError, "superseded"),
-            ):
-                release.require_current_main(REVISION)
-
     def test_publish_sha_then_edge_and_retry_without_touching_stable(self):
         candidate = manifest("a")
         sha_tag = f"sha-{REVISION}"
@@ -264,23 +253,6 @@ class RollingContainerTests(unittest.TestCase):
             self.assertTrue(receipt["reused"])
             self.assertEqual(receipt["edgeDigest"], candidate[0])
             self.assertNotIn("latestDigest", receipt)
-
-    def test_superseded_build_does_not_move_edge_after_sha_write(self):
-        candidate = manifest("a")
-        registry = Mock()
-        registry.manifest.side_effect = [candidate, None, None]
-        registry.config.return_value = config()
-        with (
-            patch.object(release, "cli_version", return_value=TAG[1:]),
-            patch.object(
-                release, "require_current_main",
-                side_effect=[None, release.ReleaseError("superseded")],
-            ),
-            self.assertRaisesRegex(release.ReleaseError, "superseded"),
-        ):
-            release.publish(registry, f"sha-{REVISION}", REVISION, candidate[0])
-        registry.put_manifest.assert_called_once_with(f"sha-{REVISION}", candidate)
-        registry.promote.assert_not_called()
 
     def test_edge_must_advance_from_a_verified_ancestor(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -315,3 +287,132 @@ class RollingContainerTests(unittest.TestCase):
                 with self.assertRaisesRegex(release.ReleaseError, "differs"):
                     release.promote_edge(registry, first, candidate)
                 registry.put_manifest.assert_not_called()
+
+
+class SupersessionTests(unittest.TestCase):
+    newer = "a" * 40
+
+    @staticmethod
+    def branch(revision):
+        return {"name": "main", "protected": True, "commit": {"sha": revision}}
+
+    def comparison(self):
+        return {
+            "url": f"https://api.github.com/repos/{release.PACKAGE}/compare/{REVISION}...{self.newer}",
+            "status": "ahead",
+            "ahead_by": 2,
+            "behind_by": 0,
+            "base_commit": {"sha": REVISION},
+            "merge_base_commit": {"sha": REVISION},
+        }
+
+    def test_unprotected_or_invalid_branch_cannot_supersede(self):
+        for branch in (
+            self.branch(REVISION) | {"protected": False},
+            self.branch(self.newer) | {"protected": False},
+            self.branch(self.newer) | {"name": "other"},
+            self.branch("truncated"),
+            self.branch(self.newer + "\n::notice::unexpected"),
+            self.branch(None),
+        ):
+            with (
+                self.subTest(branch=branch),
+                patch.object(release, "github_metadata", return_value=branch) as api,
+                self.assertRaises(release.ReleaseError),
+            ):
+                release.require_current_main(REVISION)
+            api.assert_called_once_with("branches/main")
+
+    def test_transport_failure_stays_fatal(self):
+        with (
+            patch.dict(os.environ, {"GH_TOKEN": "unused"}),
+            patch.object(release, "request", side_effect=HTTPError("", 503, "", {}, None)),
+            self.assertRaisesRegex(release.ReleaseError, "GitHub request failed"),
+        ):
+            release.require_current_main(REVISION)
+
+    def test_only_confirmed_forward_history_can_supersede(self):
+        for override in (
+            {"url": "https://example.invalid/compare/another"},
+            {"status": "diverged"},
+            {"ahead_by": 0},
+            {"ahead_by": True},
+            {"behind_by": 1},
+            {"base_commit": {"sha": self.newer}},
+            {"merge_base_commit": {"sha": self.newer}},
+        ):
+            with (
+                self.subTest(override=override),
+                patch.object(
+                    release, "github_metadata",
+                    side_effect=[self.branch(self.newer), self.comparison() | override],
+                ),
+                self.assertRaisesRegex(release.ReleaseError, "confirmed descendant"),
+            ):
+                release.require_current_main(REVISION)
+
+    def run_step(self, command, metadata):
+        candidate = manifest("a")
+        registry = Mock()
+        registry.manifest.side_effect = [candidate, None, None]
+        registry.config.return_value = config()
+        registry.put_manifest.return_value = candidate[0]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory, "output")
+            summary = Path(directory, "summary")
+            variables = {
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "GHCR_ACTOR": "fixture",
+                "GHCR_TOKEN": "unused",
+                "RELEASE_TAG": f"sha-{REVISION}",
+                "RELEASE_SHA": REVISION,
+                "VERIFIED_DIGEST": candidate[0],
+            }
+            with (
+                patch.dict(os.environ, variables),
+                patch.object(release.sys, "argv", ["container_release.py", command]),
+                patch.object(release.sys, "stdout", new_callable=io.StringIO) as log,
+                patch.object(release, "validate", return_value=TAG[1:]),
+                patch.object(release, "cli_version", return_value=TAG[1:]),
+                patch.object(release, "github_metadata", side_effect=metadata),
+                patch.object(release, "Registry", return_value=registry),
+                patch.object(release.Path, "write_text") as receipt,
+            ):
+                release.main()
+            return (
+                registry, output.read_text(), log.getvalue(),
+                summary.read_text() if summary.exists() else "", receipt,
+            )
+
+    def test_supersession_before_build_before_sha_and_before_edge(self):
+        advanced = [self.branch(self.newer), self.comparison()]
+        for command, metadata, wrote_sha in (
+            ("validate", advanced, False),
+            ("publish", advanced, False),
+            ("publish", [self.branch(REVISION), *advanced], True),
+        ):
+            with self.subTest(command=command, wrote_sha=wrote_sha):
+                registry, output, log, summary, receipt = self.run_step(command, metadata)
+                self.assertEqual(output, "outcome=superseded\n")
+                self.assertIn("Superseded rolling release", log)
+                self.assertIn(self.newer, summary)
+                self.assertNotIn(release.IMAGE, log)
+                receipt.assert_not_called()
+                if wrote_sha:
+                    registry.put_manifest.assert_called_once_with(f"sha-{REVISION}", manifest("a"))
+                else:
+                    registry.put_manifest.assert_not_called()
+                registry.promote.assert_not_called()
+
+    def test_current_protected_head_allows_build_and_records_verified_digest(self):
+        current = self.branch(REVISION)
+        _, output, log, _, _ = self.run_step("validate", [current])
+        self.assertEqual(output, f"version={TAG[1:]}\noutcome=ready\n")
+        self.assertEqual(log, "")
+        _, output, log, summary, receipt = self.run_step("publish", [current, current])
+        self.assertEqual(output, "outcome=published\n")
+        reference = f"{release.IMAGE}@{manifest('a')[0]}"
+        self.assertIn(f"::notice title=Verified release image::{reference}", log)
+        self.assertIn(reference, summary)
+        self.assertEqual(json.loads(receipt.call_args.args[0])["digestReference"], reference)

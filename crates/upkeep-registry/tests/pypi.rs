@@ -141,6 +141,9 @@ fn simple_v11_requires_versions_and_nonnegative_integer_sizes() {
     );
     for invalid in [
         valid.replace("\"versions\":[\"1.0\"],", ""),
+        valid.replace("py3-none", "py3..py2-none"),
+        valid.replace("py3-none", "py3!-none"),
+        valid.replace("pkg-1.0-", "pkg-2.0-"),
         valid.replace(",\"size\":42", ""),
         valid.replace("\"size\":42", "\"size\":-1"),
         valid.replace("\"size\":42", "\"size\":1.5"),
