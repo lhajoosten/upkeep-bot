@@ -2,6 +2,51 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.5.0
+
+### ✨ Features
+
+- apply explicit dependency labels when creating drafts ([#146](https://github.com/lhajoosten/upkeep-bot/pull/146)) by [@lhajoosten](https://github.com/lhajoosten)
+- explain dependency changes, release notes and security evidence ([#149](https://github.com/lhajoosten/upkeep-bot/pull/149)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 📚 Documentation
+
+- record operational controls and measured readiness ([#114](https://github.com/lhajoosten/upkeep-bot/pull/114)) by [@lhajoosten](https://github.com/lhajoosten)
+- add security reporting, code ownership and issue forms ([#125](https://github.com/lhajoosten/upkeep-bot/pull/125)) by [@lhajoosten](https://github.com/lhajoosten)
+- start the README with a reproducible dependency update plan ([#126](https://github.com/lhajoosten/upkeep-bot/pull/126)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- promote successful protected main builds by SHA and edge ([#112](https://github.com/lhajoosten/upkeep-bot/pull/112)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate active PR validation and push reconciliation ([#113](https://github.com/lhajoosten/upkeep-bot/pull/113)) by [@lhajoosten](https://github.com/lhajoosten)
+- enforce strict Lint Gate errors for every enabled rule ([#116](https://github.com/lhajoosten/upkeep-bot/pull/116)) by [@lhajoosten](https://github.com/lhajoosten)
+- own version precedence and declaration identity ([#117](https://github.com/lhajoosten/upkeep-bot/pull/117)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate manifest lookup and baseline validation ([#118](https://github.com/lhajoosten/upkeep-bot/pull/118)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate exception validation and npm range parsing ([#119](https://github.com/lhajoosten/upkeep-bot/pull/119)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate protection preflight and verification ([#122](https://github.com/lhajoosten/upkeep-bot/pull/122)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate Simple API metadata and wheel validation ([#124](https://github.com/lhajoosten/upkeep-bot/pull/124)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate npm publication and graph verification ([#127](https://github.com/lhajoosten/upkeep-bot/pull/127)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate discovery and lockfile ownership checks ([#128](https://github.com/lhajoosten/upkeep-bot/pull/128)) by [@lhajoosten](https://github.com/lhajoosten)
+- identify superseded protected main images ([#129](https://github.com/lhajoosten/upkeep-bot/pull/129)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate Azure replay endpoints ([#130](https://github.com/lhajoosten/upkeep-bot/pull/130)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate Azure and private feed rehearsal scenarios ([#131](https://github.com/lhajoosten/upkeep-bot/pull/131)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate local commands and delivery dispatch ([#132](https://github.com/lhajoosten/upkeep-bot/pull/132)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate feed access from registry inspection ([#133](https://github.com/lhajoosten/upkeep-bot/pull/133)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate advisory coverage and fix evidence ([#134](https://github.com/lhajoosten/upkeep-bot/pull/134)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate release selection and report rendering ([#135](https://github.com/lhajoosten/upkeep-bot/pull/135)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate verified inputs, selection and resolution ([#136](https://github.com/lhajoosten/upkeep-bot/pull/136)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate patch checks and PR evidence rendering ([#137](https://github.com/lhajoosten/upkeep-bot/pull/137)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate draft validation and creation ([#140](https://github.com/lhajoosten/upkeep-bot/pull/140)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate remote validation and draft reconciliation ([#141](https://github.com/lhajoosten/upkeep-bot/pull/141)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate operation dispatch and evidence staging ([#142](https://github.com/lhajoosten/upkeep-bot/pull/142)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate remote observation and evidence validation ([#143](https://github.com/lhajoosten/upkeep-bot/pull/143)) by [@lhajoosten](https://github.com/lhajoosten)
+- isolate capacity and coordination decisions ([#144](https://github.com/lhajoosten/upkeep-bot/pull/144)) by [@lhajoosten](https://github.com/lhajoosten)
+- separate publication and uncertain write recovery ([#145](https://github.com/lhajoosten/upkeep-bot/pull/145)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify interleaved frontend and backend dependency groups ([#152](https://github.com/lhajoosten/upkeep-bot/pull/152)) by [@lhajoosten](https://github.com/lhajoosten)
+- exercise grouping and rollout configuration with offline uv ([#153](https://github.com/lhajoosten/upkeep-bot/pull/153)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.4.2...v0.5.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.4.2...v0.5.0)
+
 ## v0.4.2
 
 ### 🐛 Fixes
