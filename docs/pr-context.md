@@ -38,3 +38,27 @@ Keep the CLI image digest and template with each trusted preparation run. When r
   "body": "## Dependency changes\n\n{{updates}}\n\n## Verification\n\n{{validation}}"
 }
 ```
+
+## Optional Foundry review question
+
+Rust generates the title, dependency table, release links and security evidence offline. To append one suggested regression test question, use a separate trusted job with an Azure OpenAI deployment in Microsoft Foundry. Inference can incur charges. The identity needs inference access such as Cognitive Services OpenAI User on the selected resource. Keep the resource and deployment names in protected settings. Never take them from a pull request.
+
+With a signed-in Azure CLI or a federated Azure CLI task, disable shell tracing and run the following in a private artifact directory outside the checkout. The report and patch must come from the same trusted preparation run.
+
+```sh
+set -eu
+set +x
+umask 077
+token=$(az account get-access-token --resource https://cognitiveservices.azure.com/ --query accessToken -o tsv)
+UPKEEP_FOUNDRY_TOKEN="$token" upkeep suggest-pr \
+  --resource "$FOUNDRY_RESOURCE" --deployment "$FOUNDRY_DEPLOYMENT" \
+  --effort low --report prepared.json --patch update.patch > review.json
+unset token
+upkeep render-pr --report prepared.json --patch update.patch --review-note review.json
+```
+
+Use the bare Azure resource name and the deployment name. The client calls the Azure OpenAI v1 chat completions endpoint with a 20-second timeout, no redirects and a 768-token completion budget. The default effort is `low`. Other accepted values are `minimal`, `medium`, `high` and `xhigh`. Check model support before use.
+
+Only aggregate counts of updates, major/minor/patch changes, lockfile-only edits and a scan-presence flag enter the prompt. No package names, source files, paths or findings are sent. If the token is absent, inference fails or output fails validation, the question is null and rendering retains its defaults. The shell example stops if Azure CLI sign-in fails. Omit the note to proceed offline.
+
+Review the question for relevance and accuracy. The text filter limits syntax and cannot verify meaning. Retain the approved note with the patch and reuse the exact same file for retries. Pass `--review-note review.json` to individual preview and publish commands. A mismatched digest fails validation. An oversized Azure description drops the optional question first. Fixed batch runs do not consume notes.

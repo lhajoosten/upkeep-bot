@@ -79,6 +79,8 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 | Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then build and scan in a trusted runner. |
 | Operate the container | [Release channels and rollback](docs/releasing.md) and [verification gaps](docs/operational-readiness.md) |
 
+For optional AI assistance, [add a Foundry review question](docs/pr-context.md#optional-foundry-review-question) to an individual draft. Default rendering stays offline.
+
 ## Contribute
 
 The executable and its five libraries are Rust crates. Python supports integration tests and release tooling. Start with the [contributor guide](CONTRIBUTING.md), [crate responsibilities](docs/architecture.md) and [engineering checks](docs/engineering-standards.md). See the [roadmap](docs/roadmap.md) and [open issues](https://github.com/lhajoosten/upkeep-bot/issues) for planned work.

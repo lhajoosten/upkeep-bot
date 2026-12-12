@@ -3,6 +3,7 @@ mod advisories;
 mod azure;
 mod delivery_files;
 mod feeds;
+mod foundry;
 mod github;
 mod gitlab;
 mod inspect;
@@ -62,6 +63,10 @@ enum Command {
     Advisories(advisories::Args),
     /// Run an offline vulnerability scan using a locally installed immutable image.
     AdvisoryScan(resolver::ScanArgs),
+    /// Preview the title and description of a verified dependency update PR.
+    RenderPr(pr_context::Args),
+    /// Request an optional review question from Microsoft Foundry using Entra.
+    SuggestPr(foundry::Args),
     #[command(flatten)]
     Delivery(DeliveryCommand),
     #[command(flatten)]
@@ -86,8 +91,6 @@ enum DeliveryCommand {
     GitlabPreview(gitlab::Args),
     /// Publish a verified GitLab.com draft merge request.
     GitlabPublish(gitlab::Args),
-    /// Preview the title and description of a verified dependency update PR.
-    RenderPr(pr_context::Args),
 }
 
 #[derive(Subcommand)]
@@ -147,6 +150,7 @@ impl Failure {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let level = match cli.verbose {
+        _ if matches!(cli.command, Command::SuggestPr(_)) => tracing::Level::WARN,
         0 => tracing::Level::WARN,
         1 => tracing::Level::DEBUG,
         _ => tracing::Level::TRACE,
@@ -173,6 +177,8 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
+        Command::RenderPr(args) => pr_context::run(args),
+        Command::SuggestPr(args) => foundry::run(args),
         Command::Delivery(command) => run_delivery(command, cli.config),
         Command::Local(command) => run_local(command, cli.config),
     }
@@ -216,7 +222,6 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
         DeliveryCommand::GithubPublish(args) => github::run(args, true),
         DeliveryCommand::GitlabPreview(args) => gitlab::run(args, false),
         DeliveryCommand::GitlabPublish(args) => gitlab::run(args, true),
-        DeliveryCommand::RenderPr(args) => pr_context::run(args),
     }
 }
 
