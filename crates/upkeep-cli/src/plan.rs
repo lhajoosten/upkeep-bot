@@ -10,9 +10,9 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
 };
-use upkeep_config::{Action, PackageException, Policy};
+use upkeep_config::{Action, Config, PackageException, Policy};
 use upkeep_core::{
-    Dependency, Ecosystem,
+    Dependency, Ecosystem, Inventory, ResolvedPackage,
     planning::{UpdateKind, npm_update, python_update},
 };
 use upkeep_registry::{
@@ -184,6 +184,35 @@ enum Releases {
     Npm(Vec<npm::NpmRelease>, Option<(String, Vec<u8>)>),
 }
 
+fn manager_name(ecosystem: Ecosystem) -> &'static str {
+    match ecosystem {
+        Ecosystem::Python => "python",
+        Ecosystem::Npm => "npm",
+    }
+}
+
+fn catalog_body(
+    catalog: &Catalog,
+    feed: &str,
+    ecosystem: Ecosystem,
+    name: &str,
+) -> Result<Vec<u8>, Failure> {
+    let key = match ecosystem {
+        Ecosystem::Python => "pypi",
+        Ecosystem::Npm => "npm",
+    };
+    let catalog_key = if feed == "public" {
+        key.to_owned()
+    } else {
+        format!("{feed}:{key}")
+    };
+    let value = catalog
+        .get(&catalog_key)
+        .and_then(|group| group.get(name))
+        .ok_or_else(|| Failure::new(4, format!("registry catalog lacks {key} package {name}")))?;
+    serde_json::to_vec(value).map_err(|_| Failure::new(4, "invalid registry catalog entry"))
+}
+
 fn releases(
     ecosystem: Ecosystem,
     name: &str,
@@ -192,31 +221,9 @@ fn releases(
     policy: &super::feeds::Feeds,
 ) -> Result<Releases, Failure> {
     let body = if let Some(catalog) = catalog {
-        let key = match ecosystem {
-            Ecosystem::Python => "pypi",
-            Ecosystem::Npm => "npm",
-        };
-        let catalog_key = if feed == "public" {
-            key.to_owned()
-        } else {
-            format!("{feed}:{key}")
-        };
-        let value = catalog
-            .get(&catalog_key)
-            .and_then(|group| group.get(name))
-            .ok_or_else(|| {
-                Failure::new(4, format!("registry catalog lacks {key} package {name}"))
-            })?;
-        serde_json::to_vec(value).map_err(|_| Failure::new(4, "invalid registry catalog entry"))?
+        catalog_body(catalog, feed, ecosystem, name)?
     } else {
-        policy.fetch(
-            feed,
-            match ecosystem {
-                Ecosystem::Python => "python",
-                Ecosystem::Npm => "npm",
-            },
-            name,
-        )?
+        policy.fetch(feed, manager_name(ecosystem), name)?
     };
     let evidence = if ecosystem == Ecosystem::Npm && catalog.is_none() {
         Some((super::digest(&policy.npm_endpoint(feed)?), body.clone()))
@@ -253,6 +260,41 @@ fn releases(
     }
 }
 
+fn reported_fixes(
+    advisories: Option<&advisories::AdvisoryIds>,
+    exceptions: &[MatchedRule],
+) -> (Vec<String>, [usize; 5]) {
+    let mut severity_counts = [0; 5];
+    let mut reported_fix_for = Vec::new();
+    for (id, severity) in advisories.into_iter().flatten() {
+        if !exceptions
+            .iter()
+            .any(|r| r.active && r.advisory.as_ref() == Some(id))
+        {
+            reported_fix_for.push(id.clone());
+            severity_counts[*severity as usize] += 1;
+        }
+    }
+    (reported_fix_for, severity_counts)
+}
+
+fn candidate_action(
+    policy: Policy,
+    category: UpdateKind,
+    exceptions: &[MatchedRule],
+    all_deferred: bool,
+) -> Action {
+    if all_deferred || exceptions.iter().any(|r| r.active && r.advisory.is_none()) {
+        return Action::Skip;
+    }
+    match category {
+        UpdateKind::Major => policy.major,
+        UpdateKind::Minor => policy.minor,
+        UpdateKind::Patch => policy.patch,
+        _ => policy.other,
+    }
+}
+
 fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
     pin: Option<&V>,
     baseline_spelling: Option<&str>,
@@ -283,19 +325,8 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
             continue;
         };
         let exceptions = exceptions(version, name, advisories);
-        let mut severity_counts = [0; 5];
-        let mut reported_fix_for = Vec::new();
-        for (id, severity) in advisories.into_iter().flatten() {
-            if !exceptions
-                .iter()
-                .any(|r| r.active && r.advisory.as_ref() == Some(id))
-            {
-                reported_fix_for.push(id.clone());
-                severity_counts[*severity as usize] += 1;
-            }
-        }
-        let restricted = exceptions.iter().any(|r| r.active && r.advisory.is_none())
-            || (advisories.is_some() && reported_fix_for.is_empty());
+        let (reported_fix_for, severity_counts) = reported_fixes(advisories, &exceptions);
+        let all_deferred = advisories.is_some() && reported_fix_for.is_empty();
         let key = (
             category,
             exceptions
@@ -310,16 +341,7 @@ fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
         if advisories.is_none() {
             seen.push(key);
         }
-        let action = if restricted {
-            Action::Skip
-        } else {
-            match category {
-                UpdateKind::Major => policy.major,
-                UpdateKind::Minor => policy.minor,
-                UpdateKind::Patch => policy.patch,
-                _ => policy.other,
-            }
-        };
+        let action = candidate_action(policy, category, &exceptions, all_deferred);
         results.push(Decision::UpdateCandidate {
             exceptions,
             severity_counts,
@@ -518,6 +540,315 @@ pub(super) fn finish(complete: bool) -> Result<(), Failure> {
     }
 }
 
+struct Plan<'a> {
+    entries: Vec<Entry<'a>>,
+    registry_packages: usize,
+    npm_routes_sha256: Option<String>,
+}
+
+struct Planner<'a> {
+    args: &'a Options,
+    config: &'a Config,
+    inventory: &'a Inventory,
+    now: Timestamp,
+    catalog: Option<Catalog>,
+    feed_policy: super::feeds::Feeds,
+    limit: Option<u16>,
+    registry_packages: usize,
+}
+
+fn locked_declarations(inventory: &Inventory) -> BTreeMap<&Dependency, Vec<&ResolvedPackage>> {
+    let mut locked = BTreeMap::<_, Vec<_>>::new();
+    for record in &inventory.resolved {
+        for declaration in &record.declarations {
+            locked.entry(declaration).or_default().push(record);
+        }
+    }
+    locked
+}
+
+fn grouped_declarations<'a>(
+    inventory: &'a Inventory,
+    args: &Options,
+) -> BTreeMap<(Ecosystem, &'a str), Vec<&'a Dependency>> {
+    let mut grouped = BTreeMap::new();
+    for dep in &inventory.discovery.dependencies {
+        if args.group.is_empty() || args.group.contains(&dep.group) {
+            grouped
+                .entry((dep.ecosystem, dep.name.as_str()))
+                .or_insert_with(Vec::new)
+                .push(dep);
+        }
+    }
+    grouped
+}
+
+// Preserve inventory diagnostics before considering a feed lookup. A missing
+// lockfile still permits a plan from an exact pin.
+fn inventory_decision(
+    inventory: &Inventory,
+    declaration: &Dependency,
+    records: &[&ResolvedPackage],
+    feed: Option<&str>,
+) -> Option<Decision> {
+    let owner_error = inventory.diagnostics.iter().find(|d| {
+        d.owner == declaration.manifest
+            && d.diagnostic.code != upkeep_core::DiagnosticCode::MissingLockfile
+    });
+    match (records, owner_error) {
+        (_, Some(error)) => Some(Decision::Incomplete {
+            reason: error.diagnostic.message.clone(),
+        }),
+        ([_, _, ..], _) => Some(Decision::Incomplete {
+            reason: "multiple locked installations match the declaration".into(),
+        }),
+        ([], None)
+            if !inventory
+                .diagnostics
+                .iter()
+                .any(|d| d.owner == declaration.manifest) =>
+        {
+            Some(Decision::NotInstalled)
+        }
+        _ if feed.is_none() => Some(Decision::Incomplete {
+            reason: "ambiguous feed routing rules".into(),
+        }),
+        _ => None,
+    }
+}
+
+fn npm_evidence(
+    name: &str,
+    releases: Option<&Result<Releases, Failure>>,
+    decision: &Decision,
+) -> Option<NpmEvidence> {
+    let Releases::Npm(_, Some((endpoint, body))) = releases?.as_ref().ok()? else {
+        return None;
+    };
+    let Decision::UpdateCandidate { target, .. } = decision else {
+        return None;
+    };
+    Some(NpmEvidence {
+        endpoint_sha256: endpoint.clone(),
+        publication_sha256: super::feeds::npm_publication_identity(name, target, body).ok()?,
+    })
+}
+
+impl<'a> Planner<'a> {
+    fn lookup(
+        &mut self,
+        ecosystem: Ecosystem,
+        name: &str,
+        feed: &str,
+    ) -> Result<Releases, Failure> {
+        if self
+            .limit
+            .is_some_and(|limit| self.registry_packages >= usize::from(limit))
+        {
+            return Err(Failure::new(4, "monitoring registry package limit reached"));
+        }
+        self.registry_packages += 1;
+        releases(
+            ecosystem,
+            name,
+            self.catalog.as_ref(),
+            feed,
+            &self.feed_policy,
+        )
+    }
+
+    fn append_declaration(
+        &mut self,
+        declaration: &'a Dependency,
+        records: &[&'a ResolvedPackage],
+        fixes: Option<&advisories::Fixes>,
+        releases_for_package: &mut Option<Result<Releases, Failure>>,
+        entries: &mut Vec<Entry<'a>>,
+    ) -> Result<(), Failure> {
+        let config = self.config;
+        let ecosystem = declaration.ecosystem;
+        let name = declaration.name.as_str();
+        let manager = manager_name(ecosystem);
+        let feed = config.feed(manager, name).ok();
+        let manifest = declaration
+            .manifest
+            .iter()
+            .map(|s| s.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let policy = SelectionPolicy {
+            actions: config.policy(manager, name),
+            rules: config.package_exceptions(manager, name, &manifest),
+        };
+        let record = records.first().copied();
+        let decisions = if let Some(decision) =
+            inventory_decision(self.inventory, declaration, records, feed)
+        {
+            vec![decision]
+        } else {
+            match releases_for_package
+                .get_or_insert_with(|| self.lookup(ecosystem, name, feed.unwrap_or("public")))
+            {
+                Ok(all) => select(
+                    declaration,
+                    all,
+                    record.map(|r| r.version.as_str()),
+                    fixes,
+                    self.args,
+                    self.now,
+                    &policy,
+                )?,
+                Err(error) => vec![Decision::Incomplete {
+                    reason: error.message.clone(),
+                }],
+            }
+        };
+        entries.extend(decisions.into_iter().map(|decision| Entry {
+            declaration,
+            feed,
+            npm_evidence: if config.has_private_feeds("npm") {
+                npm_evidence(name, releases_for_package.as_ref(), &decision)
+            } else {
+                None
+            },
+            matched_groups: if matches!(
+                decision,
+                Decision::UpdateCandidate {
+                    policy: Action::Propose,
+                    ..
+                }
+            ) {
+                config.update_groups(manager, name, &manifest)
+            } else {
+                Vec::new()
+            },
+            decision,
+            resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
+                lockfile: &r.lockfile,
+                location: &r.location,
+                version: &r.version,
+            }),
+        }));
+        Ok(())
+    }
+}
+
+fn build_plan<'a>(
+    args: &'a Options,
+    config: &'a Config,
+    inventory: &'a Inventory,
+    now: Timestamp,
+    assessment: Option<&advisories::Assessment>,
+    limit: Option<u16>,
+) -> Result<Plan<'a>, Failure> {
+    let targets = assessment
+        .map(advisories::Assessment::direct_fixes)
+        .transpose()?;
+    let locked = locked_declarations(inventory);
+    let catalog = args.stdin.then(catalog).transpose()?;
+    let feed_policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
+    let npm_routes_sha256 = if config.has_private_feeds("npm") && catalog.is_none() {
+        super::feeds::npm_routes_identity(config, &feed_policy).ok()
+    } else {
+        None
+    };
+    let mut planner = Planner {
+        args,
+        config,
+        inventory,
+        now,
+        catalog,
+        feed_policy,
+        limit,
+        registry_packages: 0,
+    };
+    let mut entries = Vec::new();
+    for deps in grouped_declarations(inventory, args).into_values() {
+        // Count each package once, even when the shared lookup failed.
+        let mut releases_for_package = None;
+        for declaration in deps {
+            let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
+
+            let fixes = records.iter().find_map(|r| {
+                targets
+                    .as_ref()?
+                    .get(&r.lockfile)?
+                    .get(&r.location)
+                    .filter(|versions| !versions.is_empty())
+            });
+            if assessment.is_some_and(|scan| !scan.complete)
+                || (targets.is_some() && fixes.is_none())
+            {
+                continue;
+            }
+
+            planner.append_declaration(
+                declaration,
+                records,
+                fixes,
+                &mut releases_for_package,
+                &mut entries,
+            )?;
+        }
+    }
+    entries.sort_by_key(|entry| {
+        let rank = match &entry.decision {
+            Decision::UpdateCandidate {
+                policy,
+                severity_counts,
+                ..
+            } if assessment.is_some() => (*policy == Action::Propose, *severity_counts),
+            _ => (false, [0; 5]),
+        };
+        (std::cmp::Reverse(rank), entry.declaration)
+    });
+
+    Ok(Plan {
+        entries,
+        registry_packages: planner.registry_packages,
+        npm_routes_sha256,
+    })
+}
+
+fn is_complete(
+    inventory: &Inventory,
+    assessment: Option<&advisories::Assessment>,
+    entries: &[Entry<'_>],
+    monitoring: bool,
+) -> bool {
+    assessment.is_none_or(|a| a.complete)
+        && inventory.discovery.diagnostics.is_empty()
+        && inventory
+            .diagnostics
+            .iter()
+            .all(|d| d.diagnostic.code == upkeep_core::DiagnosticCode::MissingLockfile)
+        && entries.iter().all(|e| e.matched_groups.len() <= 1)
+        && !entries.iter().any(|e| {
+            matches!(
+                e.decision,
+                Decision::Incomplete { .. } | Decision::MissingBaseline { .. }
+            )
+        })
+        && (!monitoring || inventory.complete())
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advisory_assessment: Option<&'a advisories::Assessment>,
+    schema_version: u32,
+    config_fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    npm_routes_sha256: Option<String>,
+    base_revision: Option<String>,
+    #[serde(serialize_with = "upkeep_core::portable_path::map")]
+    input_sha256: &'a BTreeMap<PathBuf, String>,
+    complete: bool,
+    entries: &'a [Entry<'a>],
+    diagnostics: &'a [upkeep_core::Diagnostic],
+    inventory_diagnostics: &'a [upkeep_core::InventoryDiagnostic],
+}
+
 pub(super) fn execute(
     args: Options,
     config_path: Option<PathBuf>,
@@ -547,338 +878,193 @@ pub(super) fn execute(
     if let Some(scan) = &mut assessment {
         scan.apply_deferrals(&config, now);
     }
-    let targets = assessment
-        .as_ref()
-        .map(advisories::Assessment::direct_fixes)
-        .transpose()?;
-    let scan = &inventory.discovery;
-    let mut locked = BTreeMap::<&Dependency, Vec<&upkeep_core::ResolvedPackage>>::new();
-    for record in &inventory.resolved {
-        for declaration in &record.declarations {
-            locked.entry(declaration).or_default().push(record);
-        }
-    }
-    let catalog = args.stdin.then(catalog).transpose()?;
-    let feed_policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
-    let npm_routes_sha256 = if config.has_private_feeds("npm") && catalog.is_none() {
-        super::feeds::npm_routes_identity(&config, &feed_policy).ok()
-    } else {
-        None
+
+    let Plan {
+        entries,
+        registry_packages,
+        npm_routes_sha256,
+    } = build_plan(
+        &args,
+        &config,
+        &inventory,
+        now,
+        assessment.as_ref(),
+        monitor.map(|(_, limit)| limit),
+    )?;
+    let complete = is_complete(&inventory, assessment.as_ref(), &entries, monitor.is_some());
+    let report = Report {
+        advisory_assessment: assessment.as_ref(),
+        schema_version: 1,
+        config_fingerprint,
+        npm_routes_sha256,
+        base_revision,
+        input_sha256: &inventory.input_sha256,
+        complete,
+        entries: &entries,
+        diagnostics: &inventory.discovery.diagnostics,
+        inventory_diagnostics: &inventory.diagnostics,
     };
-    let mut grouped = BTreeMap::new();
-    for dep in &scan.dependencies {
-        if args.group.is_empty() || args.group.contains(&dep.group) {
-            grouped
-                .entry((dep.ecosystem, dep.name.as_str()))
-                .or_insert_with(Vec::new)
-                .push(dep);
-        }
-    }
-    let mut entries = Vec::new();
-    let mut registry_packages = 0usize;
-    for ((ecosystem, name), deps) in grouped {
-        let mut releases_for_package = None;
-        for declaration in deps {
-            let manager = match ecosystem {
-                Ecosystem::Npm => "npm",
-                Ecosystem::Python => "python",
-            };
-            let feed = config.feed(manager, name).ok();
-            let manifest = declaration
-                .manifest
-                .iter()
-                .map(|s| s.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let policy = SelectionPolicy {
-                actions: config.policy(manager, name),
-                rules: config.package_exceptions(manager, name, &manifest),
-            };
-            let records = locked.get(declaration).map_or(&[][..], Vec::as_slice);
-            let record = records.first().copied();
-            let fixes = records.iter().find_map(|r| {
-                targets
-                    .as_ref()?
-                    .get(&r.lockfile)?
-                    .get(&r.location)
-                    .filter(|versions| !versions.is_empty())
-            });
-            if assessment.as_ref().is_some_and(|scan| !scan.complete)
-                || (targets.is_some() && fixes.is_none())
-            {
-                continue;
-            }
-            let owner_error = inventory.diagnostics.iter().find(|d| {
-                d.owner == declaration.manifest
-                    && d.diagnostic.code != upkeep_core::DiagnosticCode::MissingLockfile
-            });
-            let decisions = match (records, owner_error) {
-                (_, Some(error)) => vec![Decision::Incomplete {
-                    reason: error.diagnostic.message.clone(),
-                }],
-                ([_, _, ..], _) => vec![Decision::Incomplete {
-                    reason: "multiple locked installations match the declaration".into(),
-                }],
-                ([], None)
-                    if !inventory
-                        .diagnostics
-                        .iter()
-                        .any(|d| d.owner == declaration.manifest) =>
-                {
-                    vec![Decision::NotInstalled]
-                }
-                _ if feed.is_none() => vec![Decision::Incomplete {
-                    reason: "ambiguous feed routing rules".into(),
-                }],
-                _ => match releases_for_package.get_or_insert_with(|| {
-                    if monitor.is_some_and(|(_, limit)| registry_packages >= usize::from(limit)) {
-                        return Err(Failure::new(4, "monitoring registry package limit reached"));
-                    }
-                    registry_packages += 1;
-                    releases(
-                        ecosystem,
-                        name,
-                        catalog.as_ref(),
-                        feed.unwrap_or("public"),
-                        &feed_policy,
-                    )
-                }) {
-                    Ok(all) => select(
-                        declaration,
-                        all,
-                        record.map(|r| r.version.as_str()),
-                        fixes,
-                        &args,
-                        now,
-                        &policy,
-                    )?,
-                    Err(error) => vec![Decision::Incomplete {
-                        reason: error.message.clone(),
-                    }],
-                },
-            };
-            entries.extend(decisions.into_iter().map(|decision| {
-                Entry {
-                    declaration,
-                    feed,
-                    npm_evidence: config
-                        .has_private_feeds("npm")
-                        .then_some(())
-                        .and(releases_for_package.as_ref())
-                        .and_then(|r| match r {
-                            Ok(Releases::Npm(_, Some((endpoint, body)))) => {
-                                if let Decision::UpdateCandidate { target, .. } = &decision {
-                                    super::feeds::npm_publication_identity(name, target, body)
-                                        .ok()
-                                        .map(|publication_sha256| NpmEvidence {
-                                            endpoint_sha256: endpoint.clone(),
-                                            publication_sha256,
-                                        })
-                                } else {
-                                    None
-                                }
-                            }
-                            _ => None,
-                        }),
-                    matched_groups: if matches!(
-                        decision,
-                        Decision::UpdateCandidate {
-                            policy: Action::Propose,
-                            ..
-                        }
-                    ) {
-                        config.update_groups(manager, name, &manifest)
-                    } else {
-                        Vec::new()
-                    },
-                    decision,
-                    resolution: record.filter(|_| records.len() == 1).map(|r| Resolution {
-                        lockfile: &r.lockfile,
-                        location: &r.location,
-                        version: &r.version,
-                    }),
-                }
-            }));
-        }
-    }
-    entries.sort_by_key(|entry| {
-        let rank = match &entry.decision {
-            Decision::UpdateCandidate {
-                policy,
-                severity_counts,
-                ..
-            } if assessment.is_some() => (*policy == Action::Propose, *severity_counts),
-            _ => (false, [0; 5]),
-        };
-        (std::cmp::Reverse(rank), entry.declaration)
-    });
-    let complete = assessment.as_ref().is_none_or(|a| a.complete)
-        && scan.diagnostics.is_empty()
-        && inventory
-            .diagnostics
-            .iter()
-            .all(|d| d.diagnostic.code == upkeep_core::DiagnosticCode::MissingLockfile)
-        && entries.iter().all(|e| e.matched_groups.len() <= 1)
-        && !entries.iter().any(|e| {
-            matches!(
-                e.decision,
-                Decision::Incomplete { .. } | Decision::MissingBaseline { .. }
-            )
-        });
+
     let mut out = io::stdout().lock();
-    let write_error = |_| Failure::new(1, "cannot write plan");
-    let complete = complete && (monitor.is_none() || inventory.complete());
     match format {
-        Format::Json => {
-            #[derive(Serialize)]
-            struct Report<'a> {
-                #[serde(skip_serializing_if = "Option::is_none")]
-                advisory_assessment: Option<&'a advisories::Assessment>,
-                schema_version: u32,
-                config_fingerprint: String,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                npm_routes_sha256: Option<String>,
-                base_revision: Option<String>,
-                #[serde(serialize_with = "upkeep_core::portable_path::map")]
-                input_sha256: &'a BTreeMap<PathBuf, String>,
-                complete: bool,
-                entries: &'a [Entry<'a>],
-                diagnostics: &'a [upkeep_core::Diagnostic],
-                inventory_diagnostics: &'a [upkeep_core::InventoryDiagnostic],
-            }
-            let report = Report {
-                advisory_assessment: assessment.as_ref(),
-                schema_version: 1,
-                config_fingerprint,
-                npm_routes_sha256,
-                base_revision,
-                input_sha256: &inventory.input_sha256,
-                complete,
-                entries: &entries,
-                diagnostics: &scan.diagnostics,
-                inventory_diagnostics: &inventory.diagnostics,
-            };
-            if let Some((target, limit)) = monitor {
-                let candidates = entries
-                    .iter()
-                    .filter(|e| matches!(e.decision, Decision::UpdateCandidate { .. }))
-                    .count();
-                let proposals = entries
-                    .iter()
-                    .filter(|e| {
-                        matches!(
-                            e.decision,
-                            Decision::UpdateCandidate {
-                                policy: Action::Propose,
-                                ..
-                            }
-                        )
-                    })
-                    .count();
-                let status = super::monitor::status(complete, candidates);
-                serde_json::to_writer_pretty(
-                    &mut out,
-                    &super::monitor::Summary {
-                        schema_version: 1,
-                        mode: "report_only",
-                        target,
-                        status,
-                        evaluated_at: now.to_string(),
-                        registry_packages,
-                        max_registry_packages: limit,
-                        manifests: scan.manifests.len(),
-                        lockfiles: inventory.lockfiles.len(),
-                        excluded_ecosystems: &inventory.excluded_ecosystems,
-                        candidates,
-                        proposals,
-                        plan: report,
-                    },
-                )
-            } else {
-                serde_json::to_writer_pretty(&mut out, &report)
-            }
-            .map_err(|_| Failure::new(1, "cannot write plan"))?;
-            writeln!(out).map_err(write_error)?;
-        }
-        Format::Human => {
-            writeln!(
-                out,
-                "Update plan ({})",
-                if complete { "complete" } else { "incomplete" }
-            )
-            .map_err(write_error)?;
-            if let Some(scan) = assessment {
-                writeln!(out, "{} scanner findings (report {}). See JSON for all findings and coverage diagnostics.", scan.finding_count(), scan.report_sha256).map_err(write_error)?;
-            }
-            for entry in entries {
-                if !entry.matched_groups.is_empty() {
-                    let label = if entry.matched_groups.len() == 1 {
-                        "update group"
-                    } else {
-                        "ambiguous update groups"
-                    };
-                    writeln!(out, "{label} {:?}", entry.matched_groups).map_err(write_error)?;
-                }
-                let feed = entry.feed.unwrap_or("ambiguous");
-                let detail = match entry.decision {
+        Format::Json => write_json(
+            &mut out,
+            &report,
+            &inventory,
+            monitor,
+            now,
+            registry_packages,
+        ),
+        Format::Human => write_human(&mut out, &report),
+    }
+    .map_err(|_| Failure::new(1, "cannot write plan"))?;
+    Ok(complete)
+}
+
+fn write_json(
+    out: &mut impl Write,
+    report: &Report<'_>,
+    inventory: &Inventory,
+    monitor: Option<(&str, u16)>,
+    now: Timestamp,
+    registry_packages: usize,
+) -> io::Result<()> {
+    let entries = report.entries;
+    if let Some((target, limit)) = monitor {
+        let candidates = entries
+            .iter()
+            .filter(|e| matches!(e.decision, Decision::UpdateCandidate { .. }))
+            .count();
+        let proposals = entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.decision,
                     Decision::UpdateCandidate {
-                        target,
-                        footprint,
-                        baseline,
-                        category,
-                        policy,
-                        reported_fix_for,
-                        exceptions,
+                        policy: Action::Propose,
                         ..
-                    } => {
-                        for rule in exceptions {
-                            writeln!(
-                                out,
-                                "Exception {} ({}): {}{}",
-                                rule.id,
-                                if rule.active { "active" } else { "expired" },
-                                rule.reason.escape_debug(),
-                                rule.expires
-                                    .map(|date| format!("; expires {date}"))
-                                    .unwrap_or_default()
-                            )
-                            .map_err(write_error)?;
-                        }
-                        if !reported_fix_for.is_empty() {
-                            writeln!(out, "Reported fix for {}", reported_fix_for.join(", "))
-                                .map_err(write_error)?;
-                        }
-                        format!("{baseline} -> {target} ({category:?}, {policy:?}, {footprint:?})")
                     }
-                    Decision::NotInstalled => "no active installation for this declaration".into(),
-                    Decision::RetainPin => "retain pin".into(),
-                    Decision::MissingBaseline { candidate } => candidate.map_or_else(
-                        || "missing resolution baseline (no eligible candidate)".into(),
-                        |v| format!("missing resolution baseline (matching candidate {v})"),
-                    ),
-                    Decision::NoEligibleRelease => "no eligible release".into(),
-                    Decision::Incomplete { reason } => reason,
-                };
+                )
+            })
+            .count();
+        let status = super::monitor::status(report.complete, candidates);
+        serde_json::to_writer_pretty(
+            &mut *out,
+            &super::monitor::Summary {
+                schema_version: 1,
+                mode: "report_only",
+                target,
+                status,
+                evaluated_at: now.to_string(),
+                registry_packages,
+                max_registry_packages: limit,
+                manifests: inventory.discovery.manifests.len(),
+                lockfiles: inventory.lockfiles.len(),
+                excluded_ecosystems: &inventory.excluded_ecosystems,
+                candidates,
+                proposals,
+                plan: report,
+            },
+        )
+    } else {
+        serde_json::to_writer_pretty(&mut *out, report)
+    }?;
+    writeln!(out)
+}
+
+fn write_human(out: &mut impl Write, report: &Report<'_>) -> io::Result<()> {
+    writeln!(
+        out,
+        "Update plan ({})",
+        if report.complete {
+            "complete"
+        } else {
+            "incomplete"
+        }
+    )?;
+    if let Some(scan) = report.advisory_assessment {
+        writeln!(
+            out,
+            "{} scanner findings (report {}). See JSON for all findings and coverage diagnostics.",
+            scan.finding_count(),
+            scan.report_sha256
+        )?;
+    }
+
+    for entry in report.entries {
+        write_entry(out, entry)?;
+    }
+    for diagnostic in report
+        .diagnostics
+        .iter()
+        .chain(report.inventory_diagnostics.iter().map(|d| &d.diagnostic))
+    {
+        writeln!(out, "{:?} — {:?}", diagnostic.manifest, diagnostic.message)?;
+    }
+
+    Ok(())
+}
+
+fn write_entry(out: &mut impl Write, entry: &Entry<'_>) -> io::Result<()> {
+    if !entry.matched_groups.is_empty() {
+        let label = if entry.matched_groups.len() == 1 {
+            "update group"
+        } else {
+            "ambiguous update groups"
+        };
+        writeln!(out, "{label} {:?}", entry.matched_groups)?;
+    }
+    let feed = entry.feed.unwrap_or("ambiguous");
+
+    let detail = decision_detail(out, &entry.decision)?;
+    writeln!(
+        out,
+        "{:?} [{:?}] {:?} (feed {}) — {}",
+        entry.declaration.manifest,
+        entry.declaration.group,
+        entry.declaration.name,
+        feed,
+        detail.escape_debug()
+    )
+}
+
+fn decision_detail(out: &mut impl Write, decision: &Decision) -> io::Result<String> {
+    Ok(match decision {
+        Decision::UpdateCandidate {
+            target,
+            footprint,
+            baseline,
+            category,
+            policy,
+            reported_fix_for,
+            exceptions,
+            ..
+        } => {
+            for rule in exceptions {
                 writeln!(
                     out,
-                    "{:?} [{:?}] {:?} (feed {}) — {}",
-                    entry.declaration.manifest,
-                    entry.declaration.group,
-                    entry.declaration.name,
-                    feed,
-                    detail.escape_debug()
-                )
-                .map_err(write_error)?;
+                    "Exception {} ({}): {}{}",
+                    rule.id,
+                    if rule.active { "active" } else { "expired" },
+                    rule.reason.escape_debug(),
+                    rule.expires
+                        .as_ref()
+                        .map(|date| format!("; expires {date}"))
+                        .unwrap_or_default()
+                )?;
             }
-            for diagnostic in scan
-                .diagnostics
-                .iter()
-                .chain(inventory.diagnostics.iter().map(|d| &d.diagnostic))
-            {
-                writeln!(out, "{:?} — {:?}", diagnostic.manifest, diagnostic.message)
-                    .map_err(write_error)?;
+            if !reported_fix_for.is_empty() {
+                writeln!(out, "Reported fix for {}", reported_fix_for.join(", "))?;
             }
+            format!("{baseline} -> {target} ({category:?}, {policy:?}, {footprint:?})")
         }
-    }
-    Ok(complete)
+        Decision::NotInstalled => "no active installation for this declaration".into(),
+        Decision::RetainPin => "retain pin".into(),
+        Decision::MissingBaseline { candidate } => candidate.as_ref().map_or_else(
+            || "missing resolution baseline (no eligible candidate)".into(),
+            |v| format!("missing resolution baseline (matching candidate {v})"),
+        ),
+        Decision::NoEligibleRelease => "no eligible release".into(),
+        Decision::Incomplete { reason } => reason.clone(),
+    })
 }

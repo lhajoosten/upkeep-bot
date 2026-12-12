@@ -109,3 +109,50 @@ fn monitor_applies_package_exceptions_before_selecting_proposals() {
         lock
     );
 }
+
+#[test]
+fn checks_lock_coverage_before_spending_budget_and_shares_package_lookups() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (project, name) in [
+        ("broken", "alpha"),
+        ("first", "widget"),
+        ("second", "widget"),
+    ] {
+        let path = root.join(project);
+        fs::create_dir(&path).unwrap();
+        let owner = json!({"dependencies": {name: "1.0.0"}});
+        fs::write(path.join("package.json"), owner.to_string()).unwrap();
+        let lockfile = if name == "alpha" {
+            "{".to_owned()
+        } else {
+            json!({"lockfileVersion":3, "packages":{"":owner, "node_modules/widget":{"version":"1.0.0"}}}).to_string()
+        };
+        fs::write(path.join("package-lock.json"), lockfile).unwrap();
+    }
+    let catalog = json!({"npm":{"widget":{"name":"widget","versions":{"1.0.1":{}},
+        "time":{"1.0.1":"2024-01-01T00:00:00Z"}}}})
+    .to_string();
+    let summary = run(root, &catalog, "1", 4);
+    assert_eq!(summary["status"], "partial");
+    assert_eq!(summary["registry_packages"], 1);
+    assert_eq!(summary["proposals"], 2);
+    let entries = summary["plan"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["action"], "incomplete");
+    assert!(
+        entries[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("invalid npm lockfile")
+    );
+    for entry in &entries[1..] {
+        assert_eq!(entry["target"], "1.0.1");
+    }
+
+    let missing = run(root, "{}", "1", 4);
+    assert_eq!(missing["registry_packages"], 1);
+    for entry in &missing["plan"]["entries"].as_array().unwrap()[1..] {
+        assert_eq!(entry["reason"], "registry catalog lacks npm package widget");
+    }
+}
