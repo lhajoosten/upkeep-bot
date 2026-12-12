@@ -50,14 +50,14 @@ enum Command {
     },
     /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
     PnpmEdit(pnpm::Edit),
-    /// Preview the title and description of a verified dependency update PR.
-    RenderPr(pr_context::Args),
-    /// Request an optional review question from Microsoft Foundry using Entra.
-    SuggestPr(foundry::Args),
     /// Match a Trivy filesystem vulnerability report to installed dependencies.
     Advisories(advisories::Args),
     /// Run an offline vulnerability scan using a locally installed immutable image.
     AdvisoryScan(resolver::ScanArgs),
+    /// Preview the title and description of a verified dependency update PR.
+    RenderPr(pr_context::Args),
+    /// Request an optional review question from Microsoft Foundry using Entra.
+    SuggestPr(foundry::Args),
     #[command(flatten)]
     Delivery(DeliveryCommand),
     #[command(flatten)]
@@ -165,10 +165,10 @@ fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::PnpmInventory { path } => pnpm::inventory(&path),
         Command::PnpmEdit(args) => pnpm::edit(args),
-        Command::RenderPr(args) => pr_context::run(args),
-        Command::SuggestPr(args) => foundry::run(args),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
+        Command::RenderPr(args) => pr_context::run(args),
+        Command::SuggestPr(args) => foundry::run(args),
         Command::Delivery(command) => run_delivery(command, cli.config),
         Command::Local(command) => run_local(command, cli.config),
     }
