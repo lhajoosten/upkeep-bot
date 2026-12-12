@@ -70,3 +70,6 @@ pub fn restore_npm_range(
         &dep.requirement,
     )
 }
+
+mod pnpm;
+pub use pnpm::update_catalog_pin;

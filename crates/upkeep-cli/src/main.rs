@@ -8,6 +8,7 @@ mod gitlab;
 mod inspect;
 mod monitor;
 mod plan;
+mod pnpm;
 mod pr_context;
 mod prepare;
 mod resolver;
@@ -40,6 +41,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Verify pnpm workspace references and locked importers, including nested packages.
+    PnpmInventory {
+        /// Directory containing pnpm-workspace.yaml and pnpm-lock.yaml.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
+    PnpmEdit(pnpm::Edit),
     /// Match a Trivy filesystem vulnerability report to installed dependencies.
     Advisories(advisories::Args),
     /// Run an offline vulnerability scan using a locally installed immutable image.
@@ -150,6 +159,8 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::PnpmInventory { path } => pnpm::inventory(&path),
+        Command::PnpmEdit(args) => pnpm::edit(args),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
         Command::Delivery(command) => run_delivery(command, cli.config),

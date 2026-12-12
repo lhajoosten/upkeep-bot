@@ -1,0 +1,11 @@
+{
+  "name": "@fixture/web",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "@fixture/core": "workspace:*",
+    "semver": "catalog:",
+    "ms": "2.1.2"
+  }
+}

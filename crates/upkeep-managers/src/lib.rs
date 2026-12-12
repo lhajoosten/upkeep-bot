@@ -13,6 +13,8 @@ use upkeep_core::{Diagnostic, DiagnosticCode, Ecosystem, ScanReport};
 mod inventory;
 pub use inventory::inventory;
 mod npm;
+mod pnpm;
+pub use pnpm::{PnpmDependency, PnpmError, PnpmInventory, pnpm_inventory};
 mod python;
 mod uv_inventory;
 
@@ -104,6 +106,24 @@ fn scan_directory(
     if !options.python && !options.npm {
         return Ok(ScanReport::default());
     }
+    walk_manifests(
+        directory,
+        root,
+        |path| {
+            let ecosystem = selected_manifest(path, options, &mut excluded)?;
+            candidate(path);
+            Some(ecosystem)
+        },
+        |path, ecosystem, report| parse_file(directory, path, ecosystem, report, &mut observe),
+    )
+}
+
+fn walk_manifests<T>(
+    directory: &Dir,
+    root: PathBuf,
+    mut select: impl FnMut(&Path) -> Option<T>,
+    mut visit: impl FnMut(PathBuf, T, &mut ScanReport),
+) -> Result<ScanReport, ScanError> {
     let entries = directory
         .entries()
         .map_err(|source| ScanError::Root { path: root, source })?;
@@ -127,10 +147,9 @@ fn scan_directory(
             descend(directory, relative, &mut stack, &mut report);
             continue;
         }
-        let Some(ecosystem) = selected_manifest(&relative, options, &mut excluded) else {
+        let Some(selection) = select(&relative) else {
             continue;
         };
-        candidate(&relative);
         if !kind.is_file() {
             diagnostic(
                 &mut report,
@@ -149,7 +168,7 @@ fn scan_directory(
             );
             break;
         }
-        parse_file(directory, relative, ecosystem, &mut report, &mut observe);
+        visit(relative, selection, &mut report);
     }
     report.sort();
     Ok(report)

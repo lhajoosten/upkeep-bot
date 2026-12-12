@@ -25,3 +25,8 @@ docker cp "$notice_container:/usr/share/doc/upkeep/third-party/node-semver-ISC" 
   --mount "type=bind,src=$PWD/tests/fixtures/inventory/uv-partitions,dst=/workspace,readonly" \
   "$image" inventory |
   jq -e '.complete and (.summary.resolutions == 2) and ([.resolved[].version] | sort == ["1.2.3","2.1.0"])'
+"${run[@]}" \
+  --mount "type=bind,src=$PWD/tests/pnpm,dst=/workspace,readonly" \
+  "$image" pnpm-inventory --path . |
+  jq -e '(.manifests | length == 4) and (.dependencies | length == 6) and
+    ([.dependencies[] | select(.catalog == "default" and .name == "semver")] | length == 2)'
