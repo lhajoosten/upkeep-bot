@@ -4,48 +4,78 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "7aa673ffe04e7e5b5faece64cf54861430022d2a",
-  "source": "a01e87ebd796a672980440c28788c9861b520d89",
-  "previousVersion": "0.5.1",
+  "baseline": "11613a3e8a46be595a826606682ad0043ea9b01c",
+  "source": "418e8506de68af68893ce8255c727cf5b42114ac",
+  "previousVersion": "0.6.0",
   "changes": [
     {
-      "number": 165,
-      "title": "feat(plan): match public npm updates to recorded GitHub releases",
+      "number": 173,
+      "title": "perf(release): verify and reuse container digests across channels",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 167,
-      "title": "feat(azure): prioritize advisory remediations within fixed run budgets",
+      "number": 174,
+      "title": "feat(azure): refresh a verified draft against an expected source head",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 168,
-      "title": "feat(azure): support private registry pulls in the monitor job",
+      "number": 175,
+      "title": "feat(prepare): verify private Python pins against the planned index",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 169,
-      "title": "ci(azure): pin the monitor caller to the registry-aware provider",
+      "number": 177,
+      "title": "feat(registry): collect and replay approved GitHub release evidence",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 178,
+      "title": "feat(pnpm): prepare verified workspace patches for Azure drafts",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 180,
+      "title": "feat(delivery): recover staged GitHub and GitLab branches with receipts",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 181,
+      "title": "feat(advisories): verify lock-only fixes for hoisted npm leaves",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 183,
+      "title": "fix(azure): keep more release links in large grouped drafts",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 184,
+      "title": "feat(notes): select verified fallback release links with optional Foundry",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.6.0",
+  "version": "0.7.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "662e85895135ce802aa1e882aa3032fe6711b6533efc4a2eac4fa948c5a08205"
+      "sha256": "34014740176ea232e90e5fd3bc3086b54814442877c572b706834452eeb88ecc"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "c72faa31586305610a9c4bfbb144b915a9e297a1c4edf74f46ccb2c3b2e61a14"
+      "sha256": "3156e94ca08cfd23e9ac453b214a27412d824e5cce9aca7dc56105bf540ca76f"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "bd9cd1815cdf0415212b1b8e1649e64dbdf95ea4a4a4290738d259e515a61a7d"
+      "sha256": "bbdcfa7552ab0f74aa4eb332f43fe145d713bc4d6ccff0e9a3028ebc4bdc08e0"
     }
   ]
 }
