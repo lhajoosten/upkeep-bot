@@ -41,7 +41,7 @@ for phase in before after; do
 done
 ```
 
-Keep these JSON files and the following three operator-owned records **outside the checkout**, in a protected directory. Verify their provenance in your pipeline before invoking Upkeep. The CLI trusts the recorded build and smoke results and cannot authenticate the issuer, attest actual scanner execution or determine if the database is recent. Keep the original logs and scan reports for independent review. This [design decision](decisions/0011-runtime-receipts.md) explains the trust boundary.
+Keep these JSON files and the following three operator-owned records **outside the checkout**, in a protected directory. Verify their provenance in your pipeline before invoking Upkeep. The CLI trusts the recorded build and smoke results and cannot authenticate the issuer, attest actual scanner execution or determine if the database is recent. Keep the original logs and scan reports for independent review. This [design decision](decisions/0012-runtime-receipts.md) explains the trust boundary.
 
 ### Approval and receipt fields
 
