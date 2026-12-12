@@ -285,3 +285,34 @@ fn plan_input_keys_keep_path_component_order() {
     let text = std::str::from_utf8(&output.get_output().stdout).unwrap();
     assert!(text.find("a/package.json").unwrap() < text.find("a-b/package.json").unwrap());
 }
+
+#[test]
+fn branch_handoff_checks_platform_before_accessing_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    for provider in ["github", "gitlab"] {
+        for option in ["--stage-branch", "--resume-branch"] {
+            let command = if cfg!(unix) { "preview" } else { "publish" };
+            let output = cargo_bin_cmd!("upkeep")
+                .current_dir(dir.path())
+                .args([
+                    &format!("{provider}-{command}"),
+                    option,
+                    "receipt",
+                    "--report",
+                    "missing-report",
+                    "--patch",
+                    "missing-patch",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(5));
+            let expected = if cfg!(unix) {
+                "branch handoff requires publication"
+            } else {
+                "branch handoff requires Unix directory synchronization"
+            };
+            assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+        }
+    }
+    assert!(tree_paths(dir.path()).is_empty());
+}

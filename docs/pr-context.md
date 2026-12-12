@@ -22,23 +22,33 @@ Rendering runs offline. The preparation section reports the patch digest match a
 
 ## Match public npm releases offline
 
-If npm supplies a repository but no usable changelog, pass a trusted GitHub Releases snapshot to `plan` or `monitor`. For example, collect recent published releases for an approved repository on a trusted runner with the GitHub CLI. Keep this file outside the target checkout.
+For public npm updates, collect evidence on a trusted runner. Choose approved public repositories and changelog paths explicitly. Never build this list from a checkout, package metadata or private feed. Collection reads no project configuration, manifests or registry credentials. Neither planning nor rendering sends requests to GitHub for these links.
 
 ```sh
 evidence=$(mktemp -d)
-gh api 'repos/npm/node-semver/releases?per_page=100' \
-  --jq '[.[] | select(.draft == false) | {tag_name, html_url, draft, prerelease}]' \
-  > "$evidence/releases.json"
+upkeep collect-releases --repository npm/node-semver \
+  --changelog npm/node-semver/CHANGELOG.md > "$evidence/releases.json"
 upkeep plan --github-releases "$evidence/releases.json" --format json > "$evidence/plan.json"
 ```
 
-Combine multiple approved responses with `jq -s 'add' first.json second.json`. Cache snapshots, stop collecting on rate limits and retain the original input with the plan. Avoid passing repository-controlled strings to an authenticated client. The example covers one page. Older or missing releases can leave links absent. An invalid snapshot or a file over 8 MiB stops planning. Omit the option to skip matching. Matching adds no network requests and also works with `--stdin`.
+Repeat either option for up to 64 sources. For trusted runners with TLS inspection, pass `--ca-bundle /absolute/path/to/runner.pem` to replace the bundled roots for this collection only. The file must be a regular PEM certificate bundle outside the target checkout (1 MiB maximum). Keep proxy settings under operator control. The anonymous GitHub API client uses TLS, disables redirects, reads at most 2 MiB per response, and allows ten seconds per request within a two-minute collection budget. Each repository requests its first 100 releases. For a changelog the collector first finds the last commit affecting that path, then reads the raw file at that exact commit. No embedded link is fetched. Approved paths use ASCII letters, numbers, underscores, dots and hyphens, with no relative path segments. A changelog must be named `CHANGELOG.md` at the upstream root or in the npm repository directory.
 
-Upkeep checks the target version's HTTPS GitHub repository against the exact release URL and tag in the snapshot. It accepts a single published, non-prerelease match for `1.2.3`, `v1.2.3` or `package@1.2.3`. With a repository directory, only the package-qualified form qualifies. Explicit valid changelogs take precedence. Private feeds never use these links. A match verifies the release reference within the supplied evidence. It cannot authenticate the snapshot, establish package ownership or guarantee that release text is present.
+HTTP 403, 429, a Retry-After header or an exhausted GitHub quota stops further requests. A partial collection exits 4 and still writes valid JSON. Inspect `rate_limited` and `unavailable`. Wait for the upstream quota to reset before resuming. Pass the previous file with `--cache` and repeat the same approved options to request only missing sources. Write to a **different file** to avoid shell truncation. Cached sources have no automatic expiration. Omit the cache to refresh. Keep the original with its plan outside the target checkout.
+
+```sh
+upkeep collect-releases --repository npm/node-semver \
+  --cache "$evidence/releases.json" --offline > "$evidence/filtered.json"
+```
+
+Offline collection never requests missing sources. It can also import a legacy array of GitHub Releases records, up to 100 per approved repository. Empty pages cannot be identified in a legacy array. Use the resulting snapshot or a legacy array with `plan` or `monitor` via `--github-releases`. The 8 MiB file limit applies. For fully offline planning supply recorded registry metadata via `--stdin` as well. Private feeds never match this evidence.
+
+A registry-supplied valid changelog URL takes precedence. Otherwise the target version must identify the same HTTPS GitHub repository. The matcher accepts a single published stable tag such as `1.2.3`, `v1.2.3` or `package@1.2.3`. Ambiguous tags produce no link. With no tag match, one exact heading in the approved changelog can supply a commit-pinned file link. The supported headings start with one to three hashes and a space, followed by a tag, optionally bracketed and optionally followed by a date as in `## [1.2.3] - 2026-01-31`. Release Please headings with a valid parenthesized date and a same-repository GitHub compare link ending in the exact version also qualify. Duplicate headings, arbitrary Markdown links and prose do not qualify. Only the package-qualified form qualifies for a repository member, and its changelog must match its declared directory. Collection stores up to 512 qualifying headings per file. It counts rejected published tags and unsupported numeric headings per source in `rejected`. These counts describe the source records, separately from absent metadata or links omitted for PR length.
+
+A match establishes a reference within trusted evidence. It does not authenticate the snapshot, establish package ownership, check the entire Markdown grammar or guarantee that release text is present.
 
 ## Large Azure groups
 
-Use `azure-preview` to see the exact Azure description. When the default group body exceeds 4,000 UTF-16 units, Azure groups entries by ecosystem, manifest, lockfile, declaration group and edit scope. Each package keeps its baseline, target and category. The renderer reserves space for the patch digest and advisory evidence before adding complete release links. It counts updates with no supplied link, rejected links and links omitted for length separately. If 28 of 30 updates have no link in the report, only the two supplied links can appear, regardless of available space. The [advisory findings limit](advisories.md) still applies.
+Use `azure-preview` to see the exact Azure description. When the default group body exceeds 4,000 UTF-16 units, Azure groups entries by ecosystem, manifest, lockfile, declaration group and edit scope. Each package keeps its baseline and target. A shared update category appears once in the group heading. Mixed categories stay on each row. When shortening “Release notes” to “Notes” makes every link fit, the renderer uses the shorter label. The renderer reserves space for the patch digest and advisory evidence before adding complete release links. It counts updates with no supplied link, rejected links and links omitted for length separately. If 28 of 30 updates have no link in the report, only the two supplied links can appear, regardless of available space. The [advisory findings limit](advisories.md) still applies.
 
 Use `render-pr` to inspect the full list of available release links offline. If the compact description still exceeds the Azure limit, reduce the update group or supply a shorter template. Azure rejects oversized custom descriptions before contacting the service.
 

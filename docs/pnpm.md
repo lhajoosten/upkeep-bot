@@ -15,12 +15,50 @@ upkeep pnpm-edit --manifest apps/web/package.json --package ms \
 
 These are independent previews. A catalog edit emits the updated workspace YAML and preserves every consumer reference. A direct edit emits only the updated package manifest. Never redirect stdout to the source file. Each operation requires an exact current pin and a newer exact registry version. Local links stay local. Inventory failures return 4. A rejected edit returns 5 without emitting partial output.
 
-After reviewing an edit, put the emitted file in its original location in an isolated copy. Regenerate the lock there with an approved pnpm binary and a prefilled store. Verify every importer with a frozen install and run the workspace tests in a trusted fixture.
+## Prepare a verified patch
+
+Use a clean checkout at the reviewed commit, a non-root Linux account with access to local Docker, and an operator-approved image containing pnpm 12.29.0, a POSIX shell and GNU diffutils. The root manifest must pin `"packageManager": "pnpm@12.29.0"`. Supply a separate, trusted, credential-free seed containing the store and registry metadata for every required version. No provider credentials are needed during preparation.
+
+From the workspace root, capture the inventory and Git revision before review. Protect these files from other writers. Set `IMAGE_ID` to the immutable local image ID and `SEED` to the seed directory.
 
 ```bash
-pnpm install --offline --lockfile-only --no-frozen-lockfile --ignore-scripts
-pnpm install --offline --frozen-lockfile --ignore-scripts
-upkeep pnpm-inventory --path .
+bundle=$(mktemp -d)
+git rev-parse HEAD > "$bundle/base"
+upkeep pnpm-inventory > "$bundle/inventory.json"
+# Review the inventory and approve an exact target.
+upkeep pnpm-prepare --inventory "$bundle/inventory.json" --base "$(cat "$bundle/base")" \
+  --manifest apps/web/package.json --package semver --from 7.7.1 --to 7.7.2 \
+  --resolver-image "$IMAGE_ID" --resolver-cache "$SEED" \
+  --output "$bundle/update.patch" > "$bundle/prepared.json"
+upkeep azure-preview --target /trusted/azure.json --report "$bundle/prepared.json" \
+  --patch "$bundle/update.patch"
 ```
 
-Use a disposable, network-isolated runner without provider credentials. Treat hooks, plugins and config as untrusted. Disabling lifecycle scripts alone does not isolate a project. Review lockfile changes across all affected packages. These explicit commands are separate from automatic npm planning and publication.
+Preparation checks the byte-exact inventory and revision before and after resolution. It stages regular committed files only, up to 512 inputs of at most 1 MiB each and 32 MiB total. It rejects workspace hooks, project registry configuration, alternate toolchain pins and unsupported workspace settings. The resolver has no network, receives read-only inputs and seed, and runs offline with scripts and pnpmfile hooks disabled. It regenerates the lockfile then verifies a frozen install in disposable storage. Only the lockfile can be exported from the resolver. Missing packages, unexpected edits or mismatched importer resolutions abort preparation. Refill an incomplete seed in a separate trusted job and retry with a new output path.
+
+The report records the base revision, image ID, selected update, every importer digest and the patch digest. Review both changed files, including transitive lock changes. A shared catalog has one owner regardless of the consumer selected. There is no automatic registry discovery, policy selection or grouping here. Azure rollout controls classify the candidate as npm.
+
+Use [Azure delivery controls](azure-delivery.md) with the same checkout, report and patch. The report contains hashes only, so the runner needs Git and access to the recorded commit. The artifact-only container example requires embedded file contents and cannot consume this report. For an authorized draft, set the target rollout to publish and use `azure-publish` with the same arguments and runner identity. Repeat that command with unchanged evidence to reconcile the same draft. Keep publication credentials out of the resolver job.
+
+## Reproduce the offline rehearsal
+
+On a trusted, network-enabled seed builder with the approved pnpm 12.29.0 executable on PATH, populate the public packages for the fixture. The store and metadata cache must use the same pnpm version and platform as the resolver.
+
+```bash
+SEED=$(mktemp -d)
+(
+  cd "$SEED" || exit 1
+  export HOME="$SEED" XDG_CACHE_HOME="$SEED/cache"
+  pnpm store add --store-dir="$SEED/store" --registry=https://registry.npmjs.org/ \
+    semver@7.7.1 semver@7.7.2 picocolors@1.1.0 picocolors@1.1.1 ms@2.1.2 ms@2.1.3
+)
+```
+
+For the fixture, use a local Node 24 Linux image with the approved standalone pnpm executable at `/usr/local/bin/pnpm`. Record the immutable base image digest and verify the npm archive integrity before copying the executable. From the Upkeep source tree, run the following against the approved image.
+
+```bash
+cargo build --locked
+python3 -B scripts/check-pnpm-preparation.py target/debug/upkeep "$IMAGE_ID" "$SEED"
+```
+
+The rehearsal copies the trusted fixture into temporary Git checkouts. It rejects hooks, stale input and an incomplete store. It independently applies each patch, installs offline, exercises runtime imports across two local links and verifies the default, named and direct versions. Only the rehearsal executes JavaScript against the trusted fixture. The loopback Azure service checks report-only behavior, an interrupted create, recovery and an unchanged draft ID and source head on retry. It never contacts Azure.
