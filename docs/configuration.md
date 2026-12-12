@@ -66,6 +66,24 @@ For exact pins the planner reports the highest eligible candidate in each update
 
 Under `updates.groups`, give each rule a name, an `ecosystem` of `npm` or `python`, and a nonempty list of `packages`. Optional `exclude` patterns remove package names. Optional `manifests` patterns restrict the repository-relative path. A pattern is literal text with at most one `*`, matching zero or more characters including slashes. Rules apply to proposed updates after category and package policy. Overlapping rules produce an incomplete preview with all matching names.
 
+Grouping is opt-in. Omitting `updates.groups` or setting it to `{}` keeps proposals individual. Setting `managers: []` disables discovery entirely. An exclusion removes a package from that group and leaves its individual policy in effect.
+
+```yaml
+version: 1
+managers: [python]
+updates:
+  groups:
+    tools:
+      ecosystem: python
+      packages: ['w*']
+      exclude: [wrench]
+      manifests: ['b/*']
+```
+
+Here, a proposed `widget` update in `b/pyproject.toml` joins `tools`. A `wrench` update in the same manifest and a `widget` update in `a/pyproject.toml` remain individual. Run [preparation](preparation.md) with `--update-group tools` and the same configuration used to create the plan. A changed rule requires a fresh plan. Ambiguous group membership makes the plan incomplete and prevents patch creation.
+
+[Azure publication](azure-delivery.md) requires its own opt-in. In the target descriptor, `"rollout": {"mode": "publish", "groups": ["tools"], "ecosystems": ["python"]}` allows this group to pass the rollout filter. An empty rollout group list excludes every candidate. Use `azure-preview` to check eligibility without writing.
+
 ## Package exceptions
 
 Each named entry under `exceptions` requires an ecosystem, an exact package name, a reason and one of `block`, `pin` or `defer`. Use an optional repository-relative manifest path to limit a rule to one project. Python names are normalized. An optional timestamp expires the rule at that instant. Both planning and advisory assessment accept `--as-of` for replay.

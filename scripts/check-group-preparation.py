@@ -173,6 +173,98 @@ def inspect_azure(delivery, target, source, base, repo):
             thread.join()
 
 
+def group_plan(cli, repo, config, catalog, expected=0):
+    command = [cli, "plan", "--stdin", "--config", config, "--format", "json",
+               "--as-of", "2025-01-01T00:00:00Z"]
+    result = subprocess.run(command, cwd=repo, input=json.dumps(catalog),
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == expected, result.stderr
+    plan = json.loads(result.stdout)
+    assert plan["complete"] == (expected == 0)
+    return plan
+
+
+def check_ungrouped(cli, repo, config, catalog, plan_path, prepare, patch):
+    disabled = "managers: []\nupdates: {groups: {tools: {ecosystem: python, packages: ['*']}}}"
+    for settings, expected in [("", 3), ("updates: {groups: {}}", 3), (disabled, 0)]:
+        config.write_text(f"version: 1\n{settings}\n")
+        plan = group_plan(cli, repo, config, catalog)
+        proposals = [e for e in plan["entries"] if e.get("policy") == "propose"]
+        assert len(proposals) == expected
+        assert all(not e["matched_groups"] for e in proposals)
+        plan_path.write_text(json.dumps(plan))
+        expect_blocked(prepare, repo, patch, "selected change missing")
+
+
+def check_group_matrix(cli, repo, catalog, image, cache, root):
+    config = root / "matrix.yaml"
+    plan_path = root / "matrix.json"
+    patch = root / "matrix.patch"
+    prepare = [cli, "prepare", "--config", config, "--plan", plan_path,
+               "--update-group", "tools", "--resolver-image", image,
+               "--resolver-cache", cache, "--output", patch, "--report"]
+    check_ungrouped(cli, repo, config, catalog, plan_path, prepare, patch)
+    scoped = """version: 1
+managers: [python]
+updates:
+  groups:
+    tools:
+      ecosystem: python
+      packages: ['w*']
+      exclude: [wrench]
+      manifests: ['b/*']
+"""
+    config.write_text(scoped + "    overlap: {ecosystem: python, packages: [widget]}\n")
+    ambiguous = group_plan(cli, repo, config, catalog, expected=4)
+    assert any(e["matched_groups"] == ["overlap", "tools"] for e in ambiguous["entries"])
+    plan_path.write_text(json.dumps(ambiguous))
+    expect_blocked(prepare, repo, patch, "complete plan")
+
+    config.write_text(scoped)
+    selected = group_plan(cli, repo, config, catalog)
+    proposals = [e for e in selected["entries"] if e.get("policy") == "propose"]
+    assert [(e["declaration"]["manifest"], e["declaration"]["name"], e["matched_groups"])
+            for e in proposals] == [
+        ("a/pyproject.toml", "widget", []),
+        ("b/pyproject.toml", "widget", ["tools"]),
+        ("b/pyproject.toml", "wrench", []),
+    ]
+    plan_path.write_text(json.dumps(selected))
+    config.write_text(scoped.replace("exclude: [wrench]", "exclude: []"))
+    expect_blocked(prepare, repo, patch, "configuration changed")
+    config.write_text(scoped)
+    # The cache still lacks wrench 1.0.1. Only the scoped lockfile update can succeed.
+    report = json.loads(run(*prepare, cwd=repo))
+    assert report["update_group"] == "tools" and len(report["updates"]) == 1
+    assert report["updates"][0]["lockfile_only"]
+    assert set(report["files"]) == {"b/pyproject.toml", "b/uv.lock"}
+    run("git", "apply", "--check", patch, cwd=repo)
+    assert run("git", "apply", "--numstat", patch, cwd=repo).strip().split("\t")[2:] == ["b/uv.lock"]
+    assert not run("git", "status", "--porcelain", cwd=repo)
+
+
+def expect_blocked(command, repo, patch, reason):
+    result = subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 5 and reason in result.stderr, result.stderr
+    assert not result.stdout and not patch.exists()
+
+
+def check_group_rollout(delivery, target, repo, path, branch):
+    for rollout, reason in [
+        ({"mode": "report_only"}, "report_only"),
+        ({"mode": "publish", "groups": []}, "group_excluded"),
+        ({"mode": "publish", "groups": ["other"]}, "group_excluded"),
+        ({"mode": "publish", "groups": ["tools"], "ecosystems": ["npm"]}, "ecosystem_excluded"),
+        ({"mode": "publish", "groups": ["tools"], "ecosystems": ["python"]}, None),
+    ]:
+        path.write_text(json.dumps({**target, "rollout": rollout}))
+        preview = json.loads(run(*delivery, cwd=repo))
+        assert preview["pull_request"]["sourceRefName"] == branch
+        assert preview["mode"] == "dry_run" and preview["reason"] == reason
+        assert preview["publication"] == ("deferred" if reason else "eligible")
+    path.write_text(json.dumps(target))
+
+
 def rehearse(cli, image, root, delivery_image=None):
     cache = root / "cache"
     index = cache / "index"
@@ -208,6 +300,7 @@ def rehearse(cli, image, root, delivery_image=None):
     prepare = [cli, "prepare", "--plan", plan, "--update-group", "tools", "--resolver-image", image,
                "--resolver-cache", cache, "--output", output]
     wheel(index, "widget", "1.0.1")
+    check_group_matrix(cli, repo, catalog, image, cache, root)
     failed = subprocess.run(prepare, cwd=repo, capture_output=True, text=True)
     assert failed.returncode == 5 and "isolated resolution failed" in failed.stderr, failed.stderr
     assert not output.exists() and not run("git", "status", "--porcelain", cwd=repo)
@@ -241,6 +334,9 @@ def rehearse(cli, image, root, delivery_image=None):
     assert request["pull_request"]["isDraft"] and request["pull_request"]["targetRefName"] == "refs/heads/main"
     branch = request["pull_request"]["sourceRefName"]
     assert branch.startswith("refs/heads/upkeep/")
+    assert request["publication"] == "deferred"
+    assert request["reason"] == "report_only"
+    check_group_rollout(delivery, target, repo, azure_target, branch)
     inspect_azure(delivery, target, branch, request["expected_base"], repo)
     if delivery_image:
         from runpy import run_path
