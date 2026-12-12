@@ -1,5 +1,7 @@
 # Configuration
 
+Run `upkeep init` or copy the [starter configuration](../examples/upkeep.example.yaml) to `upkeep.yaml` in the repository root.
+
 ```yaml
 version: 1
 managers:

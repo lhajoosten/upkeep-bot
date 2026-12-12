@@ -36,6 +36,29 @@ For example, if `parser` depends on `decoder` through `^1.0.0`, a finding on the
 
 Use a registry-backed plan for preparation. Recorded stdin metadata and configured update groups yield report-only transitive candidates. The host checks approved feed routes and refetches publication metadata for the graph, including public packages. The selected publication must still match its planned digest. The host verifies the original graph and seeds only the child's version, tarball URL and SHA-512 integrity in an isolated lockfile. Offline npm may reuse lock metadata without inspecting a new package. Upkeep therefore rejects installation hooks, binaries, engine or platform requirements, license changes and other unsupported version-specific metadata on either publication. Offline npm must then accept that exact graph. An unexpected change or missing evidence stops preparation before delivery. The scanner then checks both snapshots as described below.
 
+### Rehearse a transitive fix with Trivy
+
+Use an isolated test repository. The fixture intentionally starts at a vulnerable version. From the Upkeep source tree, generate three files under a new directory.
+
+```sh
+work=$(mktemp -d)
+python3 -B scripts/rehearse_transitive_npm.py fixture "$work/hosted"
+```
+
+The only direct dependency is `lodash-deep@2.0.0`, which accepts `lodash >=3.7.0`. The v3 lockfile resolves that child at `4.17.23`. The policy permits `4.18.1` and skips `4.18.0`. The fixture uses recorded publication fields from [lodash](https://registry.npmjs.org/lodash) and [lodash-deep](https://registry.npmjs.org/lodash-deep), including the exact tarball URLs, SHA-512 integrity values and release times. It contains no package archives.
+
+For Azure Pipelines, put the generated files in the root of a disposable fixture repository. Add that repository's own `.upkeep/azure.json` descriptor. Run the [scheduled producer](../examples/azure-pipelines/prepare-entrypoint.sh) with advisory mode enabled, a creation budget of one and trusted pinned images. The hosted case uses the public npm registry. Verify one draft changes only `package-lock.json`. Replay the same artifact and check that the draft ID and head stay unchanged.
+
+For local verification use the same scanner and npm resolver image IDs described below. Start with a new output directory. This command uses loopback registry recordings, offline Docker containers and a local Azure preview. It never publishes.
+
+```sh
+python3 -B scripts/rehearse_transitive_npm.py replay "$work/replay" \
+  --cli target/release/upkeep --scanner-image "$SCANNER_IMAGE_ID" \
+  --resolver-image "$RESOLVER_IMAGE_ID"
+```
+
+The check compares `before.json`, `monitor.json`, the preparation receipt under `artifact/`, `preview.json` and an independent `after.json` scan of the applied patch. Expect both packages in both scans. With Trivy 0.77.0 and database schema 2 updated 2026-12-12 07:06 UTC, the baseline reports CVE-2026-4800 fixed in 4.18.0 and CVE-2026-2950 fixed in 4.18.1. The receipt claims only the exact 4.18.1 fix. Both findings disappear on rescan. A changed advisory set fails the rehearsal. Retain the scanner image digest with the evidence and investigate any database changes before updating expectations.
+
 ## Verify a proposed remediation
 
 An advisory plan requires a trusted local scanner image in addition to the resolver image. Supply its immutable Docker image ID. The scanner image contains the Trivy executable at `/usr/local/bin/trivy` and its readable vulnerability database and metadata at `/cache/db`. Build or refresh that image in your trusted tooling environment. The image ID identifies both the scanner and the database used for this preparation.
