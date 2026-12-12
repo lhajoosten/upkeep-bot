@@ -65,12 +65,11 @@ pub fn constrain_python(
     Ok(edited)
 }
 
-pub(super) fn replacement(
-    contents: &str,
+fn validated_baseline(
     dep: &Dependency,
     baseline: &str,
     target: &str,
-) -> Result<(Range<usize>, String), EditError> {
+) -> Result<Version, EditError> {
     let req: Requirement = dep.requirement.parse().map_err(|_| EditError::Invalid)?;
     if req.name.as_ref() != dep.name {
         return Err(EditError::Stale);
@@ -88,6 +87,16 @@ pub(super) fn replacement(
     {
         return Err(EditError::Version);
     }
+    Ok(old)
+}
+
+pub(super) fn replacement(
+    contents: &str,
+    dep: &Dependency,
+    baseline: &str,
+    target: &str,
+) -> Result<(Range<usize>, String), EditError> {
+    let old = validated_baseline(dep, baseline, target)?;
     let item_span = declaration_span(contents, dep)?;
     let raw = contents.get(item_span.clone()).ok_or(EditError::Invalid)?;
     let requirement = raw.split(';').next().ok_or(EditError::Invalid)?;
