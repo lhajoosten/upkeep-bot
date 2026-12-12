@@ -69,18 +69,25 @@ fn encoded(s: &str) -> String {
     }
     result
 }
-pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
-    if args.replay_git.is_some() != (publish && args.replay_port.is_some()) {
-        return Err(Failure::new(
-            5,
-            "local Git transport requires publication replay",
-        ));
+impl Args {
+    fn validate_replay(&self, publish: bool) -> Result<(), Failure> {
+        if self.replay_git.is_some() != (publish && self.replay_port.is_some()) {
+            return Err(Failure::new(
+                5,
+                "local Git transport requires publication replay",
+            ));
+        }
+        if self.replay_port.is_some() && !self.inspect && !publish {
+            return Err(Failure::new(5, "replay requires remote inspection"));
+        }
+        Ok(())
     }
-    if args.replay_port.is_some() && !args.inspect && !publish {
-        return Err(Failure::new(5, "replay requires remote inspection"));
-    }
+}
+
+fn read_target(args: &Args) -> Result<Target, Failure> {
     let target_path = args
         .target
+        .clone()
         .unwrap_or_else(|| args.path.join(".upkeep/gitlab.json"));
     let target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid GitLab delivery target"))?;
@@ -100,18 +107,10 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             "GitLab delivery does not support max_active_prs",
         ));
     }
-    let (report, title, body) = pr_context::render(&args.evidence, None)?;
-    if !sha(&report.base_revision) {
-        return Err(Failure::new(5, "GitLab requires a SHA-1 base commit"));
-    }
-    let embedded = delivery_files::embedded(&report)?;
-    let changes = delivery_files::apply(&args.path, &report, &args.evidence.patch)?;
-    if embedded.is_some_and(|files| files != changes) {
-        return Err(Failure::new(
-            5,
-            "embedded delivery content differs from verified patch",
-        ));
-    }
+    Ok(target)
+}
+
+fn source_branch(target: &Target, report: &pr_context::Prepared) -> Result<String, Failure> {
     let identity = match (&report.update_group, &report.updates[..]) {
         (Some(name), _) => serde_json::json!(["group", name]),
         (None, [m]) => serde_json::json!([
@@ -124,13 +123,39 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         _ => return Err(Failure::new(5, "invalid update identity")),
     };
     let key = serde_json::to_vec(&(
-        &target,
+        target,
         &identity,
         &report.base_revision,
         &report.patch_sha256,
     ))
     .map_err(|_| Failure::new(5, "invalid target identity"))?;
-    let source = format!("upkeep/{}", &digest_bytes(&key)[..32]);
+    Ok(format!("upkeep/{}", &digest_bytes(&key)[..32]))
+}
+
+fn verified_changes(
+    args: &Args,
+    report: &pr_context::Prepared,
+) -> Result<std::collections::BTreeMap<PathBuf, String>, Failure> {
+    if !sha(&report.base_revision) {
+        return Err(Failure::new(5, "GitLab requires a SHA-1 base commit"));
+    }
+    let embedded = delivery_files::embedded(report)?;
+    let changes = delivery_files::apply(&args.path, report, &args.evidence.patch)?;
+    if embedded.is_some_and(|files| files != changes) {
+        return Err(Failure::new(
+            5,
+            "embedded delivery content differs from verified patch",
+        ));
+    }
+    Ok(changes)
+}
+
+pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
+    args.validate_replay(publish)?;
+    let target = read_target(&args)?;
+    let (report, title, body) = pr_context::render(&args.evidence, None)?;
+    let changes = verified_changes(&args, &report)?;
+    let source = source_branch(&target, &report)?;
     let deferral = target.rollout.deferral(
         report.update_group.as_deref(),
         report
@@ -162,8 +187,12 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         None
     };
     let output = serde_json::json!({"mode":if publish { "publish" } else { "dry_run" }, "publication":if deferral.is_some() { "deferred" } else { "eligible" }, "reason":deferral, "target":target, "expected_base":report.base_revision, "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(), "merge_request":{"source_branch":source,"target_branch":target.branch,"title":format!("Draft: {title}"),"description":body,"draft":true}, "observation":observation});
+    write_preview(&output)
+}
+
+fn write_preview(output: &serde_json::Value) -> Result<(), Failure> {
     let mut out = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut out, &output)
+    serde_json::to_writer_pretty(&mut out, output)
         .map_err(|_| Failure::new(1, "cannot write GitLab preview"))?;
     writeln!(out).map_err(|_| Failure::new(1, "cannot write GitLab preview"))
 }
@@ -201,6 +230,20 @@ struct MergeRequest {
     target_branch: String,
     sha: String,
 }
+impl MergeRequest {
+    fn matches(&self, target: &Target, source: &str, head: Option<&Branch>) -> bool {
+        self.iid > 0
+            && self.state == "opened"
+            && self.author.id == target.bot_id
+            && self.source_project_id == target.project_id
+            && self.target_project_id == target.project_id
+            && self.source_branch == source
+            && self.target_branch == target.branch
+            && sha(&self.sha)
+            && head.is_some_and(|h| h.commit.id.eq_ignore_ascii_case(&self.sha))
+    }
+}
+
 impl Remote {
     fn new(target: &Target, port: Option<u16>) -> Result<Self, Failure> {
         let (origin, token) = match port {
@@ -306,12 +349,44 @@ impl Remote {
         }
         Ok(branch)
     }
-    fn observe(
+    fn open_request(
         &self,
         target: &Target,
         source: &str,
-        expected: &str,
-    ) -> Result<serde_json::Value, Failure> {
+        head: Option<&Branch>,
+    ) -> Result<Option<u64>, Failure> {
+        let requests: Vec<MergeRequest> = self.required(
+            "/merge_requests",
+            &[
+                ("state", "opened"),
+                ("source_branch", source),
+                ("target_branch", &target.branch),
+                ("per_page", "100"),
+            ],
+        )?;
+        let iid = match &requests[..] {
+            [] => None,
+            [m] if m.matches(target, source, head) => Some(m.iid),
+            _ => {
+                return Err(Failure::new(
+                    5,
+                    "conflicting or foreign GitLab merge request state",
+                ));
+            }
+        };
+        if let Some(iid) = iid {
+            let current: MergeRequest = self.required(&format!("/merge_requests/{iid}"), &[])?;
+            if current.iid != iid || !current.matches(target, source, head) {
+                return Err(Failure::new(
+                    5,
+                    "GitLab merge request moved during inspection",
+                ));
+            }
+        }
+        Ok(iid)
+    }
+
+    fn verify_target(&self, target: &Target, expected: &str) -> Result<Branch, Failure> {
         let project: Project = self.required("", &[])?;
         if project.id != target.project_id || project.path_with_namespace != target.project_path {
             return Err(Failure::new(
@@ -328,48 +403,18 @@ impl Remote {
                 "GitLab base advanced; regenerate the plan and patch",
             ));
         }
+        Ok(base)
+    }
+
+    fn observe(
+        &self,
+        target: &Target,
+        source: &str,
+        expected: &str,
+    ) -> Result<serde_json::Value, Failure> {
+        let base = self.verify_target(target, expected)?;
         let head = self.branch(source)?;
-        let requests: Vec<MergeRequest> = self.required(
-            "/merge_requests",
-            &[
-                ("state", "opened"),
-                ("source_branch", source),
-                ("target_branch", &target.branch),
-                ("per_page", "100"),
-            ],
-        )?;
-        let valid = |m: &MergeRequest| {
-            m.iid > 0
-                && m.state == "opened"
-                && m.author.id == target.bot_id
-                && m.source_project_id == target.project_id
-                && m.target_project_id == target.project_id
-                && m.source_branch == source
-                && m.target_branch == target.branch
-                && sha(&m.sha)
-                && head
-                    .as_ref()
-                    .is_some_and(|h| h.commit.id.eq_ignore_ascii_case(&m.sha))
-        };
-        let iid = match &requests[..] {
-            [] => None,
-            [m] if valid(m) => Some(m.iid),
-            _ => {
-                return Err(Failure::new(
-                    5,
-                    "conflicting or foreign GitLab merge request state",
-                ));
-            }
-        };
-        if let Some(iid) = iid {
-            let current: MergeRequest = self.required(&format!("/merge_requests/{iid}"), &[])?;
-            if current.iid != iid || !valid(&current) {
-                return Err(Failure::new(
-                    5,
-                    "GitLab merge request moved during inspection",
-                ));
-            }
-        }
+        let iid = self.open_request(target, source, head.as_ref())?;
         let base_after = self.branch(&target.branch)?;
         if !base_after
             .as_ref()
