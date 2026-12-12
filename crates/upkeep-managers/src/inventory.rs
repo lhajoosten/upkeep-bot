@@ -1,6 +1,7 @@
 //! Offline resolution inventory for supported package-manager lockfiles.
 use super::{MAX_RECORDS, ScanError, ScanOptions, read_manifest, scan_directory};
 
+use cap_std::fs::Dir;
 use node_semver::{Range, Version};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io, path::Path};
@@ -94,61 +95,8 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         } else {
             "package-lock.json"
         });
-        let other_formats: &[&str] = if python {
-            &["poetry.lock", "pdm.lock", "pylock.toml"]
-        } else {
-            &[
-                "npm-shrinkwrap.json",
-                "yarn.lock",
-                "pnpm-lock.yaml",
-                "bun.lock",
-                "bun.lockb",
-            ]
-        };
-        let mut conflict = false;
-        for file in other_formats {
-            let adjacent = manifest.with_file_name(file);
-            match root.symlink_metadata(&adjacent) {
-                Ok(_) => {
-                    conflict = true;
-                    note(issue(
-                        &adjacent,
-                        DiagnosticCode::Unsupported,
-                        "unsupported or competing lockfile; resolution owner is unverified",
-                    ));
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    conflict = true;
-                    note(issue(
-                        &adjacent,
-                        DiagnosticCode::Filesystem,
-                        "cannot inspect possible lockfile",
-                    ));
-                }
-            }
-        }
-        if conflict {
+        if !inspect_lockfile(&root, manifest, &lockfile, python, &mut note) {
             continue;
-        }
-        match root.symlink_metadata(&lockfile) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                note(issue(
-                    manifest,
-                    DiagnosticCode::MissingLockfile,
-                    "no supported adjacent lockfile; resolution ownership unresolved",
-                ));
-                continue;
-            }
-            Err(_) => {
-                note(issue(
-                    &lockfile,
-                    DiagnosticCode::Filesystem,
-                    "cannot inspect lockfile",
-                ));
-                continue;
-            }
-            Ok(_) => {}
         }
         result.lockfiles.push(lockfile.clone());
         let deps = result
@@ -188,6 +136,72 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
     Ok(result)
 }
 
+fn inspect_lockfile(
+    root: &Dir,
+    manifest: &Path,
+    lockfile: &Path,
+    python: bool,
+    note: &mut impl FnMut(Diagnostic),
+) -> bool {
+    let other_formats: &[&str] = if python {
+        &["poetry.lock", "pdm.lock", "pylock.toml"]
+    } else {
+        &[
+            "npm-shrinkwrap.json",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "bun.lock",
+            "bun.lockb",
+        ]
+    };
+    let mut conflict = false;
+    for file in other_formats {
+        let adjacent = manifest.with_file_name(file);
+        match root.symlink_metadata(&adjacent) {
+            Ok(_) => {
+                conflict = true;
+                note(issue(
+                    &adjacent,
+                    DiagnosticCode::Unsupported,
+                    "unsupported or competing lockfile; resolution owner is unverified",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                conflict = true;
+                note(issue(
+                    &adjacent,
+                    DiagnosticCode::Filesystem,
+                    "cannot inspect possible lockfile",
+                ));
+            }
+        }
+    }
+    if conflict {
+        return false;
+    }
+    match root.symlink_metadata(lockfile) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            note(issue(
+                manifest,
+                DiagnosticCode::MissingLockfile,
+                "no supported adjacent lockfile; resolution ownership unresolved",
+            ));
+            return false;
+        }
+        Err(_) => {
+            note(issue(
+                lockfile,
+                DiagnosticCode::Filesystem,
+                "cannot inspect lockfile",
+            ));
+            return false;
+        }
+        Ok(_) => {}
+    }
+    true
+}
+
 fn parse(
     path: &Path,
     body: &str,
@@ -195,6 +209,43 @@ fn parse(
     deps: &[&Dependency],
     remaining: usize,
 ) -> Result<Vec<ResolvedPackage>, Diagnostic> {
+    let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
+    let (owner, lock) = read_lock(path, body, remaining)?;
+    verify_owner(path, &owner, manifest_body)?;
+    let mut direct = direct_dependencies(path, &owner, &lock, deps)?;
+    let mut records = Vec::new();
+    for (location, package) in lock.packages {
+        let name = installation_name(path, &location, &package)?;
+        let version = package
+            .version
+            .ok_or_else(|| invalid("installed package has no exact version"))?;
+        let parsed =
+            Version::parse(&version).map_err(|_| invalid("invalid installed npm version"))?;
+        let declarations = direct.remove(&location).unwrap_or_default();
+        for dep in &declarations {
+            let range = Range::parse(dep.constraint.as_deref().unwrap_or("*"))
+                .map_err(|_| invalid("invalid npm constraint"))?;
+            if !parsed.satisfies(&range) {
+                return Err(invalid("locked version does not satisfy declaration"));
+            }
+        }
+        records.push(ResolvedPackage {
+            lockfile: path.to_owned(),
+            name: name.to_owned(),
+            location,
+            version,
+            declarations,
+        });
+    }
+    if !direct.is_empty() {
+        return Err(invalid(
+            "declared dependency missing from lockfile packages",
+        ));
+    }
+    Ok(records)
+}
+
+fn read_lock(path: &Path, body: &str, remaining: usize) -> Result<(Package, Lock), Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
     #[derive(Deserialize)]
     struct LockVersion {
@@ -222,6 +273,11 @@ fn parse(
             "resolved package record limit exceeded",
         ));
     }
+    Ok((owner, lock))
+}
+
+fn verify_owner(path: &Path, owner: &Package, manifest_body: &str) -> Result<(), Diagnostic> {
+    let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
     let manifest: serde_json::Value =
         serde_json::from_str(manifest_body).map_err(|_| invalid("invalid npm manifest"))?;
     for key in ["name", "version"] {
@@ -243,6 +299,17 @@ fn parse(
             "lockfile optional peer metadata differs from manifest",
         ));
     }
+    Ok(())
+}
+
+fn direct_dependencies(
+    path: &Path,
+    owner: &Package,
+    lock: &Lock,
+    deps: &[&Dependency],
+) -> Result<BTreeMap<String, Vec<Dependency>>, Diagnostic> {
+    let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
+    let peer_meta = owner.fields.get("peerDependenciesMeta");
     let optional: std::collections::BTreeSet<_> = deps
         .iter()
         .filter(|d| d.group == "optionalDependencies")
@@ -296,69 +363,50 @@ fn parse(
             .or_default()
             .push(dep.clone());
     }
-    let mut records = Vec::new();
-    for (location, package) in lock.packages {
-        if package.link || !location.starts_with("node_modules/") {
-            return Err(issue(
-                path,
-                DiagnosticCode::Unsupported,
-                "workspace and linked records require separate ownership verification",
-            ));
-        }
-        if let Some(source) = package.fields.get("resolved")
-            && !source
-                .as_str()
-                .is_some_and(|s| s.starts_with("https://") || s.starts_with("http://"))
-        {
-            return Err(issue(
-                path,
-                DiagnosticCode::Unsupported,
-                "non-registry npm package source",
-            ));
-        }
-        let chain = location
-            .strip_prefix("node_modules/")
-            .ok_or_else(|| invalid("invalid installation path"))?
-            .split("/node_modules/");
-        let mut name = "";
-        for part in chain {
-            if !super::npm::valid_name(part) {
-                return Err(invalid("invalid installation path"));
-            }
-            name = part;
-        }
-        if package.name.as_deref().is_some_and(|n| n != name) {
-            return Err(issue(
-                path,
-                DiagnosticCode::Unsupported,
-                "invalid or aliased installation identity",
-            ));
-        }
-        let version = package
-            .version
-            .ok_or_else(|| invalid("installed package has no exact version"))?;
-        let parsed =
-            Version::parse(&version).map_err(|_| invalid("invalid installed npm version"))?;
-        let declarations = direct.remove(&location).unwrap_or_default();
-        for dep in &declarations {
-            let range = Range::parse(dep.constraint.as_deref().unwrap_or("*"))
-                .map_err(|_| invalid("invalid npm constraint"))?;
-            if !parsed.satisfies(&range) {
-                return Err(invalid("locked version does not satisfy declaration"));
-            }
-        }
-        records.push(ResolvedPackage {
-            lockfile: path.to_owned(),
-            name: name.to_owned(),
-            location,
-            version,
-            declarations,
-        });
-    }
-    if !direct.is_empty() {
-        return Err(invalid(
-            "declared dependency missing from lockfile packages",
+    Ok(direct)
+}
+
+fn installation_name<'a>(
+    path: &Path,
+    location: &'a str,
+    package: &Package,
+) -> Result<&'a str, Diagnostic> {
+    let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
+    if package.link || !location.starts_with("node_modules/") {
+        return Err(issue(
+            path,
+            DiagnosticCode::Unsupported,
+            "workspace and linked records require separate ownership verification",
         ));
     }
-    Ok(records)
+    if let Some(source) = package.fields.get("resolved")
+        && !source
+            .as_str()
+            .is_some_and(|s| s.starts_with("https://") || s.starts_with("http://"))
+    {
+        return Err(issue(
+            path,
+            DiagnosticCode::Unsupported,
+            "non-registry npm package source",
+        ));
+    }
+    let chain = location
+        .strip_prefix("node_modules/")
+        .ok_or_else(|| invalid("invalid installation path"))?
+        .split("/node_modules/");
+    let mut name = "";
+    for part in chain {
+        if !super::npm::valid_name(part) {
+            return Err(invalid("invalid installation path"));
+        }
+        name = part;
+    }
+    if package.name.as_deref().is_some_and(|n| n != name) {
+        return Err(issue(
+            path,
+            DiagnosticCode::Unsupported,
+            "invalid or aliased installation identity",
+        ));
+    }
+    Ok(name)
 }
