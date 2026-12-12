@@ -9,13 +9,18 @@ yq -o=json '.' "$consumer" | jq -e '
   .resources.pipelines == [{
     pipeline:"monitoring",source:"upkeep-monitor",branch:"refs/heads/main",
     trigger:{branches:{include:["refs/heads/main"]}}}] and
-  (.steps | length == 4) and .steps[0].checkout == "none" and .steps[1].download == "monitoring" and
+  (.steps | length == 5) and .steps[0].checkout == "none" and .steps[1].download == "monitoring" and
+  .steps[2].env.BUILD_READ_TOKEN == "$(System.AccessToken)" and
+  .steps[2].env.PRODUCER_ID == "$(resources.pipeline.monitoring.pipelineID)" and
   .steps[2].env.PRODUCER_RUN == "$(resources.pipeline.monitoring.runID)" and
-  .steps[2].env.PRODUCER_SHA == "$(resources.pipeline.monitoring.sourceCommit)" and
-  .steps[2].env.PRODUCER_BRANCH == "$(resources.pipeline.monitoring.sourceBranch)" and
-  .steps[2].env.DOWNLOAD == "$(Pipeline.Workspace)/monitoring" and
-  .steps[2].env.RECEIPT == .steps[3].publish and .steps[3].condition == "succeeded()" and
-  (.steps[2].bash | test("docker|cargo|rustc|UPKEEP_AZURE_TOKEN") | not)
+  .steps[3].env.VERIFIED_ATTEMPT == "$(UpkeepMonitorAttempt)" and
+  ([.. | strings | select(contains("System.AccessToken"))] | length == 1) and
+  .steps[3].env.PRODUCER_RUN == "$(resources.pipeline.monitoring.runID)" and
+  .steps[3].env.PRODUCER_SHA == "$(resources.pipeline.monitoring.sourceCommit)" and
+  .steps[3].env.PRODUCER_BRANCH == "$(resources.pipeline.monitoring.sourceBranch)" and
+  .steps[3].env.DOWNLOAD == "$(Pipeline.Workspace)/monitoring" and
+  .steps[3].env.RECEIPT == .steps[4].publish and .steps[4].condition == "succeeded()" and
+  (.steps[3].bash | test("docker|cargo|rustc|UPKEEP_AZURE_TOKEN") | not)
 ' >/dev/null
 
 # Neither side of the handoff should rebuild Upkeep on a cold hosted agent.
@@ -44,7 +49,7 @@ yq -o=json '.' "$manual" | jq -e --arg guard "$guard" '
 ' >/dev/null
 
 check="$fixture/consume.sh"
-yq -er '.steps[2].bash' "$consumer" > "$check"
+yq -er '.steps[3].bash' "$consumer" > "$check"
 export DOWNLOAD="$fixture/download" RECEIPT="$fixture/receipt"
 export PRODUCER_RUN=53 PRODUCER_BRANCH=refs/heads/main SOURCE_BRANCH=refs/heads/main
 export SOURCE_SHA PRODUCER_SHA REPOSITORY_ID UPKEEP_IMAGE
@@ -52,6 +57,8 @@ SOURCE_SHA=$(jq -er '.revision' "$fixture/healthy/runtime.json")
 PRODUCER_SHA=$SOURCE_SHA
 REPOSITORY_ID=$(jq -er '.repository' "$fixture/healthy/runtime.json")
 UPKEEP_IMAGE=$(jq -er '.image' "$fixture/healthy/runtime.json")
+bash scripts/check-monitor-producer.sh "$fixture/producer" "$consumer"
+export VERIFIED_ATTEMPT=2
 mkdir "$DOWNLOAD"
 cp -R "$fixture/healthy" "$DOWNLOAD/upkeep-monitor-2"
 bash "$check"
@@ -65,12 +72,17 @@ cmp "$fixture/receipt/receipt.json" "$RECEIPT/receipt.json"
 
 # A failed or incomplete newer attempt cannot silently reuse the earlier success.
 latest="$DOWNLOAD/upkeep-monitor-10"
-cp -R "$fixture/healthy" "$latest"
 RECEIPT="$fixture/rejected"
 reject() {
   if env "$@" bash "$check"; then echo "Unsafe handoff accepted" >&2; exit 1; fi
   [[ ! -e "$RECEIPT" ]]
 }
+# Only attempt 2 published. A retry failing before publication must not reuse it.
+reject VERIFIED_ATTEMPT=3
+reject VERIFIED_ATTEMPT=
+cp -R "$fixture/healthy" "$latest"
+reject  # Newer directory disagrees with Azure.
+VERIFIED_ATTEMPT=10
 reject PRODUCER_RUN=bad
 reject PRODUCER_SHA=1111111111111111111111111111111111111111
 reject PRODUCER_BRANCH=refs/heads/other
