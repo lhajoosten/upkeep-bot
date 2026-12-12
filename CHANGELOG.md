@@ -2,6 +2,19 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.7.0
+
+### ✨ Features
+
+- refresh a verified draft against an expected source head ([#174](https://github.com/lhajoosten/upkeep-bot/pull/174)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify private Python pins against the planned index ([#175](https://github.com/lhajoosten/upkeep-bot/pull/175)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- verify and reuse container digests across channels ([#173](https://github.com/lhajoosten/upkeep-bot/pull/173)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.6.0...v0.7.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.6.0...v0.7.0)
+
 ## v0.6.0
 
 ### ✨ Features
