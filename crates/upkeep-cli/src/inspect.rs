@@ -58,19 +58,7 @@ struct Row {
 }
 
 pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
-    let ecosystem = match args.registry {
-        Registry::Npm => "npm",
-        Registry::Pypi => "python",
-        Registry::Cargo => "cargo",
-    };
-    let name = if ecosystem == "python" {
-        args.package
-            .parse::<pep508_rs::PackageName>()
-            .map_err(|_| Failure::new(4, "invalid registry package name"))?
-            .to_string()
-    } else {
-        args.package.clone()
-    };
+    let (ecosystem, name) = package_identity(&args)?;
     let config = if ecosystem == "cargo" {
         None
     } else {
@@ -94,6 +82,21 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     } else {
         super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?
     };
+    let body = read_metadata(&args, &policy, feed, ecosystem, &name)?;
+    let rows = release_rows(&args, &body, &policy, feed)?;
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &rows)
+        .map_err(|_| Failure::new(1, "cannot write inspection report"))?;
+    writeln!(stdout).map_err(|_| Failure::new(1, "cannot write inspection report"))
+}
+
+fn read_metadata(
+    args: &Args,
+    policy: &super::feeds::Feeds,
+    feed: &str,
+    ecosystem: &str,
+    name: &str,
+) -> Result<Vec<u8>, Failure> {
     let body = if args.stdin {
         let mut body = Vec::new();
         io::stdin()
@@ -105,7 +108,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     } else {
         use upkeep_registry::fetch::Registry as Endpoint;
         if args.replay_port.is_none() && ecosystem != "cargo" {
-            policy.fetch(feed, ecosystem, &name)?
+            policy.fetch(feed, ecosystem, name)?
         } else {
             if args.replay_port.is_some() && feed != "public" {
                 return Err(Failure::new(
@@ -122,6 +125,14 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             .map_err(|error| Failure::new(4, error.to_string()))?
         }
     };
+    Ok(body)
+}
+fn release_rows(
+    args: &Args,
+    body: &[u8],
+    policy: &super::feeds::Feeds,
+    feed: &str,
+) -> Result<Vec<Row>, Failure> {
     let now = args.as_of.unwrap_or_else(Timestamp::now);
     let row = |version, publication_times: Vec<Option<String>>, availability, source| {
         let publication_times: Vec<Option<String>> = publication_times
@@ -151,7 +162,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         }
     };
     let rows: Vec<Row> = match args.registry {
-        Registry::Cargo => upkeep_registry::cargo::parse_releases(&args.package, &body)
+        Registry::Cargo => upkeep_registry::cargo::parse_releases(&args.package, body)
             .map_err(|e| Failure::new(4, e.to_string()))?
             .into_iter()
             .map(|r| {
@@ -163,7 +174,7 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
                 )
             })
             .collect(),
-        Registry::Npm => npm::parse_releases(&args.package, &body)
+        Registry::Npm => npm::parse_releases(&args.package, body)
             .map_err(|e| Failure::new(4, e.to_string()))?
             .into_iter()
             .map(|r| {
@@ -176,9 +187,9 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
             })
             .collect(),
         Registry::Pypi => (if policy.python_simple(feed)? {
-            pypi::parse_simple_releases(&args.package, &body, true)
+            pypi::parse_simple_releases(&args.package, body, true)
         } else {
-            pypi::inspect_releases(&args.package, &body)
+            pypi::inspect_releases(&args.package, body)
         })
         .map_err(|e| Failure::new(4, e.to_string()))?
         .into_iter()
@@ -198,8 +209,22 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
         })
         .collect(),
     };
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &rows)
-        .map_err(|_| Failure::new(1, "cannot write inspection report"))?;
-    writeln!(stdout).map_err(|_| Failure::new(1, "cannot write inspection report"))
+    Ok(rows)
+}
+
+fn package_identity(args: &Args) -> Result<(&'static str, String), Failure> {
+    let ecosystem = match args.registry {
+        Registry::Npm => "npm",
+        Registry::Pypi => "python",
+        Registry::Cargo => "cargo",
+    };
+    let name = if ecosystem == "python" {
+        args.package
+            .parse::<pep508_rs::PackageName>()
+            .map_err(|_| Failure::new(4, "invalid registry package name"))?
+            .to_string()
+    } else {
+        args.package.clone()
+    };
+    Ok((ecosystem, name))
 }
