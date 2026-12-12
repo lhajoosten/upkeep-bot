@@ -62,7 +62,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 
 1. In your project's root, run `upkeep scan` and `upkeep inventory`. Check that inventory reports `"complete": true`.
 2. Both ecosystems are enabled by default. To customize policy, run `upkeep init` once, edit `upkeep.yaml`, then run `upkeep check`. Existing files are preserved by default.
-3. **Configure [private feed routing](docs/configuration.md#registry-feed-routing) before online planning** if package names are confidential. By default, `upkeep plan --format json` queries public registries. Review the proposed versions, policy decisions and affected files.
+3. **Configure [private feed routing](docs/configuration.md#registry-feed-routing) before online planning** if package names are confidential. By default, `upkeep plan --format json` queries public registries. Review the proposed versions, policy decisions and affected files. Before preparing private Python updates, check the [Simple JSON and uv restrictions](docs/preparation.md#private-python-preparation).
 4. Follow [change preparation](docs/preparation.md) to resolve a selected update or group with Git, Docker and a trusted offline cache. Review the patch and [preview the PR](docs/pr-context.md) before granting a publishing job write access.
 
 ## Set up automation
@@ -80,7 +80,7 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 | Prepare a Dockerfile change | [Edit a base image or package override](docs/dockerfile.md), then build and scan in a trusted runner. |
 | Operate the container | [Release channels and rollback](docs/releasing.md) and [verification gaps](docs/operational-readiness.md) |
 
-For public npm updates, [match GitHub releases offline](docs/pr-context.md#match-public-npm-releases-offline) when registry changelog links are missing.
+For public npm updates, use [collect-releases](docs/pr-context.md#match-public-npm-releases-offline) to cache evidence from approved GitHub repositories. Planning matches release tags and changelog headings offline.
 
 For optional AI assistance, [add a Foundry review question](docs/pr-context.md#optional-foundry-review-question) to an individual draft. Default rendering stays offline.
 

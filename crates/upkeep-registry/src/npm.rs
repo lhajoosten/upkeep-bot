@@ -82,19 +82,19 @@ pub fn parse_with_releases(
     for (published_version, record) in metadata.versions {
         let version =
             Version::parse(&published_version).map_err(|_| MetadataError::InvalidVersion)?;
-        let source = record
-            .repository
-            .as_ref()
-            .and_then(|r| crate::source_link(r.as_str().or_else(|| r.get("url")?.as_str())));
-        let member = record
-            .repository
-            .as_ref()
-            .is_some_and(|r| r.get("directory").is_some());
+        let repository = record.repository.as_ref();
+        let raw = repository.and_then(|r| r.as_str().or_else(|| r.get("url")?.as_str()));
+        let source = crate::source_link(raw);
+        let directory = repository.and_then(|r| r.get("directory"));
         let release_notes = record
             .changelog
             .as_ref()
             .and_then(|v| crate::source_link(v.as_str()))
-            .or_else(|| github.lookup(source.as_deref()?, package, &published_version, member));
+            .or_else(|| {
+                // Check the original spelling, before URL parsing can normalize dot segments.
+                let repo = raw?.strip_prefix("git+").unwrap_or(raw?);
+                github.lookup(repo, package, &published_version, directory)
+            });
         releases.push(NpmRelease {
             source,
             release_notes,

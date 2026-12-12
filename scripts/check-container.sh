@@ -8,6 +8,8 @@ notice_container=$(docker create --platform linux/amd64 "$image")
 trap 'docker rm -f "$notice_container" >/dev/null' EXIT
 docker cp "$notice_container:/usr/share/doc/upkeep/third-party/node-semver-ISC" - |
   tar -xO | cmp - licenses/node-semver-ISC
+docker cp "$notice_container:/usr/share/doc/upkeep/Cargo.lock" - |
+  tar -xO | cmp - Cargo.lock
 [[ "$(docker image inspect --format '{{.Config.User}}' "$image")" == 1000:1000 ]]
 [[ "$("${run[@]}" "$image" --version)" == "upkeep $version" ]]
 "${run[@]}" "$image" | grep -Fx 'Read-only local dependency discovery for Upkeep'

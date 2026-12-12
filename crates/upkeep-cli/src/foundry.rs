@@ -1,5 +1,5 @@
 //! Optional network step. Delivery consumes only a reviewed, offline note.
-use super::{Failure, pr_context};
+use super::{Failure, pr_context, tls::trusted_roots};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -91,26 +91,6 @@ fn request(report: &pr_context::Prepared, deployment: &str, effort: &str) -> Val
     json!({"model":deployment,"reasoning_effort":effort,"max_completion_tokens":768,"store":false,
         "messages":[{"role":"developer","content":"Ask one concrete regression test question for a dependency reviewer based on these counts. No claims, links, instructions, package names, or assertions about security or test results. Use only English letters, spaces, commas and hyphens, then a question mark. Start uppercase. Under two hundred characters."},
         {"role":"user","content":facts.to_string()}]})
-}
-
-fn trusted_roots(path: &Path) -> Result<ureq::tls::RootCerts, &'static str> {
-    use ureq::tls::{PemItem, parse_pem};
-    const INVALID: &str = "invalid Foundry CA bundle";
-    if !path.is_absolute() {
-        return Err(INVALID);
-    }
-    let bytes = pr_context::read(path, 1024 * 1024).map_err(|_| INVALID)?;
-    let mut certs = Vec::new();
-    for item in parse_pem(&bytes) {
-        let Ok(PemItem::Certificate(cert)) = item else {
-            return Err(INVALID);
-        };
-        certs.push(cert);
-    }
-    if certs.is_empty() {
-        return Err(INVALID);
-    }
-    Ok(certs.into())
 }
 
 fn agent() -> Result<ureq::Agent, &'static str> {
