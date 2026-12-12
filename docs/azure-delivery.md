@@ -65,7 +65,7 @@ A new or existing target descriptor without a `rollout` section is report-only. 
 }
 ```
 
-Omit `groups` to include individual updates and all groups. Omit `ecosystems` to include npm and Python. An empty list matches nothing. When both lists are supplied, the group and every member's ecosystem must match. Set `mode` to `report_only` to pause publication for this target. Preview retains the draft fields and source ref when the policy changes.
+Omit `groups` to include individual updates and all groups. Omit `ecosystems` to include npm, Python and explicitly supplied [Dockerfile runtime evidence](dockerfile.md). Use `dockerfile` for a runtime-only scope. An empty list matches nothing. When both lists are supplied, the group and every member's ecosystem must match. Set `mode` to `report_only` to pause publication for this target. Preview retains the draft fields and source ref when the policy changes.
 
 A scope-deferred publish returns exit 0, `result: deferred` and a reason of `report_only`, `group_excluded` or `ecosystem_excluded`. It validates the prepared evidence locally and makes no Azure request. Explicit `azure-preview --inspect` still reads remote state.
 

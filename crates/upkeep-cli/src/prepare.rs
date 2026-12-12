@@ -262,6 +262,7 @@ fn preparation_report(
         let updates = report_members(projects);
         let files = file_evidence(&updates, &plan.input_sha256, scratch, args.delivery_report)?;
         let report = super::pr_context::Prepared {
+            runtime: false,
             security,
             schema_version: 1,
             files,

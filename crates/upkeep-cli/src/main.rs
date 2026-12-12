@@ -13,6 +13,7 @@ mod pnpm;
 mod pr_context;
 mod prepare;
 mod resolver;
+mod runtime;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -95,6 +96,8 @@ enum DeliveryCommand {
 
 #[derive(Subcommand)]
 enum LocalCommand {
+    /// Verify a trusted Dockerfile patch, runtime scans and risk policy offline.
+    PrepareRuntime(runtime::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
@@ -227,6 +230,7 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
 
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
+        LocalCommand::PrepareRuntime(args) => runtime::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),
         LocalCommand::Monitor(args) => monitor::run(args, config),
         LocalCommand::Plan(args) => plan::run(args, config),

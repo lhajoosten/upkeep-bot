@@ -33,6 +33,9 @@ pub(super) struct Args {
     /// Git checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
     path: PathBuf,
+    /// Operator-owned runtime evidence directory used for prepare-runtime.
+    #[arg(long)]
+    runtime_evidence: Option<PathBuf>,
     #[command(flatten)]
     evidence: pr_context::Args,
 }
@@ -105,6 +108,7 @@ fn update_identity(
         ));
     }
     let identity = match (&report.update_group, &report.updates[..]) {
+        (None, []) if report.runtime => serde_json::json!(["runtime", "Dockerfile"]),
         (Some(name), _) => serde_json::json!(["group", name]),
         (None, [m]) => serde_json::json!([
             "package",
@@ -147,7 +151,8 @@ fn authorize_target(
             .map(|m| match m.declaration.ecosystem {
                 upkeep_core::Ecosystem::Python => "python",
                 upkeep_core::Ecosystem::Npm => "npm",
-            }),
+            })
+            .chain(report.runtime.then_some("dockerfile")),
     );
     let write_enabled = publish && deferral.is_none();
     if write_enabled
@@ -182,13 +187,23 @@ struct Delivery {
     replay_port: Option<u16>,
 }
 
+impl Args {
+    fn render(&self) -> Result<(pr_context::Prepared, String, String), Failure> {
+        match &self.runtime_evidence {
+            Some(dir) => super::runtime::render(&self.path, dir, &self.evidence),
+            None => pr_context::render(&self.evidence, Some(4000)),
+        }
+    }
+}
+
 impl Delivery {
     fn prepare(args: Args, operation: Operation) -> Result<Self, Failure> {
         let target_path = args
             .target
+            .clone()
             .unwrap_or_else(|| args.path.join(".upkeep/azure.json"));
         let target = parse_target(&pr_context::read(&target_path, 64 * 1024)?)?;
-        let (report, title, description) = pr_context::render(&args.evidence, Some(4000))?;
+        let (report, title, description) = args.render()?;
         let identity = update_identity(&target, &report, &description)?;
         let base = format!("refs/heads/{}", target.branch);
         let deferral = authorize_target(
@@ -237,21 +252,25 @@ impl Delivery {
                     remote()?.inspect(&self.base, &self.source, &self.report.base_revision)?;
                 Ok(self.preview(false, Some(inspection)))
             }
-            Operation::VerifyActive(id) => {
-                let remote = remote()?;
-                let bot = bot_id("provide the expected Azure DevOps bot identity ID")?;
-                remote.verify_active(
-                    id,
-                    &bot,
-                    &self.base,
-                    &self.source,
-                    &self.report,
-                    &self.changes,
-                )
-            }
+            Operation::VerifyActive(id) => self.verify_active(remote()?, id),
             Operation::Publish if self.deferral.is_some() => Ok(self.preview(true, None)),
             Operation::Publish => self.publish(remote()?),
         }
+    }
+
+    fn verify_active(&self, remote: remote::Remote, id: u64) -> Result<serde_json::Value, Failure> {
+        let bot = bot_id("provide the expected Azure DevOps bot identity ID")?;
+        if self.report.runtime {
+            remote.verify_advisory_pr(id, &self.source, &self.base, &bot, "active", &self.draft)?;
+        }
+        remote.verify_active(
+            id,
+            &bot,
+            &self.base,
+            &self.source,
+            &self.report,
+            &self.changes,
+        )
     }
 
     fn publish(&self, remote: remote::Remote) -> Result<serde_json::Value, Failure> {
@@ -380,6 +399,7 @@ pub(super) fn preflight(
             target: Some(target),
             path,
             replay_port: None,
+            runtime_evidence: None,
             evidence: pr_context::Args {
                 report,
                 patch,
@@ -513,6 +533,7 @@ fn stage_all(
             target: Some(target_snapshot.clone()),
             path: manifest.path.clone(),
             replay_port,
+            runtime_evidence: None,
             evidence,
         };
         // Validate every candidate before the first write, including deferred ones.
