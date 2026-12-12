@@ -183,6 +183,249 @@ fn oid_bytes(id: &str) -> Result<Vec<u8>, Failure> {
         .collect()
 }
 
+fn active_id(
+    pulls: &[Pull],
+    source: &str,
+    base: &str,
+    has_source: bool,
+) -> Result<Option<u64>, Failure> {
+    Ok(match pulls {
+        [] => None,
+        [pr] if pr.source_ref_name == source
+            && pr.target_ref_name == base
+            && pr.status == "active"
+            && pr.pull_request_id > 0
+            && has_source =>
+        {
+            Some(pr.pull_request_id)
+        }
+        _ => return Err(Failure::new(5, "conflicting Azure pull request state")),
+    })
+}
+
+impl TreeEntry {
+    fn validate(&self) -> Result<(), Failure> {
+        let name = &self.relative_path;
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\0')
+            || !matches!(
+                (self.mode.as_str(), self.git_object_type.as_str()),
+                ("40000", "tree") | ("100644" | "100755" | "120000", "blob") | ("160000", "commit")
+            )
+        {
+            return Err(Failure::new(5, "invalid Azure tree entry"));
+        }
+        oid_bytes(&self.object_id)?;
+        Ok(())
+    }
+}
+
+fn root_tree(value: &serde_json::Value, expected: &str) -> Result<String, Failure> {
+    if value["commitId"] != expected {
+        return Err(Failure::new(5, "Azure commit identity mismatch"));
+    }
+    let id = value["treeId"]
+        .as_str()
+        .ok_or_else(|| Failure::new(5, "missing Azure root tree"))?;
+    oid_bytes(id)?;
+    Ok(id.to_owned())
+}
+
+fn check_blob(
+    old: &TreeEntry,
+    new: &TreeEntry,
+    base_id: &str,
+    content: &str,
+) -> Result<(), Failure> {
+    if !matches!(old.mode.as_str(), "100644" | "100755")
+        || new.mode != old.mode
+        || old.git_object_type != "blob"
+        || new.git_object_type != "blob"
+        || !old.object_id.eq_ignore_ascii_case(base_id)
+        || !new
+            .object_id
+            .eq_ignore_ascii_case(&git_hash("blob", content.as_bytes()))
+    {
+        return Err(Failure::new(5, "Azure prepared file tree entry mismatch"));
+    }
+    Ok(())
+}
+
+type TreePaths<'a> = Vec<(String, &'a str, String)>;
+type PendingTree<'a> = (String, String, TreePaths<'a>);
+
+fn compare_directory<'a>(
+    before: &std::collections::BTreeMap<String, TreeEntry>,
+    after: &std::collections::BTreeMap<String, TreeEntry>,
+    paths: TreePaths<'a>,
+    pending: &mut Vec<PendingTree<'a>>,
+) -> Result<(), Failure> {
+    if before.keys().ne(after.keys()) {
+        return Err(Failure::new(5, "unexpected Azure tree entries"));
+    }
+    let mut groups: std::collections::BTreeMap<&str, TreePaths<'a>> =
+        std::collections::BTreeMap::new();
+    for (path, content, base_id) in &paths {
+        let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+        groups
+            .entry(name)
+            .or_default()
+            .push((rest.to_owned(), *content, base_id.clone()));
+    }
+    for (name, old) in before {
+        let new = &after[name];
+        if let Some(paths) = groups.remove(name.as_str()) {
+            if paths.len() == 1 && paths[0].0.is_empty() {
+                check_blob(old, new, &paths[0].2, paths[0].1)?;
+            } else {
+                check_subtree(old, new, &paths)?;
+                pending.push((old.object_id.clone(), new.object_id.clone(), paths));
+            }
+        } else if old != new {
+            return Err(Failure::new(5, "unexpected Azure tree change"));
+        }
+    }
+    if !groups.is_empty() {
+        return Err(Failure::new(5, "missing Azure prepared tree entry"));
+    }
+    Ok(())
+}
+
+fn check_subtree(old: &TreeEntry, new: &TreeEntry, paths: &TreePaths<'_>) -> Result<(), Failure> {
+    if paths.iter().any(|(p, _, _)| p.is_empty())
+        || old.mode != "40000"
+        || new.mode != "40000"
+        || old.git_object_type != "tree"
+        || new.git_object_type != "tree"
+    {
+        return Err(Failure::new(5, "invalid Azure prepared tree path"));
+    }
+    Ok(())
+}
+
+fn commit_edits(response: &serde_json::Value) -> Result<&[serde_json::Value], Failure> {
+    let rows = response["changes"]
+        .as_array()
+        .filter(|r| r.len() <= 1000)
+        .ok_or_else(|| Failure::new(5, "invalid or oversized Azure commit changes"))?;
+    let counts = response["changeCounts"]
+        .as_object()
+        .ok_or_else(|| Failure::new(5, "missing Azure change counts"))?;
+    if counts.len() != 1 || counts.get("Edit").and_then(|v| v.as_u64()) != Some(rows.len() as u64) {
+        return Err(Failure::new(
+            5,
+            "incomplete or unexpected Azure commit changes",
+        ));
+    }
+    Ok(rows)
+}
+
+impl Pull {
+    fn is_current(&self, id: u64, source: &str, base: &str) -> bool {
+        self.pull_request_id == id
+            && self.source_ref_name == source
+            && self.target_ref_name == base
+            && self.status == "active"
+            && self.fork_source.is_none()
+    }
+}
+
+fn latest_iteration(iterations: &[Iteration], head: &str) -> Result<Option<u64>, Failure> {
+    if iterations.len() > 1000 {
+        return Err(Failure::new(5, "Azure iteration limit exceeded"));
+    }
+    let Some(latest) = iterations.iter().max_by_key(|i| i.id) else {
+        return Ok(None);
+    };
+    if latest.id == 0
+        || iterations.iter().filter(|i| i.id == latest.id).count() != 1
+        || !latest
+            .source_ref_commit
+            .as_ref()
+            .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
+    {
+        return Ok(None);
+    }
+    Ok(Some(latest.id))
+}
+
+fn status_state(state: Option<&str>) -> &'static str {
+    match state {
+        Some("pending") => "pending",
+        Some("succeeded") => "succeeded",
+        Some("failed") => "failed",
+        Some("error") => "error",
+        Some("notApplicable") => "not_applicable",
+        _ => "unknown",
+    }
+}
+
+fn observations(statuses: Vec<Status>, latest: u64) -> Result<Vec<StatusObservation>, Failure> {
+    if statuses.len() > 1000 {
+        return Err(Failure::new(5, "Azure iteration status limit exceeded"));
+    }
+    let mut observations = Vec::with_capacity(statuses.len());
+    for status in statuses {
+        if status.id == 0
+            || status.iteration_id != Some(latest)
+            || status.context.name.is_empty()
+            || status.context.name.len() > 1024
+            || status.context.genre.len() > 1024
+        {
+            return Err(Failure::new(5, "invalid Azure iteration status"));
+        }
+        let state = status_state(status.state.as_deref()).to_owned();
+        observations.push(StatusObservation {
+            id: status.id,
+            context: status.context,
+            state,
+        });
+    }
+    observations.sort_by_key(|s| s.id);
+    Ok(observations)
+}
+
+fn edited_path(row: &serde_json::Value) -> Result<&str, Failure> {
+    let path = row
+        .pointer("/item/path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Failure::new(5, "invalid Azure change path"))?;
+    if row["changeType"] != "edit" || row.get("originalPath").is_some_and(|v| !v.is_null()) {
+        return Err(Failure::new(5, "unexpected Azure change type"));
+    }
+    Ok(path)
+}
+
+fn verify_changed_paths(
+    rows: &[serde_json::Value],
+    names: std::collections::BTreeSet<String>,
+) -> Result<(), Failure> {
+    let mut leaves = std::collections::BTreeSet::new();
+    let mut trees = std::collections::BTreeSet::new();
+    for row in rows {
+        let path = edited_path(row)?;
+        match row.pointer("/item/gitObjectType").and_then(|v| v.as_str()) {
+            Some("blob") if names.contains(path) && leaves.insert(path.to_owned()) => (),
+            Some("tree")
+                if names.iter().any(|name| {
+                    name.strip_prefix(path)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                }) && trees.insert(path.to_owned()) => {}
+            _ => return Err(Failure::new(5, "unexpected Azure commit change")),
+        }
+    }
+    if leaves != names {
+        return Err(Failure::new(
+            5,
+            "Azure commit changes differ from prepared patch",
+        ));
+    }
+    Ok(())
+}
+
 impl Remote {
     pub(super) fn new(target: &Target, port: Option<u16>) -> Result<Self, Failure> {
         let (origin, bearer) = match port {
@@ -435,18 +678,7 @@ impl Remote {
                 ("searchCriteria.status", "active"),
             ],
         )?;
-        let active_pull_request = match &page.value[..] {
-            [] => None,
-            [pr] if pr.source_ref_name == source
-                && pr.target_ref_name == base
-                && pr.status == "active"
-                && pr.pull_request_id > 0
-                && source_head.is_some() =>
-            {
-                Some(pr.pull_request_id)
-            }
-            _ => return Err(Failure::new(5, "conflicting Azure pull request state")),
-        };
+        let active_pull_request = active_id(&page.value, source, base, source_head.is_some())?;
         Ok(Observation {
             base_head,
             source_head,
@@ -472,6 +704,35 @@ impl Remote {
         Ok(observation)
     }
 
+    fn check_active_pr(&self, identity: &ActivePull<'_>, head: &str) -> Result<(), Failure> {
+        let ActivePull { id, source, .. } = *identity;
+
+        let page: Page<serde_json::Value> = self.get(
+            "pullrequests",
+            &[
+                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.status", "active"),
+                ("$top", "101"),
+            ],
+        )?;
+        let [pr] = &page.value[..] else {
+            return Err(Failure::new(5, "ambiguous Azure active PR"));
+        };
+        let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+        let matches = |pr: &serde_json::Value| {
+            identity.matches(pr)
+                && pr["isDraft"] == true
+                && pr
+                    .pointer("/lastMergeSourceCommit/commitId")
+                    .and_then(|v| v.as_str())
+                    == Some(head)
+        };
+        if !matches(pr) || !matches(&detail) {
+            return Err(Failure::new(5, "Azure active PR identity changed"));
+        }
+        Ok(())
+    }
+
     pub(super) fn verify_active(
         &self,
         id: u64,
@@ -493,51 +754,14 @@ impl Remote {
             base,
             bot,
         };
-        let check_pr = || -> Result<(), Failure> {
-            let page: Page<serde_json::Value> = self.get(
-                "pullrequests",
-                &[
-                    ("searchCriteria.sourceRefName", source),
-                    ("searchCriteria.status", "active"),
-                    ("$top", "101"),
-                ],
-            )?;
-            let [pr] = &page.value[..] else {
-                return Err(Failure::new(5, "ambiguous Azure active PR"));
-            };
-            let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-            let matches = |pr: &serde_json::Value| {
-                identity.matches(pr)
-                    && pr["isDraft"] == true
-                    && pr
-                        .pointer("/lastMergeSourceCommit/commitId")
-                        .and_then(|v| v.as_str())
-                        == Some(head.as_str())
-            };
-            if !matches(pr) || !matches(&detail) {
-                return Err(Failure::new(5, "Azure active PR identity changed"));
-            }
-            Ok(())
-        };
-        check_pr()?;
+        self.check_active_pr(&identity, &head)?;
         let marker = format!(
             "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
             report.base_revision, report.patch_sha256
         );
-        self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
-        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        if commit["commentTruncated"] == true {
-            return Err(Failure::new(5, "truncated Azure commit marker"));
-        }
-        let mut base_ids = std::collections::BTreeMap::new();
-        self.verify_files_with(report, None, |path, content| {
-            base_ids.insert(path.to_path_buf(), git_hash("blob", content));
-        })?;
-        self.verify_files(report, Some(&head))?;
-        self.verify_commit_changes(&head, changes)?;
         let (base_tree, source_tree) =
-            self.verify_tree_delta(&report.base_revision, &head, &commit, changes, &base_ids)?;
-        check_pr()?;
+            self.verify_active_commit(&identity, &head, &marker, report, changes)?;
+        self.check_active_pr(&identity, &head)?;
         if self.head(source)?.as_deref() != Some(&head)
             || self.head(base)?.as_deref() != Some(&target_head)
         {
@@ -553,6 +777,39 @@ impl Remote {
             "target_head":target_head, "source_ref":source,
             "source_head":head, "base_tree":base_tree, "source_tree":source_tree, "patch_sha256":report.patch_sha256}),
         )
+    }
+
+    fn verify_active_commit(
+        &self,
+        identity: &ActivePull<'_>,
+        head: &str,
+        marker: &str,
+        report: &super::pr_context::Prepared,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<(String, String), Failure> {
+        let ActivePull { source, bot, .. } = *identity;
+        self.verify_tip(source, head, marker, bot, &report.base_revision)?;
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        if commit["commentTruncated"] == true {
+            return Err(Failure::new(5, "truncated Azure commit marker"));
+        }
+        self.verify_active_files(report, head, &commit, changes)
+    }
+
+    fn verify_active_files(
+        &self,
+        report: &super::pr_context::Prepared,
+        head: &str,
+        commit: &serde_json::Value,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<(String, String), Failure> {
+        let mut base_ids = std::collections::BTreeMap::new();
+        self.verify_files_with(report, None, |path, content| {
+            base_ids.insert(path.to_path_buf(), git_hash("blob", content));
+        })?;
+        self.verify_files(report, Some(head))?;
+        self.verify_commit_changes(head, changes)?;
+        self.verify_tree_delta(&report.base_revision, head, commit, changes, &base_ids)
     }
 
     fn tree(
@@ -575,22 +832,8 @@ impl Remote {
             .ok_or_else(|| Failure::new(5, "Azure tree entry limit exceeded"))?;
         let mut names = std::collections::BTreeMap::new();
         for entry in entries {
+            entry.validate()?;
             let name = &entry.relative_path;
-            if name.is_empty()
-                || name == "."
-                || name == ".."
-                || name.contains('/')
-                || name.contains('\0')
-                || !matches!(
-                    (entry.mode.as_str(), entry.git_object_type.as_str()),
-                    ("40000", "tree")
-                        | ("100644" | "100755" | "120000", "blob")
-                        | ("160000", "commit")
-                )
-            {
-                return Err(Failure::new(5, "invalid Azure tree entry"));
-            }
-            oid_bytes(&entry.object_id)?;
             if names.insert(name.clone(), entry.clone()).is_some() {
                 return Err(Failure::new(5, "duplicate Azure tree entry"));
             }
@@ -626,18 +869,8 @@ impl Remote {
         base_ids: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<(String, String), Failure> {
         let base_commit: serde_json::Value = self.get(&format!("commits/{base}"), &[])?;
-        let root = |value: &serde_json::Value, expected: &str| -> Result<String, Failure> {
-            if value["commitId"] != expected {
-                return Err(Failure::new(5, "Azure commit identity mismatch"));
-            }
-            let id = value["treeId"]
-                .as_str()
-                .ok_or_else(|| Failure::new(5, "missing Azure root tree"))?;
-            oid_bytes(id)?;
-            Ok(id.to_owned())
-        };
-        let base_tree = root(&base_commit, base)?;
-        let source_tree = root(commit, head)?;
+        let base_tree = root_tree(&base_commit, base)?;
+        let source_tree = root_tree(commit, head)?;
         let mut pending = vec![(
             base_tree.clone(),
             source_tree.clone(),
@@ -663,51 +896,7 @@ impl Remote {
             }
             let before = self.tree(&before_id, &mut entries_left)?;
             let after = self.tree(&after_id, &mut entries_left)?;
-            if before.keys().ne(after.keys()) {
-                return Err(Failure::new(5, "unexpected Azure tree entries"));
-            }
-            let mut groups: std::collections::BTreeMap<&str, Vec<(String, &str, String)>> =
-                std::collections::BTreeMap::new();
-            for (path, content, base_id) in &paths {
-                let (name, rest) = path.split_once('/').unwrap_or((path, ""));
-                groups
-                    .entry(name)
-                    .or_default()
-                    .push((rest.to_owned(), *content, base_id.clone()));
-            }
-            for (name, old) in &before {
-                let new = &after[name];
-                if let Some(paths) = groups.remove(name.as_str()) {
-                    if paths.len() == 1 && paths[0].0.is_empty() {
-                        if !matches!(old.mode.as_str(), "100644" | "100755")
-                            || new.mode != old.mode
-                            || old.git_object_type != "blob"
-                            || new.git_object_type != "blob"
-                            || !old.object_id.eq_ignore_ascii_case(&paths[0].2)
-                            || !new
-                                .object_id
-                                .eq_ignore_ascii_case(&git_hash("blob", paths[0].1.as_bytes()))
-                        {
-                            return Err(Failure::new(5, "Azure prepared file tree entry mismatch"));
-                        }
-                    } else {
-                        if paths.iter().any(|(p, _, _)| p.is_empty())
-                            || old.mode != "40000"
-                            || new.mode != "40000"
-                            || old.git_object_type != "tree"
-                            || new.git_object_type != "tree"
-                        {
-                            return Err(Failure::new(5, "invalid Azure prepared tree path"));
-                        }
-                        pending.push((old.object_id.clone(), new.object_id.clone(), paths));
-                    }
-                } else if old != new {
-                    return Err(Failure::new(5, "unexpected Azure tree change"));
-                }
-            }
-            if !groups.is_empty() {
-                return Err(Failure::new(5, "missing Azure prepared tree entry"));
-            }
+            compare_directory(&before, &after, paths, &mut pending)?;
         }
         Ok((base_tree, source_tree))
     }
@@ -721,53 +910,29 @@ impl Remote {
             &format!("commits/{head}/changes"),
             &[("top", "1001"), ("skip", "0")],
         )?;
-        let rows = response["changes"]
-            .as_array()
-            .filter(|r| r.len() <= 1000)
-            .ok_or_else(|| Failure::new(5, "invalid or oversized Azure commit changes"))?;
-        let counts = response["changeCounts"]
-            .as_object()
-            .ok_or_else(|| Failure::new(5, "missing Azure change counts"))?;
-        if counts.len() != 1
-            || counts.get("Edit").and_then(|v| v.as_u64()) != Some(rows.len() as u64)
-        {
-            return Err(Failure::new(
-                5,
-                "incomplete or unexpected Azure commit changes",
-            ));
-        }
+        let rows = commit_edits(&response)?;
         let names: std::collections::BTreeSet<String> = expected
             .keys()
             .map(|p| format!("/{}", p.display()))
             .collect();
-        let mut leaves = std::collections::BTreeSet::new();
-        let mut trees = std::collections::BTreeSet::new();
-        for row in rows {
-            let path = row
-                .pointer("/item/path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| Failure::new(5, "invalid Azure change path"))?;
-            if row["changeType"] != "edit" || row.get("originalPath").is_some_and(|v| !v.is_null())
-            {
-                return Err(Failure::new(5, "unexpected Azure change type"));
-            }
-            match row.pointer("/item/gitObjectType").and_then(|v| v.as_str()) {
-                Some("blob") if names.contains(path) && leaves.insert(path.to_owned()) => (),
-                Some("tree")
-                    if names.iter().any(|name| {
-                        name.strip_prefix(path)
-                            .is_some_and(|suffix| suffix.starts_with('/'))
-                    }) && trees.insert(path.to_owned()) => {}
-                _ => return Err(Failure::new(5, "unexpected Azure commit change")),
-            }
-        }
-        if leaves != names {
-            return Err(Failure::new(
-                5,
-                "Azure commit changes differ from prepared patch",
-            ));
-        }
+        verify_changed_paths(rows, names)?;
         Ok(())
+    }
+
+    fn is_current_pull(
+        &self,
+        id: u64,
+        source: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<bool, Failure> {
+        let detail: Pull = self.get(&format!("pullrequests/{id}"), &[])?;
+        Ok(detail.is_current(id, source, base) && self.head(source)?.as_deref() == Some(head))
+    }
+
+    fn latest_iteration(&self, path: &str, head: &str) -> Result<Option<u64>, Failure> {
+        let page: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
+        latest_iteration(&page.value, head)
     }
 
     fn iteration_statuses(
@@ -778,90 +943,23 @@ impl Remote {
         head: &str,
     ) -> Result<Option<IterationStatuses>, Failure> {
         let path = format!("pullrequests/{id}");
-        let current = |pr: &Pull| {
-            pr.pull_request_id == id
-                && pr.source_ref_name == source
-                && pr.target_ref_name == base
-                && pr.status == "active"
-                && pr.fork_source.is_none()
-        };
-        let detail: Pull = self.get(&path, &[])?;
-        if !current(&detail) || self.head(source)?.as_deref() != Some(head) {
+        if !self.is_current_pull(id, source, base, head)? {
             return Ok(None);
         }
-        let iterations: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
-        if iterations.value.len() > 1000 {
-            return Err(Failure::new(5, "Azure iteration limit exceeded"));
-        }
-        let Some(latest) = iterations.value.iter().max_by_key(|i| i.id) else {
+        let Some(latest) = self.latest_iteration(&path, head)? else {
             return Ok(None);
         };
-        if latest.id == 0
-            || iterations
-                .value
-                .iter()
-                .filter(|i| i.id == latest.id)
-                .count()
-                != 1
-            || !latest
-                .source_ref_commit
-                .as_ref()
-                .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
-        {
-            return Ok(None);
-        }
         let statuses: Page<Status> =
-            self.get(&format!("{path}/iterations/{}/statuses", latest.id), &[])?;
-        if statuses.value.len() > 1000 {
-            return Err(Failure::new(5, "Azure iteration status limit exceeded"));
-        }
-        let mut observations = Vec::with_capacity(statuses.value.len());
-        for status in statuses.value {
-            if status.id == 0
-                || status.iteration_id != Some(latest.id)
-                || status.context.name.is_empty()
-                || status.context.name.len() > 1024
-                || status.context.genre.len() > 1024
-            {
-                return Err(Failure::new(5, "invalid Azure iteration status"));
-            }
-            let state = match status.state.as_deref() {
-                Some("pending") => "pending",
-                Some("succeeded") => "succeeded",
-                Some("failed") => "failed",
-                Some("error") => "error",
-                Some("notApplicable") => "not_applicable",
-                _ => "unknown",
-            }
-            .to_owned();
-            observations.push(StatusObservation {
-                id: status.id,
-                context: status.context,
-                state,
-            });
-        }
-        observations.sort_by_key(|s| s.id);
-        let again: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
-        if again.value.len() > 1000 {
-            return Err(Failure::new(5, "Azure iteration limit exceeded"));
-        }
-        if again.value.iter().filter(|i| i.id == latest.id).count() != 1
-            || again.value.iter().any(|i| i.id > latest.id)
-            || !again.value.iter().any(|i| {
-                i.id == latest.id
-                    && i.source_ref_commit
-                        .as_ref()
-                        .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
-            })
-        {
+            self.get(&format!("{path}/iterations/{}/statuses", latest), &[])?;
+        let observations = observations(statuses.value, latest)?;
+        if self.latest_iteration(&path, head)? != Some(latest) {
             return Ok(None);
         }
-        let detail: Pull = self.get(&path, &[])?;
-        if !current(&detail) || self.head(source)?.as_deref() != Some(head) {
+        if !self.is_current_pull(id, source, base, head)? {
             return Ok(None);
         }
         Ok(Some(IterationStatuses {
-            iteration: latest.id,
+            iteration: latest,
             source_commit: head.to_owned(),
             statuses: observations,
         }))
@@ -1844,5 +1942,34 @@ impl Remote {
         Ok(
             serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":report.base_revision,"source_ref":source,"source_head":head}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_iteration_requires_a_unique_matching_head() {
+        let iteration = |id, head: &str| Iteration {
+            id,
+            source_ref_commit: Some(Commit {
+                commit_id: head.to_owned(),
+            }),
+        };
+        let latest = |iterations: &[Iteration]| latest_iteration(iterations, "abc").ok();
+        assert_eq!(
+            latest(&[iteration(1, "old"), iteration(2, "ABC")]),
+            Some(Some(2))
+        );
+        assert_eq!(
+            latest(&[iteration(1, "abc"), iteration(2, "new")]),
+            Some(None)
+        );
+        assert_eq!(
+            latest(&[iteration(2, "abc"), iteration(2, "abc")]),
+            Some(None)
+        );
+        assert_eq!(latest(&[iteration(0, "abc")]), Some(None));
     }
 }
