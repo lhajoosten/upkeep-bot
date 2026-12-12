@@ -586,3 +586,81 @@ fn inventory_serializes_excluded_paths_with_portable_separators() {
         serde_json::json!(["nested/package.json"])
     );
 }
+
+#[test]
+fn duplicate_uv_edges_share_one_declaration_but_ambiguous_versions_fail_closed() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("pyproject.toml"),
+        include_str!("../../../tests/fixtures/inventory/uv/pyproject.toml"),
+    )
+    .unwrap();
+    let lock = include_str!("../../../tests/fixtures/inventory/uv/uv.lock").replace(
+        r#"{ name = "widget" },"#,
+        r#"{ name = "widget" }, { name = "widget" },"#,
+    );
+    let path = root.path().join("uv.lock");
+    fs::write(&path, &lock).unwrap();
+    let read = || upkeep_managers::inventory(root.path(), Default::default()).unwrap();
+    let report = read();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.resolved.len(), 1);
+    assert_eq!(
+        report.resolved[0].declarations,
+        report.discovery.dependencies
+    );
+
+    let second = r#"
+[[package]]
+name = "widget"
+version = "1.3.0"
+source = { registry = "../fixture-index" }
+"#;
+    fs::write(path, lock + second).unwrap();
+    let report = read();
+    assert!(report.resolved.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(
+        report.diagnostics[0].diagnostic.code,
+        upkeep_core::DiagnosticCode::Unsupported
+    );
+    assert!(
+        report.diagnostics[0]
+            .diagnostic
+            .message
+            .contains("ambiguous version")
+    );
+}
+
+#[test]
+fn optional_peer_must_match_its_declaration_when_installed() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "peerDependencies": {"@scope/widget": "^1"},
+        "peerDependenciesMeta": {"@scope/widget": {"optional": true}}
+    });
+    fs::write(root.path().join("package.json"), manifest.to_string()).unwrap();
+    let mut lock = serde_json::json!({
+        "lockfileVersion": 3,
+        "packages": {"": manifest, "node_modules/@scope/widget": {"version": "1.2.3"}}
+    });
+    let read = |lock: &serde_json::Value| {
+        fs::write(root.path().join("package-lock.json"), lock.to_string()).unwrap();
+        upkeep_managers::inventory(root.path(), Default::default()).unwrap()
+    };
+    let report = read(&lock);
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.resolved.len(), 1);
+    assert_eq!(
+        report.resolved[0].declarations,
+        report.discovery.dependencies
+    );
+    lock["packages"]["node_modules/@scope/widget"]["version"] = "2.0.0".into();
+    let report = read(&lock);
+    assert!(report.resolved.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(
+        report.diagnostics[0].diagnostic.code,
+        upkeep_core::DiagnosticCode::InvalidManifest
+    );
+}

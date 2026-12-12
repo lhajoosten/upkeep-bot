@@ -226,6 +226,13 @@ fn get_with_accept(
             .ok_or(FetchError::Temporary)?;
         response = request(remaining)?;
     }
+    read_metadata(response, simple)
+}
+
+fn read_metadata(
+    mut response: ureq::http::Response<ureq::Body>,
+    simple: bool,
+) -> Result<Vec<u8>, FetchError> {
     if response.status().as_u16() != 200 {
         return Err(transport_error(ureq::Error::StatusCode(
             response.status().as_u16(),
@@ -278,6 +285,18 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[test]
+    fn simple_metadata_accepts_media_type_parameters() -> Result<(), Box<dyn std::error::Error>> {
+        let response = ureq::http::Response::builder()
+            .header(
+                "Content-Type",
+                "Application/Vnd.Pypi.Simple.V1+Json; charset=utf-8",
+            )
+            .body(ureq::Body::builder().data(b"{}"))?;
+        assert_eq!(read_metadata(response, true)?, b"{}");
+        Ok(())
+    }
 
     #[test]
     fn checks_names_before_building_paths() {
