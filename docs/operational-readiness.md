@@ -1,0 +1,64 @@
+# Operational readiness
+
+## Evidence at the v0.4.0 baseline
+
+The CLI can discover, inventory and plan Python and npm updates offline with recorded metadata. The portable journey exercises nested projects and checks that inputs stay unchanged. Local validation at 5e47b9d passed 172 Rust tests, six Python release tests and five Azure simulations. The locked dependency audit failed for serde_json 1.0.154 ([#93](https://github.com/lhajoosten/upkeep-bot/issues/93)). Re-run the [engineering gates](engineering-standards.md) on the revision to be shipped.
+
+The [stable image job](https://github.com/lhajoosten/upkeep-bot/actions/runs/46183712255) reported success for v0.4.0. An anonymous pull check returned 401. Require an authenticated pull by digest and run `bash scripts/check-container.sh "$IMAGE" 0.4.0` from the matching checkout before relying on that artifact. Use the actual version for later images. Record the digest and keep the prior working digest for rollback. See [release operations](releasing.md) and [#97](https://github.com/lhajoosten/upkeep-bot/issues/97).
+
+## Verified changes since the baseline
+
+- [#96](https://github.com/lhajoosten/upkeep-bot/pull/96) raised serde_json to 1.0.157. [#109](https://github.com/lhajoosten/upkeep-bot/pull/109) replaced four yanked resolutions and retained transitive advisory checks under cargo-deny 0.22.3.
+- The [v0.4.1 publication](https://github.com/lhajoosten/upkeep-bot/actions/runs/48936737872) built, smoke-tested and scanned c79139c. Its publication record identifies `ghcr.io/lhajoosten/upkeep-bot@sha256:4f1d4dd3975c789f4265ec5460df404ce8d804133608ca838eb294a944645c38` for both the version and latest at publication time. Grype reported zero matches. An independent anonymous pull was unauthorized.
+- [#105](https://github.com/lhajoosten/upkeep-bot/pull/105) made Lint Gate execution mandatory. Complexity findings are advisory. [#107](https://github.com/lhajoosten/upkeep-bot/pull/107) added throttling replays and bounded Azure read retries.
+- The [v0.4.2 release](https://github.com/lhajoosten/upkeep-bot/releases/tag/v0.4.2) points to ec9e918. The [container workflow](https://github.com/lhajoosten/upkeep-bot/actions/runs/48938909129) passed its Grype gate, signed the provenance and SPDX inventory, then verified both attestations and exercised the digest on a fresh runner before promotion. Use the [verification commands](container-evidence.md) before deployment.
+- The [first rolling image](https://github.com/lhajoosten/upkeep-bot/actions/runs/48939492083) passed candidate, independent verification and promotion after CI for fef45c6. Use the SHA tag or verified digest for rollback. The edge alias moves with later successful builds.
+- In an isolated npm fixture, the v0.4.2 CLI prepared a semver update from 7.7.1 to 7.7.2 using a recorded catalog. The patched lockfile installed successfully offline with scripts disabled. Azure draft preview passed locally. Hosted repository access remains unverified ([#23](https://github.com/lhajoosten/upkeep-bot/issues/23)).
+
+## Measuring exercised code
+
+At ce1f4d8, cargo-llvm-cov 0.9.4 reported 69.36% line coverage from the Rust suite alone. Adding the five CI replays raised coverage to 84.07% (8,231 of 9,791 lines). The Azure remote module went from zero to 82.42%. Preserve both layers when reviewing delivery changes. These numbers measure executed lines, including failure paths. They cannot establish that a real provider accepted a request.
+
+Use Rust's llvm-tools component and cargo-llvm-cov 0.9.4 in a fresh checkout. Run the following in Bash at the repository root. The CLI must write its profiles alongside the instrumented tests.
+
+```bash
+set -e
+cargo llvm-cov --workspace --locked --all-features
+(
+  export LLVM_PROFILE_FILE="$PWD/target/llvm-cov-target/upkeep-%p-%4m.profraw"
+  cli=target/llvm-cov-target/debug/upkeep
+  python3 -B scripts/check-azure-scheduled-advisories.py --cli "$cli"
+  for check in iteration-status active-receipt coordination capacity-stale; do
+    python3 -B "scripts/check-azure-$check.py" "$cli"
+  done
+)
+cargo llvm-cov report
+```
+
+## Trust boundaries and recovery
+
+| Boundary | Operator control | Evidence to collect |
+| --- | --- | --- |
+| Untrusted checkout to scanner | Use a read-only mount without credentials or network. Treat diagnostics and exit 4 as incomplete. Scan a fixed checkout since files can change during traversal. | Record the commit, manifest coverage and diagnostics. Investigate missing inputs before preparing a change. |
+| Registry and resolver to preparation | Approve feeds in the runner. Isolate package tools from publishing tokens and restrict egress. Never execute target lifecycle scripts as a validation shortcut. | Keep the plan, input hashes, patch and preparation report together. Regenerate on drift. |
+| Prepared patch to provider | Default to report-only. Bind the target, base revision, bot identity and scope in trusted configuration. Use short-lived repository-scoped credentials only in the publishing job. | Verify remote ownership and current contents before acting. Reconcile an uncertain write before retrying. Follow [Azure recovery](azure-coordination.md) for frozen coordination state. |
+| CI to registry | Keep PR checks read-only. Restrict release writes to trusted workflows and deploy by verified digest. | Match the revision, scan result and publication record. Stop promotion on missing evidence. |
+
+## What remains unproven
+
+1. Rehearse scheduled producer and consumer runs with federation in a dedicated Azure project. Verify one PR on replay, changed-candidate handling, interrupted recovery and private feed routing. Track [#27](https://github.com/lhajoosten/upkeep-bot/issues/27), [#33](https://github.com/lhajoosten/upkeep-bot/issues/33) and [#30](https://github.com/lhajoosten/upkeep-bot/issues/30). Local HTTP replays cannot establish hosted permissions.
+2. Keep GitHub and GitLab publishing opt-in and create-only until lifecycle reconciliation is verified ([#28](https://github.com/lhajoosten/upkeep-bot/issues/28)). Require an operator to resolve ambiguous outcomes.
+3. Prioritize the publication state transitions when reviewing [complexity findings](https://github.com/lhajoosten/upkeep-bot/issues/98). Retain ownership and duplicate-prevention tests during refactoring.
+
+## CI baseline
+
+For Rust CI runs 47659289757, 46183670076, 46183449249, 46183373798 and 46183169711 the median elapsed time was 139 seconds and the median sum of successful job durations was 396 runner-seconds. The separate scanner took 61 seconds on the first run. Its Rust job took 183 seconds including 84 seconds for release compilation. The container job took 133 seconds. Cache hit rates were unavailable. Compare like-for-like job sets and record cache hits before attributing savings to [#100](https://github.com/lhajoosten/upkeep-bot/issues/100).
+
+[Cold PR](https://github.com/lhajoosten/upkeep-bot/actions/runs/48937801479) and [warm main](https://github.com/lhajoosten/upkeep-bot/actions/runs/48938513463) observations after [#110](https://github.com/lhajoosten/upkeep-bot/pull/110) include the required complexity scanner. Times are seconds. Runner totals sum successful jobs without billing multipliers.
+
+| Cache hits | Elapsed | Runner total | Windows | macOS | Rust | Container | Complexity | Quality |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 of 3 | 131 | 506 | 118 | 105 | 108 | 105 | 66 | 4 |
+| 3 of 3 | 120 | 366 | 56 | 35 | 78 | 112 | 83 | 2 |
+
+The warm portable jobs saved 132 runner-seconds in this sample. The container job dominated elapsed time on the warm run. Different revisions, trigger types and runner conditions limit attribution. Compare additional runs before changing the container cache or build strategy.
