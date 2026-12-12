@@ -11,7 +11,9 @@ The CLI composes configuration validation and local Python and TypeScript/npm di
 | `upkeep-edit` | Minimal edits of verified declarations in memory |
 | `upkeep-registry` | Bounded registry reads, PyPI/npm release decoding and release-age evidence |
 
-The CLI depends on config, core, managers, edit and registry. Managers depend on core; config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
+Run `cargo tree --locked -p upkeep-cli -e normal --depth 1` to see the five libraries used directly by the Rust executable. Python scripts exercise mock Azure services and preparation fixtures, audit workflow pins and branch protection, and publish container images. Contributors need Python for those checks. The final image runs the compiled Rust binary without a Python interpreter.
+
+Managers depend on core. Config has no internal crate dependencies. Core must remain independent of filesystem, CLI, registry, and Git platform operations. Configuration should remain independently testable. Additional adapters and traits require a concrete consumer.
 
 Discovery extracts Python `pyproject.toml` dependencies and npm `package.json` dependency sections used by TypeScript/JavaScript projects. Registry queries, manifest edits, and Azure DevOps pull requests remain outside that goal.
 
