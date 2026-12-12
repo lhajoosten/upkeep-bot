@@ -93,29 +93,60 @@ fn request(report: &pr_context::Prepared, deployment: &str, effort: &str) -> Val
         {"role":"user","content":facts.to_string()}]})
 }
 
-fn fetch(url: &str, token: &str, payload: Value) -> Option<String> {
-    let agent = ureq::Agent::config_builder()
-        .proxy(None)
+fn trusted_roots(path: &Path) -> Result<ureq::tls::RootCerts, &'static str> {
+    use ureq::tls::{PemItem, parse_pem};
+    const INVALID: &str = "invalid Foundry CA bundle";
+    if !path.is_absolute() {
+        return Err(INVALID);
+    }
+    let bytes = pr_context::read(path, 1024 * 1024).map_err(|_| INVALID)?;
+    let mut certs = Vec::new();
+    for item in parse_pem(&bytes) {
+        let Ok(PemItem::Certificate(cert)) = item else {
+            return Err(INVALID);
+        };
+        certs.push(cert);
+    }
+    if certs.is_empty() {
+        return Err(INVALID);
+    }
+    Ok(certs.into())
+}
+
+fn agent() -> Result<ureq::Agent, &'static str> {
+    let mut config = ureq::Agent::config_builder()
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(20)))
-        .build()
-        .new_agent();
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(20)));
+    if let Some(path) = std::env::var_os("UPKEEP_FOUNDRY_CA_BUNDLE") {
+        let roots = trusted_roots(Path::new(&path))?;
+        config = config.tls_config(ureq::tls::TlsConfig::builder().root_certs(roots).build());
+    }
+    Ok(config.build().new_agent())
+}
+
+fn fetch(agent: &ureq::Agent, url: &str, token: &str, payload: Value) -> Result<String, String> {
     let mut response = agent
         .post(url)
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", "application/json")
         .send(payload.to_string().as_bytes())
-        .ok()?;
-    if response.status().as_u16() != 200 {
-        return None;
+        .map_err(|_| "transport failure, check connectivity, proxy and TLS trust")?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!("HTTP {status}"));
     }
     let bytes = response
         .body_mut()
         .with_config()
         .limit(32768)
         .read_to_vec()
-        .ok()?;
-    let result: Value = serde_json::from_slice(&bytes).ok()?;
+        .map_err(|_| "failed to read bounded response")?;
+    let result: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid response JSON")?;
+    question_from(&result).ok_or_else(|| "missing, incomplete or rejected question".to_owned())
+}
+
+fn question_from(result: &Value) -> Option<String> {
     let choice = &result["choices"][0];
     if choice["finish_reason"] != "stop" || !choice["message"]["refusal"].is_null() {
         return None;
@@ -139,16 +170,21 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     let question = std::env::var("UPKEEP_FOUNDRY_TOKEN")
         .ok()
         .filter(|s| !s.is_empty() && s.len() <= 16384 && s.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| "missing or invalid Entra token".to_owned())
         .and_then(|token| {
             fetch(
+                &agent()?,
                 &url,
                 &token,
                 request(&report, &args.deployment, &args.effort),
             )
-        });
-    if question.is_none() {
-        eprintln!("Foundry suggestion unavailable or rejected. Keeping deterministic review text.")
-    }
+        })
+        .map_err(|reason| {
+            eprintln!(
+                "Foundry suggestion unavailable ({reason}). Keeping deterministic review text."
+            )
+        })
+        .ok();
     serde_json::to_writer(
         std::io::stdout().lock(),
         &Note {
@@ -202,18 +238,43 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_trust_configuration() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().canonicalize()?.join("roots.pem");
+        std::fs::write(&path, "not a certificate")?;
+        assert!(trusted_roots(&path).is_err());
+        assert!(trusted_roots(Path::new("roots.pem")).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn entra_chat_contract() -> Result<(), Box<dyn std::error::Error>> {
+        let question = "Which regression tests cover the updated dependencies?";
+        let body = json!({"choices":[{"finish_reason":"stop","message":{"content":question}}]})
+            .to_string();
+        assert_eq!(round_trip("200 OK", body)?.as_deref(), Ok(question));
+        assert_eq!(
+            round_trip("403 Forbidden", "sensitive response text".into())?.as_deref(),
+            Err(&"HTTP 403".to_string())
+        );
+        Ok(())
+    }
+
+    fn round_trip(
+        status: &'static str,
+        body: String,
+    ) -> Result<Result<String, String>, Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!(
             "http://{}/openai/v1/chat/completions",
             listener.local_addr()?
         );
-        let question = "Which regression tests cover the updated dependencies?";
         let server = thread::spawn(move || -> std::io::Result<()> {
             let (mut stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
             let mut input = Vec::new();
-            for byte in std::io::BufReader::new(&mut stream).take(8192).bytes() {
+            let mut reader = std::io::BufReader::new(&mut stream);
+            for byte in reader.by_ref().take(8192).bytes() {
                 input.push(byte?);
                 if input.ends_with(b"\r\n\r\n") {
                     break;
@@ -222,18 +283,23 @@ mod tests {
             let headers = String::from_utf8_lossy(&input).to_lowercase();
             assert!(headers.starts_with("post /openai/v1/chat/completions "));
             assert!(headers.contains("authorization: bearer test-only"));
-            let body = json!({"choices":[{"finish_reason":"stop","message":{"content":question}}]})
-                .to_string();
+            let mut payload = [0; 2];
+            reader.read_exact(&mut payload)?;
+            assert_eq!(&payload, b"{}");
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             )
         });
-        let result = fetch(&url, "test-only", json!({}));
+        let local = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .proxy(None)
+            .build()
+            .new_agent();
+        let result = fetch(&local, &url, "test-only", json!({}));
         server.join().map_err(|_| "mock server failed")??;
-        assert_eq!(result.as_deref(), Some(question));
-        Ok(())
+        Ok(result)
     }
 }
