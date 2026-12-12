@@ -278,6 +278,77 @@ def image_config(docker, archive_path):
     return sha256(data), json.loads(data)
 
 
+BUILD_REF = "io.upkeep.build-ref"
+
+
+def release_ref(tag):
+    return "refs/heads/main" if tag.startswith("sha-") else f"refs/tags/{tag}"
+
+
+def sibling_tag(tag, revision, version):
+    if tag == version:
+        return f"sha-{revision}"
+    # A CLI version is normally shared by many main commits. Only the exact
+    # stable landing can use its tag build. Include annotated Git tags.
+    tags = subprocess.check_output(
+        ["git", "tag", "--points-at", revision, "--list", version], text=True
+    )
+    return version if tags.strip() == version else None
+
+
+def retained_image(registry, tag, revision):
+    """Prefer the destination itself. Only inspect the opposite immutable tag."""
+    identity = expected_identity(tag, revision)
+    manifest = registry.manifest(tag)
+    destination = release_ref(tag)
+    if manifest:
+        config = registry.config(manifest[1])
+        require(config_identity(config) == identity, "Existing version image has a conflicting identity.")
+        producer = config["config"]["Labels"].get(BUILD_REF, destination)
+        if producer == destination:
+            return manifest, producer
+    sibling = sibling_tag(tag, revision, identity[0])
+    other = registry.manifest(sibling) if sibling else None
+    if manifest:
+        require(other and other[0] == manifest[0], "Retained release differs from its producer.")
+    if not other:
+        return None, destination
+    config = registry.config(other[1])
+    require(config_identity(config) == identity, "Sibling image has a conflicting identity.")
+    producer = config["config"]["Labels"].get(BUILD_REF)
+    if producer is None and not manifest:
+        # Legacy builds lack a producer hint. Never guess a signing identity.
+        return None, destination
+    require(producer == release_ref(sibling), "Unexpected producer ref.")
+    return other, producer
+
+
+def prepare_image(docker, directory, manifest, producer, revision):
+    digest = ""
+    if manifest:
+        digest = manifest[0]
+        retained = f"{IMAGE}@{digest}"
+        subprocess.run(
+            ["bash", "scripts/verify-container-attestations.sh", retained, producer],
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": os.environ["HOME"],
+                "DOCKER_CONFIG": directory,
+                "GH_TOKEN": os.environ["GHCR_TOKEN"],
+                "RELEASE_SHA": revision,
+                "VERSION": cli_version(),
+            },
+            check=True,
+            timeout=180,
+        )
+        docker("pull", "--platform", PLATFORM, retained)
+        docker("tag", retained, CANDIDATE)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"reused={str(bool(manifest)).lower()}", file=output)
+        print(f"retained_digest={digest}", file=output)
+        print(f"producer_ref={producer}", file=output)
+
+
 def registry_operation(command, tag, revision):
     credential = f"{os.environ['GHCR_ACTOR']}:{os.environ['GHCR_TOKEN']}"
     auth = base64.b64encode(credential.encode()).decode()
@@ -303,20 +374,9 @@ def registry_operation(command, tag, revision):
             )
             require(result.returncode == 0, f"Docker {args[0]} failed.")
 
-        existing = registry.manifest(tag)
-        if existing:
-            require(
-                config_identity(registry.config(existing[1])) == identity,
-                "Existing version image has a conflicting identity.",
-            )
+        existing, producer = retained_image(registry, tag, revision)
         if command == "prepare":
-            if existing:
-                retained = f"{IMAGE}@{existing[0]}"
-                docker("pull", "--platform", PLATFORM, retained)
-                docker("tag", retained, CANDIDATE)
-            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-                print(f"reused={str(bool(existing)).lower()}", file=output)
-            return
+            return prepare_image(docker, directory, existing, producer, revision)
 
         config_digest, config = image_config(docker, path / "candidate.tar")
         require(
@@ -324,15 +384,20 @@ def registry_operation(command, tag, revision):
             "Tested image has a conflicting identity.",
         )
         require(
-            bool(existing) == (os.environ["REUSED"] == "true"),
-            "Release tag changed while testing the image.",
+            (existing[0] if existing else "") == os.environ["RETAINED_DIGEST"]
+            and producer == os.environ["PRODUCER_REF"],
+            "Release digest or producer changed while testing the image.",
         )
         if not existing:
+            require(
+                config["config"]["Labels"].get(BUILD_REF) == producer,
+                "New image lacks its expected build ref.",
+            )
             tag = f"candidate-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
             reference = f"{IMAGE}:{tag}"
             docker("tag", CANDIDATE, reference)
             docker("push", "--platform", PLATFORM, reference)
-        published = registry.manifest(tag)
+        published = existing or registry.manifest(tag)
         require(
             published and published[1] == config_digest,
             "Version image differs from tested image.",
@@ -366,10 +431,15 @@ def publish(registry, tag, revision, digest):
     candidate = registry.manifest(digest)
     identity = expected_identity(tag, revision)
     require(candidate and candidate[0] == digest, "Verified manifest unavailable.")
-    require(
-        config_identity(registry.config(candidate[1])) == identity,
-        "Verified image has a conflicting identity.",
-    )
+    config = registry.config(candidate[1])
+    require(config_identity(config) == identity, "Verified image has a conflicting identity.")
+    producer = config["config"]["Labels"].get(BUILD_REF, release_ref(tag))
+    if producer != release_ref(tag):
+        retained, origin = retained_image(registry, tag, revision)
+        require(
+            retained and retained[0] == digest and origin == producer,
+            "Verified producer changed before publication.",
+        )
     rolling = tag == f"sha-{revision}"
     existing = registry.manifest(tag)
     if existing:
@@ -390,10 +460,11 @@ def publish(registry, tag, revision, digest):
         f"{alias}Digest": alias_digest,
         "configDigest": candidate[1],
         "source": SOURCE,
+        "producerRef": producer,
         "revision": revision,
         "version": identity[0][1:],
         "platform": PLATFORM,
-        "reused": existing is not None,
+        "reused": existing is not None or producer != release_ref(tag),
     }
     Path("reports/container-release/publication.json").write_text(
         json.dumps(evidence, indent=2) + "\n"
@@ -401,7 +472,7 @@ def publish(registry, tag, revision, digest):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(f"Upkeep image `{IMAGE}@{digest}` from `{revision}`\n", file=summary)
         print(
-            f"Tag `{tag}` · {alias} `{alias_digest}` · reused `{evidence['reused']}`",
+            f"Tag `{tag}` · {alias} `{alias_digest}` · producer `{producer}` · reused `{evidence['reused']}`",
             file=summary,
         )
 
@@ -444,13 +515,19 @@ def main():
         print(f"outcome={outcome}", file=output)
 
 
+def fail(message):
+    # All callers supply controlled text only. Never annotate raw HTTP errors.
+    print(f"::error title=Container release::{message}", file=sys.stderr)
+    sys.exit(1)
+
+
 if __name__ == "__main__":
     try:
         main()
     except HTTPError as error:
-        sys.exit(f"Registry request failed (HTTP {error.code}).")
+        fail(f"Registry request failed (HTTP {error.code}).")
     except ReleaseError as error:
-        sys.exit(str(error))
+        fail(str(error))
     except (
         OSError,
         KeyError,
@@ -459,4 +536,4 @@ if __name__ == "__main__":
         tarfile.TarError,
         subprocess.SubprocessError,
     ) as error:
-        sys.exit(f"Container release failed ({type(error).__name__}).")
+        fail(f"Container release failed ({type(error).__name__}).")
