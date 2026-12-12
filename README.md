@@ -67,6 +67,8 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 
 ## Set up automation
 
+[Give your coding assistant the Azure Repos setup prompt](llm.md) to start with a read-only pipeline.
+
 | Goal | Start here |
 | --- | --- |
 | Inspect a pnpm workspace | [Inventory subpackages and edit direct or catalog pins](docs/pnpm.md). Regenerate and verify the lockfile separately. |
