@@ -36,6 +36,23 @@ with tempfile.TemporaryDirectory() as tmp:
     args = ['--target',str(root/'target.json'),'--path',str(root),'--report',str(root/'prepared.json'),'--patch',str(root/'update.patch')]
     draft = json.loads(subprocess.check_output([binary, 'azure-preview', *args], text=True))
     source = draft['pull_request']['sourceRefName']
+    assert 'labels' not in draft['pull_request']
+    target_file = root / 'target.json'
+    target = json.loads(target_file.read_text())
+    for invalid in [None, "deps:frontend", [""], [" bad"], ["bad\nlabel"], ["duplicate", "DUPLICATE"]]:
+        target_file.write_text(json.dumps({**target, 'labels': invalid}))
+        rejected = subprocess.run([binary, 'azure-preview', *args], capture_output=True)
+        assert rejected.returncode == 5 and not rejected.stdout
+    for names in [[], ["deps:frontend"], ["deps:backend", "dependencies"]]:
+        target_file.write_text(json.dumps({**target, 'labels': names}))
+        changed = json.loads(subprocess.check_output([binary, 'azure-preview', *args], text=True))
+        expected = dict(draft['pull_request'])
+        if names:
+            expected['labels'] = [{'name': name} for name in names]
+        assert changed['pull_request'] == expected
+    # Label changes never change the logical branch identity.
+    target_file.write_text(json.dumps({**target, 'labels': ['deps:frontend']}))
+
     report2 = {**report, 'update_group':'second'}
     (root / 'prepared2.json').write_text(json.dumps(report2))
     args2 = ['--target',str(root/'target.json'),'--path',str(root),'--report',str(root/'prepared2.json'),'--patch',str(root/'update.patch')]
@@ -163,6 +180,12 @@ with tempfile.TemporaryDirectory() as tmp:
             result=subprocess.run(cmd,env=env,capture_output=True,text=True)
             assert result.returncode == 0, result.stderr
             assert json.loads(result.stdout)['result']=='created'
+            assert state['pr']['labels'] == [{'name': 'deps:frontend'}]
+            target['labels'] = ['deps:backend']
+            (root/'target.json').write_text(json.dumps(target))
+            replay = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+            assert json.loads(replay.stdout)['result'] == 'unchanged'
+            assert state['pr']['labels'] == [{'name': 'deps:frontend'}]
             assert json.loads(state['commits'][state['refs'][coord]]['coord_file'])['held'] is None
             state['barrier']=threading.Barrier(2)
             from concurrent.futures import ThreadPoolExecutor

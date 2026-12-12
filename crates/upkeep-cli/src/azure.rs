@@ -47,6 +47,8 @@ struct Target {
     // Only stable target coordinates participate in the source branch identity.
     #[serde(default, skip_serializing)]
     rollout: upkeep_config::Rollout,
+    #[serde(default, skip_serializing)]
+    labels: Vec<String>,
 }
 
 fn guid(id: &str) -> bool {
@@ -203,7 +205,16 @@ impl Delivery {
             .map_err(|_| Failure::new(5, "invalid target identity"))?;
         let id = digest_bytes(&key);
         let source = format!("refs/heads/upkeep/{}", &id[..32]);
-        let draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
+        let mut draft = serde_json::json!({"sourceRefName":source,"targetRefName":base,"title":title,"description":description,"isDraft":true});
+        // The create endpoint accepts WebApiTagDefinition objects. Keep labels
+        // on this single POST so a lost response never requires a second write.
+        if !target.labels.is_empty() {
+            draft["labels"] = target
+                .labels
+                .iter()
+                .map(|name| serde_json::json!({"name": name}))
+                .collect();
+        }
         Ok(Self {
             operation,
             target,
@@ -305,9 +316,27 @@ fn bot_id(message: &str) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new(5, message))
 }
 
-fn parse_target(bytes: &[u8]) -> Result<Target, Failure> {
-    let mut target: Target = serde_json::from_slice(bytes)
+fn read_target(bytes: &[u8]) -> Result<Target, Failure> {
+    let target: Target = serde_json::from_slice(bytes)
         .map_err(|_| Failure::new(5, "invalid Azure delivery target"))?;
+    let mut seen = std::collections::BTreeSet::new();
+    for label in &target.labels {
+        if label.is_empty()
+            || label.trim() != label
+            || label.chars().any(char::is_control)
+            || !seen.insert(label.to_lowercase())
+        {
+            return Err(Failure::new(
+                5,
+                "Azure labels must be unique, nonempty names without surrounding whitespace or control characters",
+            ));
+        }
+    }
+    Ok(target)
+}
+
+fn parse_target(bytes: &[u8]) -> Result<Target, Failure> {
+    let mut target = read_target(bytes)?;
     if target.organization.is_empty()
         || target.organization.len() > 50
         || !target
@@ -444,8 +473,7 @@ fn read_manifest(path: &std::path::Path) -> Result<(RunManifest, Target, Vec<u8>
     if digest_bytes(&target_bytes) != manifest.target_sha256 {
         return Err(Failure::new(5, "Azure run target digest mismatch"));
     }
-    let target: Target = serde_json::from_slice(&target_bytes)
-        .map_err(|_| Failure::new(5, "invalid Azure delivery target"))?;
+    let target = read_target(&target_bytes)?;
     let candidates = &mut manifest.candidates;
     candidates.sort_by(|a, b| a.report_sha256.cmp(&b.report_sha256));
     if candidates
