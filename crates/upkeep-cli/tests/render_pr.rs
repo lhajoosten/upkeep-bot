@@ -236,6 +236,7 @@ fn grouped_review_scopes_security_claims_to_the_exact_installation_and_transitio
     second["declaration"]["requirement"] = json!(">=1");
     second["declaration"]["constraint"] = json!(">=1");
     second["lockfile_only"] = json!(true);
+    second["release_notes"] = Value::Null;
     let mut report = json!({
         "schema_version":1,"base_revision":"1".repeat(40),"patch_sha256":hash,"resolver_image":"fixture",
         "update_group":"tools","updates":[update("api"),second],
@@ -255,12 +256,22 @@ fn grouped_review_scopes_security_claims_to_the_exact_installation_and_transitio
         serde_json::from_slice(&result.get_output().stdout).unwrap()
     };
     let result = preview(&report, &[]);
-    assert_eq!(result["title"], "fix(deps): Update dependency group tools");
+    assert_eq!(result["title"], "fix(deps): Update 1 package in tools");
     let body = result["body"].as_str().unwrap();
     assert!(body.contains("Major releases can break APIs"));
     assert!(body.contains("lockfile only"));
     assert_eq!(body.matches("rescan reports cleared advisories").count(), 1);
-    assert_eq!(body.matches("Release notes unavailable").count(), 2);
+    assert_eq!(
+        body.matches("No release notes link in the preparation report")
+            .count(),
+        1
+    );
+    assert_eq!(
+        body.matches("Supplied release notes link failed validation")
+            .count(),
+        1
+    );
+    assert!(!body.contains("unavailable for"));
     assert!(!body.contains("token=untrusted"));
     assert!(body.contains("TEST&#45;1") && body.contains("TEST&#45;2"));
     assert!(body.contains("Complete post-scan finding inventory unavailable"));
@@ -283,10 +294,7 @@ fn grouped_review_scopes_security_claims_to_the_exact_installation_and_transitio
         let mut changed = report.clone();
         changed["security"]["checks"][0][field] = value;
         let result = preview(&changed, &[]);
-        assert_eq!(
-            result["title"],
-            "chore(deps): Update dependency group tools"
-        );
+        assert_eq!(result["title"], "chore(deps): Update 1 package in tools");
         assert!(
             !result["body"]
                 .as_str()
@@ -296,10 +304,7 @@ fn grouped_review_scopes_security_claims_to_the_exact_installation_and_transitio
     }
     report["security"] = Value::Null;
     let ordinary = preview(&report, &[]);
-    assert_eq!(
-        ordinary["title"],
-        "chore(deps): Update dependency group tools"
-    );
+    assert_eq!(ordinary["title"], "chore(deps): Update 1 package in tools");
     assert!(
         ordinary["body"]
             .as_str()
@@ -373,6 +378,13 @@ fn azure_groups_keep_all_transitions_and_budget_optional_links_before_publicatio
             .assert()
             .success();
         let value: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let count = report["updates"].as_array().unwrap().len();
+        assert!(
+            value["pull_request"]["title"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("Update {count} packages in web"))
+        );
         value["pull_request"]["description"]
             .as_str()
             .unwrap()
@@ -397,6 +409,25 @@ fn azure_groups_keep_all_transitions_and_budget_optional_links_before_publicatio
     assert!(links > 0 && links < 60);
     assert!(body.contains(&format!("Omitted {} release links", 60 - links)));
     assert!(body.contains(report["patch_sha256"].as_str().unwrap()));
+
+    let mut sparse = grouped_report(root, 30);
+    for update in &mut sparse["updates"].as_array_mut().unwrap()[..28] {
+        update["release_notes"] = Value::Null;
+    }
+    let body = preview(&sparse);
+    assert!(body.contains("no release notes link for 28 of 30 updates"));
+    assert_eq!(body.matches("[Release notes](<").count(), 2);
+    assert!(!body.contains("Omitted") && !body.contains("failed validation"));
+
+    sparse["updates"][28]["release_notes"] = json!("https://example.test/changes?secret=hidden");
+    sparse["updates"][29]["release_notes"] =
+        json!(format!("https://example.test/{}", "x".repeat(3000)));
+    let body = preview(&sparse);
+    assert!(body.contains("no release notes link for 28 of 30 updates"));
+    assert!(body.contains("Supplied links failed validation for 1 of 30 updates"));
+    assert!(body.contains("Omitted 1 release link to fit this description"));
+    assert!(!body.contains("secret") && !body.contains("example.test"));
+    assert!(body.encode_utf16().count() <= 4000);
 
     let mut secured = grouped_report(root, 30);
     secured["security"] = json!({"scanner_image":"scanner","planning_report_sha256":"1".repeat(64),
