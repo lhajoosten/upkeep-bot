@@ -37,8 +37,7 @@ impl Feeds {
         let Some(path) = path else {
             return Ok(Self::default());
         };
-        let resolved = policy_path(path, checkout)?;
-        let data = read_policy(&resolved)?;
+        let data = read_policy(path, checkout)?;
         let policy: Self = serde_json::from_slice(&data)
             .map_err(|_| Failure::new(4, "invalid runner feed policy"))?;
         if policy.feeds.contains_key("public") {
@@ -315,9 +314,11 @@ fn resolve_external(lexical: PathBuf, root: &Path) -> Result<PathBuf, Failure> {
     }
     Ok(resolved)
 }
-fn read_policy(resolved: &Path) -> Result<Vec<u8>, Failure> {
-    let mut data = Vec::new();
-    if !fs::symlink_metadata(resolved).is_ok_and(|m| m.file_type().is_file()) {
+/// Require a regular runner input outside the checkout, without symlink traversal.
+/// Callers must bound the read and map policy diagnostics for other input types.
+pub(super) fn open_runner_file(path: &Path, checkout: &Path) -> Result<cap_std::fs::File, Failure> {
+    let resolved = policy_path(path, checkout)?;
+    if !fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_file()) {
         return Err(Failure::new(4, "runner feed policy must be a regular file"));
     }
     let mut options = OpenOptions::new();
@@ -341,7 +342,13 @@ fn read_policy(resolved: &Path) -> Result<Vec<u8>, Failure> {
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(Failure::new(4, "runner feed policy must be a regular file"));
     }
-    file.take(65537)
+    Ok(file)
+}
+
+fn read_policy(path: &Path, checkout: &Path) -> Result<Vec<u8>, Failure> {
+    let mut data = Vec::new();
+    open_runner_file(path, checkout)?
+        .take(65537)
         .read_to_end(&mut data)
         .map_err(|_| Failure::new(4, "cannot read runner feed policy"))?;
     if data.len() > 65536 {

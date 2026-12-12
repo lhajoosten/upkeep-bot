@@ -40,6 +40,22 @@ The report records the base revision, image ID, selected update, every importer 
 
 Use [Azure delivery controls](azure-delivery.md) with the same checkout, report and patch. The report contains hashes only, so the runner needs Git and access to the recorded commit. The artifact-only container example requires embedded file contents and cannot consume this report. For an authorized draft, set the target rollout to publish and use `azure-publish` with the same arguments and runner identity. Repeat that command with unchanged evidence to reconcile the same draft. Keep publication credentials out of the resolver job.
 
+## Optional public npm release notes
+
+To include a release link, add both flags to the preparation command above.
+
+```bash
+upkeep pnpm-prepare --inventory "$bundle/inventory.json" --base "$(cat "$bundle/base")" \
+  --manifest apps/web/package.json --package semver --from 7.7.1 --to 7.7.2 \
+  --resolver-image "$IMAGE_ID" --resolver-cache "$SEED" \
+  --npm-metadata /trusted/semver.json --github-releases /trusted/releases.json \
+  --output "$bundle/linked.patch" > "$bundle/linked.json"
+```
+
+Supply the full public npm package response for the selected name, including `versions` and `time`, and the [GitHub evidence snapshot](pr-context.md) from approved repositories. The runner must establish provenance and protect both inputs. Use regular files outside the checkout, each at most 8 MiB, without symlinks or parent traversal. Preparation reads the files locally and never requests URLs from the package or snapshot.
+
+The target record must identify the exact name and version and use the canonical public npm tarball URL. Invalid evidence, private routes and mismatched targets stop preparation. A validated package changelog takes precedence over an unambiguous GitHub match. With neither flag, or when no validated link matches, the report leaves `release_notes` empty. The link affects the report and draft text only. The workspace patch stays the same.
+
 ## Reproduce the offline rehearsal
 
 On a trusted, network-enabled seed builder with the approved pnpm 12.29.0 executable on PATH, populate the public packages for the fixture. The store and metadata cache must use the same pnpm version and platform as the resolver.

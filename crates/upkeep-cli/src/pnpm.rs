@@ -1,4 +1,5 @@
 //! Inventory, edit and prepare pnpm workspaces without running project scripts.
+mod notes;
 mod workspace;
 use super::{Failure, digest_bytes, prepare};
 use cap_std::fs::Dir;
