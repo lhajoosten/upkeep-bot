@@ -39,74 +39,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *x):
         pass
 
-    def do_GET(self):
-        self.server.requests.append((self.path, self.headers.get("Authorization")))
-        if self.path == "/widget":
-            versions = {}
-            for v, b in self.server.blobs.items():
-                versions[v] = {
-                    "name": "widget",
-                    "version": v,
-                    "dist": {
-                        "tarball": self.server.url + "/" + v + ".tgz",
-                        "integrity": "sha512-"
-                        + base64.b64encode(hashlib.sha512(b).digest()).decode(),
-                    },
-                }
-
+    def package_metadata(self, name, blobs, latest, prefix=""):
+        versions = {}
+        for version, archive in blobs.items():
+            checksum = base64.b64encode(hashlib.sha512(archive).digest()).decode()
+            versions[version] = {
+                "name": name,
+                "version": version,
+                "dist": {
+                    "tarball": f"{self.server.url}/{prefix}{version}.tgz",
+                    "integrity": "sha512-" + checksum,
+                },
+            }
+        if name == "widget":
             if getattr(self.server, "tampered", False):
                 versions["1.0.1"]["dependencies"] = {"child": "1.0.0"}
             if getattr(self.server, "nested", False):
                 versions["1.0.1"]["dependencies"] = {"child": "^2.0.0"}
-            data = json.dumps(
-                {
-                    "name": "widget",
-                    "dist-tags": {"latest": "1.0.1"},
-                    "versions": versions,
-                    "time": {v: "2024-01-01T00:00:00Z" for v in versions},
-                }
-            ).encode()
+        return json.dumps(
+            {
+                "name": name,
+                "dist-tags": {"latest": latest},
+                "versions": versions,
+                "time": {v: "2024-01-01T00:00:00Z" for v in versions},
+            }
+        ).encode()
+
+    def do_GET(self):
+        self.server.requests.append((self.path, self.headers.get("Authorization")))
+        if self.path == "/widget":
+            data = self.package_metadata("widget", self.server.blobs, "1.0.1")
         elif self.path.lower() == "/@node_modules%2fchild":
-            versions = {}
-            for version, data_blob in self.server.blobs.items():
-                versions[version] = {
-                    "name": "@node_modules/child",
-                    "version": version,
-                    "dist": {
-                        "tarball": self.server.url + "/" + version + ".tgz",
-                        "integrity": "sha512-"
-                        + base64.b64encode(hashlib.sha512(data_blob).digest()).decode(),
-                    },
-                }
-            data = json.dumps(
-                {
-                    "name": "@node_modules/child",
-                    "versions": versions,
-                    "dist-tags": {"latest": "1.0.1"},
-                    "time": {v: "2024-01-01T00:00:00Z" for v in versions},
-                }
-            ).encode()
+            data = self.package_metadata("@node_modules/child", self.server.blobs, "1.0.1")
         elif self.path == "/child":
-            child_versions = {}
-            for version in ["1.0.0", "2.0.0"]:
-                child = self.server.child_blobs[version]
-                child_versions[version] = {
-                    "name": "child",
-                    "version": version,
-                    "dist": {
-                        "tarball": self.server.url + "/child-" + version + ".tgz",
-                        "integrity": "sha512-"
-                        + base64.b64encode(hashlib.sha512(child).digest()).decode(),
-                    },
-                }
-            data = json.dumps(
-                {
-                    "name": "child",
-                    "dist-tags": {"latest": "2.0.0"},
-                    "versions": child_versions,
-                    "time": {v: "2024-01-01T00:00:00Z" for v in child_versions},
-                }
-            ).encode()
+            data = self.package_metadata("child", self.server.child_blobs, "2.0.0", "child-")
         elif self.path[1:-4] in self.server.blobs:
             data = self.server.blobs[self.path[1:-4]]
         else:
