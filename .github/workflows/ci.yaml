@@ -117,6 +117,8 @@ jobs:
           fetch-depth: 0
       - name: Test container release tooling
         run: python3 -B -m unittest discover -s tests -p "test_*.py"
+      - name: Test branch protection planning and readback offline
+        run: python3 -B scripts/test_branch_protection.py
       - name: Build and smoke test the Linux container
         run: |
           version=$(PYTHONPATH=scripts python3 -B -c 'from container_release import cli_version; print(cli_version())')
