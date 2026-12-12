@@ -37,6 +37,9 @@ pub(super) struct Options {
     /// Runner-owned JSON feed policy outside the repository.
     #[arg(long)]
     feed_policy: Option<PathBuf>,
+    /// Trusted GitHub releases JSON array for offline public npm release links.
+    #[arg(long)]
+    github_releases: Option<PathBuf>,
     /// Read a JSON catalog from stdin, keyed by ecosystem then package.
     #[arg(long)]
     stdin: bool,
@@ -219,6 +222,7 @@ fn releases(
     catalog: Option<&Catalog>,
     feed: &str,
     policy: &super::feeds::Feeds,
+    github: &upkeep_registry::github::Releases,
 ) -> Result<Releases, Failure> {
     let body = if let Some(catalog) = catalog {
         catalog_body(catalog, feed, ecosystem, name)?
@@ -246,17 +250,21 @@ fn releases(
             Releases::Python(releases)
         })
         .map_err(|e| Failure::new(4, e.to_string())),
-        Ecosystem::Npm => npm::parse_releases(name, &body)
-            .map(|mut releases| {
-                if feed != "public" {
-                    for release in &mut releases {
-                        release.release_notes = None;
-                        release.source = None;
-                    }
+        Ecosystem::Npm => (if feed == "public" {
+            npm::parse_with_releases(name, &body, github)
+        } else {
+            npm::parse_releases(name, &body)
+        })
+        .map(|mut releases| {
+            if feed != "public" {
+                for release in &mut releases {
+                    release.release_notes = None;
+                    release.source = None;
                 }
-                Releases::Npm(releases, evidence)
-            })
-            .map_err(|e| Failure::new(4, e.to_string())),
+            }
+            Releases::Npm(releases, evidence)
+        })
+        .map_err(|e| Failure::new(4, e.to_string())),
     }
 }
 
@@ -552,6 +560,7 @@ struct Planner<'a> {
     inventory: &'a Inventory,
     now: Timestamp,
     catalog: Option<Catalog>,
+    github: upkeep_registry::github::Releases,
     feed_policy: super::feeds::Feeds,
     limit: Option<u16>,
     registry_packages: usize,
@@ -635,6 +644,14 @@ fn npm_evidence(
 }
 
 impl<'a> Planner<'a> {
+    fn npm_routes_sha256(&self) -> Option<String> {
+        if self.config.has_private_feeds("npm") && self.catalog.is_none() {
+            super::feeds::npm_routes_identity(self.config, &self.feed_policy).ok()
+        } else {
+            None
+        }
+    }
+
     fn lookup(
         &mut self,
         ecosystem: Ecosystem,
@@ -654,6 +671,7 @@ impl<'a> Planner<'a> {
             self.catalog.as_ref(),
             feed,
             &self.feed_policy,
+            &self.github,
         )
     }
 
@@ -733,6 +751,18 @@ impl<'a> Planner<'a> {
     }
 }
 
+fn github_releases(
+    path: Option<&std::path::Path>,
+) -> Result<upkeep_registry::github::Releases, Failure> {
+    let Some(path) = path else {
+        return Ok(Default::default());
+    };
+    let bytes = super::pr_context::read(path, upkeep_registry::MAX_METADATA_BYTES)
+        .map_err(|_| Failure::new(4, "cannot read GitHub releases snapshot (8 MiB maximum)"))?;
+    upkeep_registry::github::Releases::parse(&bytes)
+        .map_err(|_| Failure::new(4, "invalid GitHub releases snapshot"))
+}
+
 fn build_plan<'a>(
     args: &'a Options,
     config: &'a Config,
@@ -747,17 +777,13 @@ fn build_plan<'a>(
     let locked = locked_declarations(inventory);
     let catalog = args.stdin.then(catalog).transpose()?;
     let feed_policy = super::feeds::Feeds::load(args.feed_policy.as_deref(), &args.path)?;
-    let npm_routes_sha256 = if config.has_private_feeds("npm") && catalog.is_none() {
-        super::feeds::npm_routes_identity(config, &feed_policy).ok()
-    } else {
-        None
-    };
     let mut planner = Planner {
         args,
         config,
         inventory,
         now,
         catalog,
+        github: github_releases(args.github_releases.as_deref())?,
         feed_policy,
         limit,
         registry_packages: 0,
@@ -806,7 +832,7 @@ fn build_plan<'a>(
     Ok(Plan {
         entries,
         registry_packages: planner.registry_packages,
-        npm_routes_sha256,
+        npm_routes_sha256: planner.npm_routes_sha256(),
     })
 }
 
