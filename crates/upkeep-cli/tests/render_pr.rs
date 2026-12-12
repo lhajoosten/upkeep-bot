@@ -37,10 +37,17 @@ fn single_update_renders_scope_and_escapes_untrusted_path() {
     let first = run();
     assert_eq!(first, run());
     let result: Value = serde_json::from_slice(&first).unwrap();
-    assert_eq!(result["title"], "Update widget from 1.0.0 to 1.1.0");
+    assert_eq!(
+        result["title"],
+        "chore(deps): Update widget from 1.0.0 to 1.1.0"
+    );
     let body = result["body"].as_str().unwrap();
     assert!(body.contains("[Release notes](<https://example.org/changes>)"));
     assert!(body.contains("manifest and lockfile"));
+    assert!(body.contains("Check new defaults"));
+    assert!(body.contains("No advisory scan evidence was supplied."));
+    assert!(body.contains("The patch matches SHA-256"));
+    assert!(!body.contains("Offline resolution verified"));
     assert!(!body.contains("<img>") && !body.contains("[link]"));
     assert!(body.contains("&#60;img&#62;"));
     let mut security_report = report;
@@ -205,4 +212,229 @@ fn azure_budgets_whole_finding_rows_in_utf16_and_keeps_mandatory_evidence() {
     let too_long = run();
     assert_eq!(too_long.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&too_long.stderr).contains("exceeds 4000"));
+}
+
+#[test]
+fn grouped_review_scopes_security_claims_to_the_exact_installation_and_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let patch = b"grouped fixture";
+    let hash: String = ring::digest::digest(&ring::digest::SHA256, patch)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    fs::write(root.join("patch"), patch).unwrap();
+    let update = |path: &str| {
+        json!({
+            "declaration":{"ecosystem":"npm","manifest":format!("{path}/package.json"),"name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},
+            "baseline":"1.0.0","target":"2.0.0","category":"major","lockfile":format!("{path}/package-lock.json"),"lockfile_only":false,
+            "release_notes":"https://example.org/changes?token=untrusted"
+        })
+    };
+    let mut second = update("web");
+    second["declaration"]["requirement"] = json!(">=1");
+    second["declaration"]["constraint"] = json!(">=1");
+    second["lockfile_only"] = json!(true);
+    let mut report = json!({
+        "schema_version":1,"base_revision":"1".repeat(40),"patch_sha256":hash,"resolver_image":"fixture",
+        "update_group":"tools","updates":[update("api"),second],
+        "security":{"scanner_image":"scanner","planning_report_sha256":"1".repeat(64),
+          "before_sha256":"2".repeat(64),"after_sha256":"3".repeat(64),
+          "checks":[{"package":"widget","lockfile":"api/package-lock.json","baseline":"1.0.0","target":"2.0.0",
+                   "cleared":["TEST-1"],"remaining":["TEST-2"]}]}
+    });
+    let preview = |report: &Value, extra: &[&str]| -> Value {
+        fs::write(root.join("report"), report.to_string()).unwrap();
+        let result = cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args(["render-pr", "--report", "report", "--patch", "patch"])
+            .args(extra)
+            .assert()
+            .success();
+        serde_json::from_slice(&result.get_output().stdout).unwrap()
+    };
+    let result = preview(&report, &[]);
+    assert_eq!(result["title"], "fix(deps): Update dependency group tools");
+    let body = result["body"].as_str().unwrap();
+    assert!(body.contains("Major releases can break APIs"));
+    assert!(body.contains("lockfile only"));
+    assert_eq!(body.matches("rescan reports cleared advisories").count(), 1);
+    assert_eq!(body.matches("Release notes unavailable").count(), 2);
+    assert!(!body.contains("token=untrusted"));
+    assert!(body.contains("TEST&#45;1") && body.contains("TEST&#45;2"));
+    assert!(body.contains("Complete post-scan finding inventory unavailable"));
+    fs::write(
+        root.join("template"),
+        r#"{"title":"Review {{summary}}","body":"{{updates}}"}"#,
+    )
+    .unwrap();
+    let custom = preview(&report, &["--template", "template"]);
+    assert_eq!(custom["title"], "Review Update dependency group tools");
+    assert!(custom["body"].as_str().unwrap().contains("TEST&#45;2"));
+
+    for (field, value) in [
+        ("baseline", json!("0.9.0")),
+        ("target", json!("1.1.0")),
+        ("package", json!("other")),
+        ("lockfile", json!("elsewhere/package-lock.json")),
+        ("cleared", json!([])),
+    ] {
+        let mut changed = report.clone();
+        changed["security"]["checks"][0][field] = value;
+        let result = preview(&changed, &[]);
+        assert_eq!(
+            result["title"],
+            "chore(deps): Update dependency group tools"
+        );
+        assert!(
+            !result["body"]
+                .as_str()
+                .unwrap()
+                .contains("rescan reports cleared advisories")
+        );
+    }
+    report["security"] = Value::Null;
+    let ordinary = preview(&report, &[]);
+    assert_eq!(
+        ordinary["title"],
+        "chore(deps): Update dependency group tools"
+    );
+    assert!(
+        ordinary["body"]
+            .as_str()
+            .unwrap()
+            .contains("No advisory scan evidence")
+    );
+}
+
+fn grouped_report(root: &std::path::Path, count: usize) -> Value {
+    let digest = |bytes: &[u8]| -> String {
+        ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    fs::write(root.join("patch"), "group patch").unwrap();
+    let mut files = json!({});
+    let mut updates = Vec::new();
+    for index in 0..count {
+        let (ecosystem, manifest, lockfile, group) = if index % 2 == 0 {
+            (
+                "npm",
+                "frontend/package.json",
+                "frontend/package-lock.json",
+                "dependencies",
+            )
+        } else {
+            (
+                "python",
+                "backend/pyproject.toml",
+                "backend/uv.lock",
+                "project",
+            )
+        };
+        for file in [manifest, lockfile] {
+            files[file] =
+                json!({"before":"a".repeat(64),"after":digest(file.as_bytes()),"content":file});
+        }
+        let name = format!("dependency-{index:03}");
+        updates.push(json!({
+            "declaration":{"ecosystem":ecosystem,"manifest":manifest,"name":name,"group":group,
+                "requirement":"1.0.0","constraint":"1.0.0"},
+            "baseline":"1.0.0","target":"1.0.1","category":"patch","lockfile":lockfile,"lockfile_only":false,
+            "release_notes":format!("https://example.test/{name}/changes")
+        }));
+    }
+    json!({"schema_version":1,"base_revision":"1".repeat(40),"patch_sha256":digest(b"group patch"),
+        "resolver_image":"fixture","update_group":"web","updates":updates,"files":files})
+}
+
+#[test]
+fn azure_groups_keep_all_transitions_and_budget_optional_links_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = "00000000-0000-4000-8000-000000000002";
+    fs::write(root.join("target"), json!({"organization":"fixture","project_id":"00000000-0000-4000-8000-000000000001","repository_id":repo,"branch":"main","rollout":{"mode":"publish"}}).to_string()).unwrap();
+    let preview = |report: &Value| {
+        fs::write(root.join("report"), report.to_string()).unwrap();
+        let result = cargo_bin_cmd!("upkeep")
+            .current_dir(root)
+            .args([
+                "azure-preview",
+                "--report",
+                "report",
+                "--patch",
+                "patch",
+                "--target",
+                "target",
+            ])
+            .assert()
+            .success();
+        let value: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        value["pull_request"]["description"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let report = grouped_report(root, 60);
+    let body = preview(&report);
+    assert_eq!(body, preview(&report));
+    assert!(body.encode_utf16().count() <= 4000);
+    for path in [
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+    ] {
+        assert_eq!(body.matches(path).count(), 1);
+    }
+    for i in 0..60 {
+        assert!(body.contains(&format!("`dependency-{i:03}` `1.0.0` → `1.0.1`")));
+    }
+    let links = body.matches("[Release notes](<").count();
+    assert!(links > 0 && links < 60);
+    assert!(body.contains(&format!("Omitted {} release links", 60 - links)));
+    assert!(body.contains(report["patch_sha256"].as_str().unwrap()));
+
+    let mut secured = grouped_report(root, 30);
+    secured["security"] = json!({"scanner_image":"scanner","planning_report_sha256":"1".repeat(64),
+        "before_sha256":"2".repeat(64),"after_sha256":"3".repeat(64),
+        "checks":[{"package":"dependency-000","lockfile":"frontend/package-lock.json","baseline":"1.0.0",
+            "target":"1.0.1","cleared":["TEST-FIX"],"remaining":["TEST-OTHER"]}],"unresolved_findings":[]});
+    let body = preview(&secured);
+    assert!(body.encode_utf16().count() <= 4000);
+    assert!(body.contains("TEST&#45;FIX") && body.contains("TEST&#45;OTHER"));
+    assert!(body.contains(&"3".repeat(64)));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::write(root.join("report"), grouped_report(root, 200).to_string()).unwrap();
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(root)
+        .env("UPKEEP_AZURE_REPOSITORY_ID", repo)
+        .env("UPKEEP_AZURE_TARGET_REF", "refs/heads/main")
+        .env(
+            "UPKEEP_AZURE_BOT_ID",
+            "00000000-0000-4000-8000-000000000003",
+        )
+        .args([
+            "azure-publish",
+            "--report",
+            "report",
+            "--patch",
+            "patch",
+            "--target",
+            "target",
+            "--replay-port",
+            &listener.local_addr().unwrap().port().to_string(),
+        ])
+        .assert()
+        .code(5);
+    assert!(String::from_utf8_lossy(&result.get_output().stderr).contains("exceeds 4000"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

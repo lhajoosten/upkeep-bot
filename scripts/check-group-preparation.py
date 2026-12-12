@@ -217,9 +217,9 @@ def rehearse(cli, image, root, delivery_image=None):
     report_file.write_text(run(*prepare, "--report", cwd=repo, env=git_colors))
     render = [cli, "render-pr", "--patch", output, "--report", report_file]
     preview = json.loads(run(*render, cwd=repo))
-    assert preview["title"] == "Update dependency group tools"
+    assert preview["title"] == "chore(deps): Update dependency group tools"
     assert preview["body"].count("Release notes unavailable") == 3
-    assert "Offline resolution verified" in preview["body"]
+    assert "The patch matches SHA-256" in preview["body"]
     azure_target = root / "azure-target.json"
     target = {"organization":"fixture","project_id":"00000000-0000-4000-8000-000000000001",
               "repository_id":"00000000-0000-4000-8000-000000000002","branch":"main"}
