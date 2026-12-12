@@ -1,6 +1,6 @@
 //! GitLab.com offline delivery preview and read-only inspection.
 mod publish;
-use super::{Failure, azure, delivery_files, digest_bytes, pr_context};
+use super::{Failure, azure, delivery_files, pr_context, review};
 use clap::Args as ClapArgs;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -113,28 +113,6 @@ fn read_target(args: &Args) -> Result<Target, Failure> {
     Ok(target)
 }
 
-fn source_branch(target: &Target, report: &pr_context::Prepared) -> Result<String, Failure> {
-    let identity = match (&report.update_group, &report.updates[..]) {
-        (Some(name), _) => serde_json::json!(["group", name]),
-        (None, [m]) => serde_json::json!([
-            "package",
-            m.declaration.ecosystem,
-            m.declaration.manifest,
-            m.declaration.group,
-            m.declaration.name
-        ]),
-        _ => return Err(Failure::new(5, "invalid update identity")),
-    };
-    let key = serde_json::to_vec(&(
-        target,
-        &identity,
-        &report.base_revision,
-        &report.patch_sha256,
-    ))
-    .map_err(|_| Failure::new(5, "invalid target identity"))?;
-    Ok(format!("upkeep/{}", &digest_bytes(&key)[..32]))
-}
-
 fn verified_changes(
     args: &Args,
     report: &pr_context::Prepared,
@@ -158,7 +136,13 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     let target = read_target(&args)?;
     let (report, title, body) = pr_context::render(&args.evidence, None)?;
     let changes = verified_changes(&args, &report)?;
-    let source = source_branch(&target, &report)?;
+    let candidate = review::Candidate::new(
+        &target,
+        &report,
+        ("gitlab", args.replay_port.is_some()),
+        args.handoff.prior_publication.as_deref(),
+    )?;
+    let source = candidate.source.as_str();
     let deferral = target.rollout.deferral(
         report.update_group.as_deref(),
         report
@@ -175,7 +159,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             &target,
             args.replay_port,
             args.replay_git.as_deref(),
-            &source,
+            &candidate,
             &report.base_revision,
             &changes,
             &format!("Draft: {title}"),
@@ -184,12 +168,13 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     } else if args.inspect {
         Some(Remote::new(&target, args.replay_port)?.observe(
             &target,
-            &source,
+            source,
             &report.base_revision,
         )?)
     } else {
         None
     };
+    let deferral = deferral.or_else(|| observation.as_ref().and_then(|row| row["reason"].as_str()));
     let output = serde_json::json!({"mode":if publish { "publish" } else { "dry_run" }, "publication":if deferral.is_some() { "deferred" } else { "eligible" }, "reason":deferral, "target":target, "expected_base":report.base_revision, "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(), "merge_request":{"source_branch":source,"target_branch":target.branch,"title":format!("Draft: {title}"),"description":body,"draft":true}, "observation":observation});
     write_preview(&output)
 }

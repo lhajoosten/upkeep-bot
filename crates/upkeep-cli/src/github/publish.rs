@@ -1,6 +1,7 @@
 //! Create-only publication. Occupied refs require independently verifiable PR provenance.
 use super::{Failure, Remote, Target, sha};
 use crate::branch_handoff::{self, Handoff};
+use crate::review::{Candidate, Review};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -100,16 +101,18 @@ pub(super) fn create(
     options: &branch_handoff::Args,
     target: &Target,
     port: Option<u16>,
-    source: &str,
+    candidate: &Candidate,
     base: &str,
     changes: &BTreeMap<PathBuf, String>,
     title: &str,
     body: &str,
 ) -> Result<Value, Failure> {
+    let source = candidate.source.as_str();
     authorize_runner(target)?;
     let remote = Remote::new(target, port)?;
     verify_scope(&remote, target)?;
     let draft = Draft {
+        candidate,
         target,
         source,
         base,
@@ -117,25 +120,110 @@ pub(super) fn create(
         body,
     };
     let (base_tree, expected, edits) = draft.prepare(&remote, changes)?;
-    let handoff = options.prepare((
-        "github-v1",
-        port.is_some(),
-        target,
-        target.app_id,
-        source,
-        base,
-        title,
-        body,
-    ))?;
-    if let Some(id) = draft.reconcile(&remote, &expected, handoff.head())? {
-        return Ok(json!({"outcome":"existing", "pull_request":id}));
+    if let Some(result) = draft.prior_decision(&remote, &expected)? {
+        return Ok(result);
     }
-    if let Some(head) = handoff.head() {
-        return draft.resume(&remote, head, &expected, &handoff);
+    draft.deliver(&remote, options, port, base_tree, expected, edits)
+}
+
+impl Draft<'_> {
+    fn deliver(
+        &self,
+        remote: &Remote,
+        options: &branch_handoff::Args,
+        port: Option<u16>,
+        base_tree: String,
+        expected: Tree,
+        edits: Vec<Edit<'_>>,
+    ) -> Result<Value, Failure> {
+        let Self {
+            source,
+            target,
+            candidate,
+            title,
+            body,
+            base,
+        } = *self;
+        let handoff = options.prepare(
+            candidate.prior.as_ref(),
+            (
+                "github-v1",
+                port.is_some(),
+                target,
+                target.app_id,
+                source,
+                base,
+                title,
+                body,
+            ),
+        )?;
+        if let Some((id, head)) = self.reconcile(remote, &expected, handoff.head())? {
+            return self.published("existing", id, &head);
+        }
+        if let Some(head) = handoff.head() {
+            return self.resume(remote, head, &expected, &handoff);
+        }
+        let tree_id = create_tree(remote, &base_tree, edits, &expected)?;
+        let commit_id = create_commit(remote, title, base, &tree_id)?;
+        self.publish(remote, &commit_id, &expected, &handoff)
     }
-    let tree_id = create_tree(&remote, &base_tree, edits, &expected)?;
-    let commit_id = create_commit(&remote, title, base, &tree_id)?;
-    draft.publish(&remote, &commit_id, &expected, &handoff)
+
+    fn published(&self, outcome: &str, id: u64, head: &str) -> Result<Value, Failure> {
+        self.candidate
+            .published("pull_request", outcome, id, head, self.title, self.body)
+    }
+
+    fn prior_decision(&self, remote: &Remote, expected: &Tree) -> Result<Option<Value>, Failure> {
+        let Some(old) = &self.candidate.prior else {
+            return Ok(None);
+        };
+        let detail: Value = remote.required(&format!("/pulls/{}", old.id), &[])?;
+        old.check_text(&detail["title"], &detail["body"])?;
+        let active = self.check_prior(&detail, old)?;
+        if active
+            && old.source == self.source
+            && self
+                .reconcile(remote, expected, Some(&old.head))?
+                .map(|(id, _)| id)
+                != Some(old.id)
+        {
+            return Err(Failure::new(5, "prior GitHub pull request history changed"));
+        }
+        let head = remote.reference(&old.source)?;
+        self.candidate.decision(
+            old,
+            active,
+            head.as_deref(),
+            "pull_request",
+            self.title,
+            self.body,
+        )
+    }
+
+    fn check_prior(&self, p: &Value, old: &Review) -> Result<bool, Failure> {
+        if p["number"] != old.id
+            || p["user"]["id"] != self.target.bot_id
+            || p["head"]["repo"]["id"] != self.target.repository_id
+            || p["base"]["repo"]["id"] != self.target.repository_id
+            || p["head"]["ref"] != old.source
+            || p["head"]["sha"] != old.head
+            || p["base"]["ref"] != self.target.branch
+        {
+            return Err(Failure::new(
+                5,
+                "prior GitHub pull request identity changed",
+            ));
+        }
+
+        match p["state"].as_str() {
+            Some("open") if p["draft"] == true => Ok(true),
+            Some("closed") => Ok(false),
+            _ => Err(Failure::new(
+                5,
+                "prior GitHub pull request state requires review",
+            )),
+        }
+    }
 }
 
 fn authorize_runner(target: &Target) -> Result<(), Failure> {
@@ -270,6 +358,7 @@ fn prepare_edits<'a>(
 }
 
 struct Draft<'a> {
+    candidate: &'a Candidate,
     target: &'a Target,
     source: &'a str,
     base: &'a str,
@@ -307,7 +396,7 @@ impl Draft<'_> {
             .is_err()
         {
             return match self.reconcile(remote, expected, None)? {
-                Some(id) => Ok(json!({"outcome":"reconciled", "pull_request":id})),
+                Some((id, head)) => self.published("reconciled", id, &head),
                 None => Err(Failure::new(
                     5,
                     "GitHub source creation outcome is ambiguous",
@@ -344,14 +433,24 @@ impl Draft<'_> {
             body,
             ..
         } = *self;
+        // A maintainer can reactivate an older review during staging.
+        if let Some(result) = self.prior_decision(remote, expected)? {
+            return Ok(result);
+        }
         let posted = remote.post(
             "/pulls",
             &json!({"head":source,"base":target.branch,"title":title,"body":body,"draft":true}),
         );
         // Even a successful response must be corroborated with an independently fetched PR.
         match self.reconcile(remote, expected, None)? {
-            Some(id) => Ok(
-                json!({"outcome": if posted.is_ok() { "created" } else { "reconciled" }, "pull_request":id}),
+            Some((id, head)) => self.published(
+                if posted.is_ok() {
+                    "created"
+                } else {
+                    "reconciled"
+                },
+                id,
+                &head,
             ),
             None => Err(Failure::new(
                 5,
@@ -376,6 +475,7 @@ impl Draft<'_> {
             body,
             source,
             base,
+            ..
         } = *self;
         if p["user"]["id"].as_u64() != Some(target.bot_id)
             || p["state"] != "open"
@@ -423,7 +523,7 @@ impl Draft<'_> {
         remote: &Remote,
         expected: &Tree,
         resume: Option<&str>,
-    ) -> Result<Option<u64>, Failure> {
+    ) -> Result<Option<(u64, String)>, Failure> {
         let Self { target, source, .. } = *self;
         let pair = format!("{}:{source}", target.owner);
         let head = remote.reference(source)?;
@@ -449,13 +549,29 @@ impl Draft<'_> {
         }
         let p = &pulls[0];
         let h = head.ok_or_else(|| Failure::new(5, "missing GitHub source ref"))?;
-        self.verify_identity(p, &h)?;
-        self.verify_content(remote, &h, expected)?;
-        p["number"]
+        let id = self.verify_review(remote, p, &h, expected)?;
+        Ok(Some((id, h)))
+    }
+
+    fn verify_review(
+        &self,
+        remote: &Remote,
+        p: &Value,
+        h: &str,
+        expected: &Tree,
+    ) -> Result<u64, Failure> {
+        self.verify_identity(p, h)?;
+        let id = p["number"]
             .as_u64()
             .filter(|n| *n > 0)
-            .map(Some)
-            .ok_or_else(|| Failure::new(5, "invalid GitHub pull request"))
+            .ok_or_else(|| Failure::new(5, "invalid GitHub pull request"))?;
+        let detail: Value = remote.required(&format!("/pulls/{id}"), &[])?;
+        if detail["number"] != id {
+            return Err(Failure::new(5, "GitHub pull request moved"));
+        }
+        self.verify_identity(&detail, h)?;
+        self.verify_content(remote, h, expected)?;
+        Ok(id)
     }
 }
 
