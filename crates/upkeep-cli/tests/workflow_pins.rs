@@ -51,6 +51,14 @@ fn inventory(dir: &Path) -> Value {
     serde_json::from_slice(&output.get_output().stdout).unwrap()
 }
 
+fn input_digest(text: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn evidence(dir: &Path, file: &str) -> Value {
     let report = inventory(dir);
     let release = if file == WORKFLOW {
@@ -233,11 +241,7 @@ fn conditional_or_uninspected_azure_templates_block_single_path_evidence() {
         let text = format!("{initial}{extra}");
         fs::write(&file, &text).unwrap();
         // Keep the receipt current. Staleness must not mask a discovery failure.
-        let digest: String = ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let digest = input_digest(&text);
         receipt["input_sha256"] = json!(digest);
         let result = preview(path, &receipt).code(4);
         let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
@@ -262,7 +266,10 @@ fn azure_repository_refs_require_full_commit_and_tree_approval_for_both_hosts() 
     // A template can perform this checkout itself even when no checkout is visible in the caller.
     for github in [false, true] {
         let text = if github {
-            initial.replace("type: git\n", "type: github\n")
+            initial.replace(
+                "type: git\n",
+                "type: github\n      endpoint: github-service-connection\n",
+            )
         } else {
             format!(
                 "{initial}  - job: publish\n    steps:\n      - checkout: shared\n      - bash: bash shared/run-entrypoint.sh\n"
@@ -304,5 +311,42 @@ fn azure_repository_refs_require_full_commit_and_tree_approval_for_both_hosts() 
         let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
         assert_eq!(report["preview"]["approved_tree"], "e".repeat(40));
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+#[test]
+fn azure_git_endpoints_block_approvals_for_an_identically_named_repository() {
+    let dir = fixture();
+    let path = dir.path();
+    let file = path.join("repo").join(AZURE);
+    let initial = fs::read_to_string(&file).unwrap();
+    let mut record = evidence(path, AZURE);
+    for endpoint in [
+        "secret-connection",
+        "${{ parameters.connection }}",
+        "$(connection)",
+        "$[variables.connection]",
+        "",
+        "''",
+        "null",
+        "false",
+        "{ name: secret-connection }",
+        "[secret-connection]",
+    ] {
+        let text = initial.replace(
+            "type: git\n",
+            &format!("type: git\n      endpoint: {endpoint}\n"),
+        );
+        fs::write(&file, &text).unwrap();
+        let digest = input_digest(&text);
+        record["input_sha256"] = json!(digest);
+        let result = preview(path, &record).code(4);
+        let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(report["complete"], false);
+        assert!(report["preview"].is_null());
+        let pin = &report["files"][AZURE]["pins"][0];
+        assert_eq!(pin["status"], "unsupported");
+        assert!(pin["source"].is_null());
+        assert!(!report.to_string().contains("secret-connection"));
     }
 }

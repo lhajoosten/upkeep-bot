@@ -266,8 +266,26 @@ struct Resource {
     #[serde(rename = "type")]
     kind: Option<String>,
     name: Option<String>,
+    // Retain presence, including explicit nulls, expressions and structured values.
+    // The service connection might select a different Azure organization.
+    #[serde(default, rename = "endpoint", deserialize_with = "endpoint_present")]
+    has_endpoint: bool,
     #[serde(rename = "ref")]
     reference: Option<Spanned<String>>,
+}
+
+impl Resource {
+    fn host(&self) -> Option<Host> {
+        match self.kind.as_deref()? {
+            "github" => Some(Host::Github),
+            "git" if !self.has_endpoint => Some(Host::AzureRepos),
+            _ => None,
+        }
+    }
+}
+
+fn endpoint_present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(de).map(|_| true)
 }
 
 fn dynamic(value: &str) -> bool {
@@ -366,11 +384,7 @@ fn azure_pins(text: &str) -> Result<Vec<Pin>, PinError> {
 }
 
 fn azure_source(resource: &Resource, paths: Option<BTreeSet<String>>) -> Option<Source> {
-    let host = match resource.kind.as_deref()? {
-        "github" => Host::Github,
-        "git" => Host::AzureRepos,
-        _ => return None,
-    };
+    let host = resource.host()?;
     let repository = resource.name.as_deref()?;
     let paths = paths?;
     let path = paths.first()?;
