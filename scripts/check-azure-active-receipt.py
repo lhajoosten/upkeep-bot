@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory() as directory:
     def entry(name, mode, kind, oid):
         return {"relativePath": name, "mode": mode, "gitObjectType": kind, "objectId": oid}
 
-    def fixture_trees(case, content=lock_after):
+    def fixture_trees(case, content=lock_after, candidate_manifest=manifest):
         before_leaf = entry("package-lock.json", "100755" if case == "executable_preserved" else "100644", "blob", git_hash("blob", lock_before.encode()))
         after_leaf = entry("package-lock.json", "100755" if case == "executable" else "120000" if case == "symlink" else "100755" if case == "executable_preserved" else "100644", "blob", git_hash("blob", content.encode()))
         if case == "wrong_base_blob":
@@ -139,7 +139,8 @@ with tempfile.TemporaryDirectory() as directory:
             after_leaf["objectId"] = "f" * 40
         manifest_entry = entry("package.json", "100644", "blob", git_hash("blob", manifest.encode()))
         before_nested, before_nested_body = tree([before_leaf, manifest_entry])
-        after_nested, after_nested_body = tree([after_leaf, manifest_entry])
+        changed = entry("package.json", "100644", "blob", git_hash("blob", candidate_manifest.encode()))
+        after_nested, after_nested_body = tree([after_leaf, changed])
         untouched = entry("unrelated", "100644", "blob", "a" * 40)
         after_untouched = entry("unrelated", "100755" if case == "unrelated_mode" else "100644", "blob", "b" * 40 if case == "unrelated_change" else "a" * 40)
         prefix = entry("nested.foo", "100644", "blob", "c" * 40)
@@ -281,6 +282,8 @@ with tempfile.TemporaryDirectory() as directory:
                     },
                 },
             ]
+            if case == "both":
+                rows.append({"changeType": "edit", "item": {"gitObjectType": "blob", "path": "/nested/package.json"}})
             if case == "extra":
                 rows.append(
                     {
@@ -566,4 +569,197 @@ with tempfile.TemporaryDirectory() as directory:
         finally:
             server.shutdown()
             thread.join()
+
+    # Stable draft metadata, target-relative candidate trees, parent-relative
+    # pushes. Each stage extends the current PR head rather than replacing it.
+    # Large candidates edit an additional manifest. Shrinking the group must
+    # restore its committed bytes, even though the next patch omits the path.
+    changed_manifest = manifest.replace("^1.0.0", "^1.0.1")
+    both = both.replace("^1.0.0", "^1.0.1")
+    patch2 = b"".join("".join(difflib.unified_diff(
+        old.splitlines(True), new.splitlines(True), f"a/nested/{name}", f"b/nested/{name}"
+    )).encode() for name, old, new in [("package.json", manifest, changed_manifest),
+                                      ("package-lock.json", lock_before, both)])
+    expanded["files"]["nested/package.json"].update(after=digest(changed_manifest.encode()), content=changed_manifest)
+    expanded["files"]["nested/package-lock.json"].update(after=digest(both.encode()), content=both)
+    for member in expanded["updates"]:
+        member["lockfile_only"] = False
+    expanded["patch_sha256"] = digest(patch2)
+    (root / "expanded").write_text(json.dumps(expanded))
+    (root / "patch2").write_bytes(patch2)
+    _, second_tree, second_trees = fixture_trees("ok", both, changed_manifest)
+    target = json.loads((root / "target").read_text())
+    target["refreshable_groups"] = True
+    (root / "target").write_text(json.dumps(target))
+    small, large = [json.loads(subprocess.check_output(args, cwd=root)) for args in (cmd, expanded_cmd)]
+    assert small["pull_request"] == large["pull_request"]
+    assert small["pull_request"]["sourceRefName"] == source
+    assert "latest source commit" in small["pull_request"]["description"]
+    assert "121 updates" in large["commit_message"] and digest(patch2) in large["commit_message"]
+    assert digest(patch) in small["commit_message"]
+    assert subprocess.run([*expanded_cmd, "--template", "short"], cwd=root, capture_output=True).returncode == 5
+    third, fourth = "7" * 40, "8" * 40
+    versions = {head: small, second: large, third: small, fourth: large}
+    parents = {head: base, second: head, third: second, fourth: third}
+
+    class Append(Refresh):
+        def do_GET(self):
+            url = urllib.parse.urlsplit(self.path)
+            q = urllib.parse.parse_qs(url.query)
+            tip = url.path.rsplit("/", 1)[-1]
+            if url.path.endswith("/pushes"):
+                return self.history(q)
+            if "/commits/" in url.path and tip in versions:
+                return self.group_commit(tip)
+            if url.path.endswith("/items") and q["versionDescriptor.version"][0] in versions:
+                return self.group_item(q["versionDescriptor.version"][0], q["path"][0])
+            if url.path.endswith("/changes"):
+                return self.get_changes(q, "ok" if url.path.endswith(f"/{head}/changes") else "both")
+            return super().do_GET()
+
+        def get_pull_requests(self, path, q, case):
+            q.setdefault("$top", ["101"])
+            return super().get_pull_requests(path, q, case)
+
+        def group_item(self, tip, path):
+            body = lock_after if versions[tip] is small else both
+            if path.endswith("package.json"):
+                body = manifest if versions[tip] is small else changed_manifest
+            if state["case"] == "paused" and tip == second:
+                body = "unexpected"
+            return self.reply({"path": path, "gitObjectType": "blob", "content": body})
+
+        def group_commit(self, tip):
+            tree_id = fixture_trees("ok")[1] if versions[tip] is small else second_tree
+            prior = parents[tip]
+            if state["case"] == "non_fast_forward" and tip == second:
+                prior = base
+            text = versions[tip]["commit_message"]
+            if state["case"] == "foreign_parent" and tip == head:
+                text = marker
+            self.reply({"commitId": tip, "parents": [prior], "treeId": tree_id, "comment": text,
+                        "push": {"pushedBy": {"id": bot}}})
+
+        def history(self, query):
+            ref = query["searchCriteria.refName"][0]
+            current = state["refs"][ref]
+            rows = []
+            while current in parents:
+                owner = "foreign" if state["case"] == "manual" and current == head else bot
+                rows.append({"pushedBy": {"id": owner},
+                             "refUpdates": [{"name": ref, "oldObjectId": parents[current], "newObjectId": current}]})
+                current = parents[current]
+            self.reply({"value": rows[:int(query["$top"][0])]})
+
+        def do_POST(self):
+            assert "Authorization" not in self.headers
+            url = urllib.parse.urlsplit(self.path)
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state["writes"] += 1
+            if url.path.endswith("/pushes"):
+                return self.stage(request)
+            assert url.path.endswith("/refs") and len(request) == 1
+            update, = request
+            ref = update["name"]
+            if ref == source:
+                assert update["oldObjectId"] == parents[update["newObjectId"]]
+                return self.promote(update)
+            assert ref.startswith("refs/heads/upkeep/staging/") and ref not in state["refs"]
+            assert update["oldObjectId"] == "0" * 40 and update["newObjectId"] == state["refs"][source]
+            state["refs"][ref] = update["newObjectId"]
+            return self.reply({})
+
+        def stage(self, request):
+            current = state["next"]
+            ref = request["refUpdates"][0]["name"]
+            assert ref.startswith("refs/heads/upkeep/staging/")
+            assert request["refUpdates"] == [{"name": ref, "oldObjectId": parents[current]}]
+            assert state["refs"][ref] == parents[current]
+            commit, = request["commits"]
+            assert commit["comment"] == versions[current]["commit_message"]
+            narrow = versions[current] is small
+            assert {edit["item"]["path"]: edit["newContent"]["content"] for edit in commit["changes"]} == {
+                "/nested/package-lock.json": lock_after if narrow else both,
+                "/nested/package.json": manifest if narrow else changed_manifest,
+            }
+            state["refs"][ref] = current
+            if state["case"] == "edited_after_stage":
+                state["text"]["title"] = "Reviewer's new title"
+            if state["case"] == "lost_push":
+                return self.send_error(500)
+            return self.reply({})
+
+    def append_command(expected, reverse=False, publish=False):
+        prior, new = ("report", "patch"), ("expanded", "patch2")
+        if reverse:
+            prior, new = new, prior
+        operation = ["azure-refresh", "--pull-request-id", "17", "--expected-head", expected,
+                     "--prior-report", prior[0], "--prior-patch", prior[1]]
+        if publish:
+            operation = ["azure-publish"]
+        return subprocess.run(
+            [cli, *operation, "--target", "target", "--report", new[0], "--patch", new[1],
+             "--replay-port", str(server.server_port)],
+            cwd=root, env={**os.environ, "UPKEEP_AZURE_BOT_ID": bot,
+                           "UPKEEP_AZURE_REPOSITORY_ID": preview["target"]["repository_id"],
+                           "UPKEEP_AZURE_TARGET_REF": main},
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+
+    def fresh(case):
+        reset(case)
+        state["text"] = {key: small["pull_request"][key] for key in ("title", "description")}
+
+    def append_and_retry(tip, reverse=False):
+        prior = parents[tip]
+        state["next"] = tip
+        added = append_command(prior, reverse)
+        assert added.returncode == 0, (state["case"], added.stderr)
+        receipt = json.loads(added.stdout)
+        assert receipt["result"] == "refreshed" and receipt["pull_request_id"] == 17
+        assert receipt["source_head"] == tip and receipt["previous_head"] == prior
+        assert receipt["iteration_statuses"]["source_commit"] == tip
+        assert receipt["iteration_statuses"]["statuses"][0]["state"] == "failed"
+        writes = state["writes"]
+        for publish in (False, True):
+            retry = append_command(prior, reverse, publish)
+            assert retry.returncode == 0, retry.stderr
+            assert json.loads(retry.stdout)["result"] == "unchanged" and state["writes"] == writes
+
+    def append_failures():
+        for case in ["edited", "manual", "abandoned", "conflicts", "stale_base", "non_fast_forward",
+                     "edited_after_stage", "race"]:
+            fresh(case)
+            if case == "stale_base":
+                state["refs"][main] = target_head
+            failed = append_command(head)
+            assert failed.returncode != 0, case
+            assert state["refs"][source] == ("7" * 40 if case == "race" else head)
+            assert state["writes"] == {"race": 3, "non_fast_forward": 2, "edited_after_stage": 2}.get(case, 0)
+        fresh("paused")
+        assert append_command(head).returncode == 5 and state["writes"] == 2
+        state["case"] = "resume"
+        append_and_retry(second)
+        assert state["writes"] == 3
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Append) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            append_failures()
+            fresh("lost_push")
+            append_and_retry(second)
+            for case in ("foreign_parent", "manual"):
+                state["case"] = case
+                assert append_command(second, True).returncode != 0 and state["writes"] == 3
+            state["case"] = "lost_response"
+            append_and_retry(third, True)
+            assert append_command(head).returncode != 0 and state["writes"] == 6
+            state["case"] = "ok"
+            append_and_retry(fourth)
+            assert state["writes"] == 9
+        finally:
+            server.shutdown()
+            thread.join()
+
 print("Azure active receipt and draft refresh replay passed")

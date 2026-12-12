@@ -1,4 +1,5 @@
 //! Read Azure repository state through the fixed service origin or a loopback replay.
+pub(super) mod groups;
 mod refresh;
 use super::{Failure, Target};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -39,6 +40,7 @@ pub(super) struct Remote {
     bearer: Option<String>,
     organization: String,
     repository_id: String,
+    refreshable_groups: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -699,6 +701,7 @@ impl Remote {
             ),
             organization: format!("{origin}/{}", target.organization),
             repository_id: target.repository_id.clone(),
+            refreshable_groups: target.refreshable_groups,
             bearer,
         })
     }
@@ -803,7 +806,7 @@ impl Remote {
         &self,
         report: &super::pr_context::Prepared,
         merged: Option<&str>,
-        mut verified: impl FnMut(&std::path::Path, &[u8]),
+        mut verified: impl FnMut(&std::path::Path, &str),
     ) -> Result<(), Failure> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -844,7 +847,7 @@ impl Remote {
                     "Azure file differs from verified preparation evidence",
                 ));
             }
-            verified(path, item.content.as_bytes());
+            verified(path, &item.content);
         }
         Ok(())
     }
@@ -998,28 +1001,36 @@ impl Remote {
             bot,
         };
         self.check_active_pr(&identity, &head)?;
-        let marker = format!(
-            "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
-            report.base_revision, report.patch_sha256
-        );
-        let (base_tree, source_tree) =
+        let marker = self.marker(report)?;
+        let (base_tree, source_tree, depth) =
             self.verify_active_commit(&identity, &head, &marker, report, changes)?;
         self.check_active_pr(&identity, &head)?;
-        if self.head(source)?.as_deref() != Some(&head)
-            || self.head(base)?.as_deref() != Some(&target_head)
+        self.ensure_heads(source, &head, base, &target_head)?;
+        Ok(
+            serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
+            "base":report.base_revision, "target_ref":base, "repository_id":self.repository_id,
+            "bot_id":bot,
+            "target_head":target_head, "source_ref":source,
+            "source_head":head, "source_depth":depth, "base_tree":base_tree, "source_tree":source_tree, "patch_sha256":report.patch_sha256}),
+        )
+    }
+
+    fn ensure_heads(
+        &self,
+        source: &str,
+        head: &str,
+        base: &str,
+        target_head: &str,
+    ) -> Result<(), Failure> {
+        if self.head(source)?.as_deref() != Some(head)
+            || self.head(base)?.as_deref() != Some(target_head)
         {
             return Err(Failure::new(
                 5,
                 "Azure refs changed during active verification",
             ));
         }
-        Ok(
-            serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
-            "base":report.base_revision, "target_ref":base, "repository_id":self.repository_id,
-            "bot_id":bot,
-            "target_head":target_head, "source_ref":source,
-            "source_head":head, "base_tree":base_tree, "source_tree":source_tree, "patch_sha256":report.patch_sha256}),
-        )
+        Ok(())
     }
 
     fn verify_active_commit(
@@ -1029,14 +1040,15 @@ impl Remote {
         marker: &str,
         report: &super::pr_context::Prepared,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
-    ) -> Result<(String, String), Failure> {
+    ) -> Result<(String, String, usize), Failure> {
         let ActivePull { source, bot, .. } = *identity;
-        self.verify_tip(source, head, marker, bot, &report.base_revision)?;
+        let depth = self.verify_tip(source, head, marker, bot, &report.base_revision)?;
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
         if commit["commentTruncated"] == true {
             return Err(Failure::new(5, "truncated Azure commit marker"));
         }
-        self.verify_active_files(report, head, &commit, changes)
+        let (before, after) = self.verify_active_files(report, head, &commit, changes)?;
+        Ok((before, after, depth))
     }
 
     fn verify_active_files(
@@ -1048,10 +1060,16 @@ impl Remote {
     ) -> Result<(String, String), Failure> {
         let mut base_ids = std::collections::BTreeMap::new();
         self.verify_files_with(report, None, |path, content| {
-            base_ids.insert(path.to_path_buf(), git_hash("blob", content));
+            base_ids.insert(path.to_path_buf(), git_hash("blob", content.as_bytes()));
         })?;
         self.verify_files(report, Some(head))?;
-        self.verify_commit_changes(head, changes)?;
+        // Appended commits can also revert removed group members. Check the
+        // parent-relative delta during staging and the entire target tree here.
+        if !self.refreshable_groups
+            || commit["parents"] == serde_json::json!([report.base_revision])
+        {
+            self.verify_commit_changes(head, changes)?;
+        }
         self.verify_tree_delta(&report.base_revision, head, commit, changes, &base_ids)
     }
 
@@ -1315,6 +1333,17 @@ impl Remote {
         Ok(completed.or_else(|| active.map(|(id, _)| PriorPull::Active(id))))
     }
 
+    fn source_marker<'a>(
+        &self,
+        commit: &'a serde_json::Value,
+    ) -> Result<(&'a str, &'a str, &'a str), Failure> {
+        if self.refreshable_groups {
+            groups::parse(commit)
+        } else {
+            active_marker(commit)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn verify_distinct_active(
         &self,
@@ -1336,7 +1365,7 @@ impl Remote {
             return Err(Failure::new(5, "ambiguous Azure active source evidence"));
         }
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        let (parent, comment, digest) = active_marker(&commit)?;
+        let (parent, comment, digest) = self.source_marker(&commit)?;
         validate_distinct(
             parent,
             comment,
@@ -1386,6 +1415,32 @@ impl Remote {
         }
     }
 
+    fn matches_completed(
+        &self,
+        commit: &serde_json::Value,
+        head: &str,
+        revision: &str,
+        marker: &str,
+        bot: &str,
+    ) -> Result<bool, Failure> {
+        if commit["commitId"] != head
+            || !commit["parents"].is_array()
+            || !commit["comment"].is_string()
+            || commit["commentTruncated"] == true
+        {
+            return Err(Failure::new(5, "invalid Azure completed source evidence"));
+        }
+        if commit["comment"].as_str().map(str::trim_end) != Some(marker) {
+            return Ok(false);
+        }
+        if self.refreshable_groups {
+            self.completed_group(head, revision, bot)?;
+        } else if commit["parents"] != serde_json::json!([revision]) {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn completed_candidate(
         &self,
         pr: &serde_json::Value,
@@ -1396,16 +1451,7 @@ impl Remote {
     ) -> Result<Option<PriorPull>, Failure> {
         let head = commit_id(pr.pointer("/lastMergeSourceCommit/commitId"))?;
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        if commit["commitId"] != head
-            || !commit["parents"].is_array()
-            || !commit["comment"].is_string()
-            || commit["commentTruncated"] == true
-        {
-            return Err(Failure::new(5, "invalid Azure completed source evidence"));
-        }
-        if commit["parents"] != serde_json::json!([revision])
-            || commit["comment"].as_str().map(str::trim_end) != Some(marker)
-        {
+        if !self.matches_completed(&commit, head, revision, marker, bot)? {
             return Ok(None);
         }
         let pushed_by_bot = commit
@@ -1468,7 +1514,10 @@ impl Remote {
         marker: &str,
         bot: &str,
         base: &str,
-    ) -> Result<(), Failure> {
+    ) -> Result<usize, Failure> {
+        if self.refreshable_groups {
+            return self.group_history(source, head, marker, bot, base);
+        }
         self.verify_push(source, head, bot, None)?;
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
         if commit["commitId"] != head
@@ -1478,6 +1527,23 @@ impl Remote {
             return Err(Failure::new(
                 5,
                 "source branch contains changes outside the verified update; review before refreshing",
+            ));
+        }
+        Ok(1)
+    }
+
+    fn verify_group_text(
+        &self,
+        full: &serde_json::Value,
+        draft: &serde_json::Value,
+        status: &str,
+    ) -> Result<(), Failure> {
+        if self.refreshable_groups
+            && (full["title"] != draft["title"] || (status == "active" && full["isDraft"] != true))
+        {
+            return Err(Failure::new(
+                5,
+                "refreshable group draft title or draft state differs",
             ));
         }
         Ok(())
@@ -1493,6 +1559,7 @@ impl Remote {
         draft: &serde_json::Value,
     ) -> Result<(), Failure> {
         let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+        self.verify_group_text(&full, draft, status)?;
         if full["pullRequestId"].as_u64() != Some(id)
             || full["sourceRefName"] != source
             || full["targetRefName"] != base
@@ -1882,7 +1949,8 @@ impl Remote {
         marker: &str,
     ) -> Result<Option<serde_json::Value>, Failure> {
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        if commit["parents"] == serde_json::json!([report.base_revision])
+        if (self.refreshable_groups
+            || commit["parents"] == serde_json::json!([report.base_revision]))
             && commit["comment"].as_str().map(str::trim_end) == Some(marker)
         {
             return Ok(None);
@@ -1931,6 +1999,16 @@ impl Remote {
         if self.head(base)?.as_deref() != Some(revision) {
             return Err(Failure::new(5, "Azure base changed before push"));
         }
+        self.push_edits(source, revision, marker, changes)
+    }
+
+    fn push_edits(
+        &self,
+        source: &str,
+        revision: &str,
+        marker: &str,
+        changes: &super::Changes,
+    ) -> Result<String, Failure> {
         let edits: Vec<_> = changes
             .iter()
             .map(|(path, content)| {
@@ -1970,10 +2048,7 @@ impl Remote {
     ) -> Result<serde_json::Value, Failure> {
         self.assert_bot(bot)?;
         self.verify_files(report, None)?;
-        let marker = format!(
-            "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
-            report.base_revision, report.patch_sha256
-        );
+        let marker = self.marker(report)?;
         let publication = Publication {
             remote: self,
             base,
@@ -2017,7 +2092,7 @@ impl Publication<'_> {
         let Some(PriorPull::Completed { id, head, merge }) = pr else {
             return Ok(None);
         };
-        if self.report.security.is_some() || self.report.runtime {
+        if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
             self.remote.verify_advisory_pr(
                 *id,
                 self.source,
@@ -2214,7 +2289,7 @@ impl Publication<'_> {
                 "Azure PR state changed during reconciliation",
             ));
         }
-        if self.report.security.is_some() || self.report.runtime {
+        if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
             self.remote.verify_advisory_pr(
                 id,
                 self.source,
