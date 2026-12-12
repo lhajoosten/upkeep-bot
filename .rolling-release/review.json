@@ -4,42 +4,54 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "5e47b9d27b17e4c0b37535421e1e144e85c914b4",
-  "source": "540b1de1112060395ee1e21496c3a170fb077aa1",
-  "previousVersion": "0.4.0",
+  "baseline": "c79139c47e9f029d559b263e7701e3834962a331",
+  "source": "bca8dc71a26dfc0b52491d3ca223a32a4d908da2",
+  "previousVersion": "0.4.1",
   "changes": [
     {
-      "number": 92,
-      "title": "chore(ci): pin reusable workflows to sha",
+      "number": 105,
+      "title": "ci: require Lint Gate v0.5.0 analysis in quality",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 96,
-      "title": "fix(deps): update serde_json to 1.0.157",
+      "number": 107,
+      "title": "fix(azure): retry throttled reads within one deadline",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 104,
-      "title": "ci(release): classify protected pushes with Rolling Release v0.10.2",
+      "number": 109,
+      "title": "fix(deps): replace yanked crates and preserve full advisory checks",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 110,
+      "title": "ci: reuse Rust dependencies across portable runs and report hits",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 111,
+      "title": "ci(release): verify signed container evidence before promotion",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.1",
+  "version": "0.4.2",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "a84f50f9e5f076c0051d675644a8ce90d738a7834d5fd45722fd0c7b95b6af1b"
+      "sha256": "e9c9d361a350feaeb42cad646caf2ec1068c979b0aa280f534d37edee8c8cfbd"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "d237174294e0134f1188b57c5bae4af39b8c644a4038f8a38872a700e3628b85"
+      "sha256": "5b1545021495cb005eb8cd528ae8bbac6cc8a2bf2d8447ac985a45a7f5eed6a8"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "6fde70735bf40f65a0fab777f270d35a9871eb4dd8b6a78117b4ae05543f6f1c"
+      "sha256": "c6b7a3e52e9b1801d009d33cbf50ab11e8d1d3c02a8480ae876c2e91cfa4a1b4"
     }
   ]
 }
