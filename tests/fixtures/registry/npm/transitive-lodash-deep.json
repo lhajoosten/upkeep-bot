@@ -1,0 +1,27 @@
+{
+  "name": "lodash-deep",
+  "versions": {
+    "2.0.0": {
+      "name": "lodash-deep",
+      "version": "2.0.0",
+      "license": "MIT",
+      "dependencies": {
+        "lodash": ">=3.7.0"
+      },
+      "engines": {
+        "node": ">=0.8.0",
+        "npm": ">=1.2.10"
+      },
+      "scripts": {
+        "test": "gulp test"
+      },
+      "dist": {
+        "tarball": "https://registry.npmjs.org/lodash-deep/-/lodash-deep-2.0.0.tgz",
+        "integrity": "sha512-+Yxj+pYo4tc9+n52qyIF7lySncvCYXRBF0jE0jkRxORpnvEHm6eO/DeUvZlH9zSCCUg4HQY+mzqZqhXmMyLuPw=="
+      }
+    }
+  },
+  "time": {
+    "2.0.0": "2016-03-04T00:21:21.406Z"
+  }
+}
