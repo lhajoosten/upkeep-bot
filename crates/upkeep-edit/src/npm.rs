@@ -30,6 +30,18 @@ impl<'de> Deserialize<'de> for Object<'de> {
         d.deserialize_map(ObjectVisitor)
     }
 }
+
+// Borrow the original token so edits preserve all unrelated bytes. Every
+// object on the path must have unique keys, including the lockfile root.
+fn raw_at<'a>(contents: &'a str, path: &[&str]) -> Result<&'a str, EditError> {
+    let mut raw = contents;
+    for key in path {
+        let map: Object = serde_json::from_str(raw).map_err(|_| EditError::Invalid)?;
+        raw = map.0.get(*key).ok_or(EditError::Stale)?.get();
+    }
+    Ok(raw)
+}
+
 pub(super) fn replacement(
     contents: &str,
     dep: &Dependency,
@@ -42,10 +54,7 @@ pub(super) fn replacement(
     ) {
         return Err(EditError::Invalid);
     }
-    let root: Object = serde_json::from_str(contents).map_err(|_| EditError::Invalid)?;
-    let group = root.0.get(&dep.group).ok_or(EditError::Stale)?;
-    let packages: Object = serde_json::from_str(group.get()).map_err(|_| EditError::Invalid)?;
-    let raw = packages.0.get(&dep.name).ok_or(EditError::Stale)?.get();
+    let raw = raw_at(contents, &[&dep.group, &dep.name])?;
     let old: String = serde_json::from_str(raw).map_err(|_| EditError::Invalid)?;
     if old != dep.requirement {
         return Err(EditError::Stale);
@@ -73,11 +82,7 @@ pub(super) fn replace_at(
     old: &str,
     new: &str,
 ) -> Result<String, EditError> {
-    let mut raw = contents;
-    for key in path {
-        let map: Object = serde_json::from_str(raw).map_err(|_| EditError::Invalid)?;
-        raw = map.0.get(*key).ok_or(EditError::Stale)?.get();
-    }
+    let raw = raw_at(contents, path)?;
     if serde_json::from_str::<String>(raw).ok().as_deref() != Some(old) {
         return Err(EditError::Stale);
     }
