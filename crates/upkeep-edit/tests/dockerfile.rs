@@ -24,6 +24,9 @@ fn edits_global_image_arg_only_for_a_unique_stage() -> Result<(), EditError> {
         format!("FROM scratch\nARG BASE={OLD}\nFROM $BASE"),
         format!("{}FROM $BASE", source(OLD)),
         format!("{}ARG BASE=other", source(OLD)),
+        format!("{}FROM ${{BASE:-scratch}} AS runtime", source(OLD)),
+        format!("{}FROM registry/${{BASE}}", source(OLD)),
+        format!("ARG BASE={OLD}\nARG NEXT=$BASE\nFROM $BASE\nFROM $NEXT"),
     ] {
         assert!(update_dockerfile(&input, OLD, NEW).is_err());
     }

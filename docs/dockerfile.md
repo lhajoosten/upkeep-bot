@@ -15,7 +15,7 @@ upkeep dockerfile-edit --from 'OPENSSL_VERSION=3.0.17-1~deb12u2' \
   --to 'OPENSSL_VERSION=3.0.22-1~deb12u2' < Dockerfile > Dockerfile.next
 ```
 
-The editor accepts a unique literal FROM or image ARG used in a FROM, and constrained package pins or version arguments in simple package installation instructions. Complex shell expressions, multiline package instructions and heredocs are unsupported. It does not choose versions, establish that a pin is newer, check registry provenance, execute build steps, regenerate artifacts, scan images or publish PRs.
+The editor accepts a unique literal FROM or image ARG used in a FROM, and constrained package pins or version arguments in simple package installation instructions. For an image ARG edit, only one FROM image may contain a variable and it must be a direct reference. Complex shell expressions, multiline package instructions and heredocs are unsupported. It does not choose versions, establish that a pin is newer, check registry provenance, execute build steps, regenerate artifacts, scan images or publish PRs.
 
 ## Release checks
 

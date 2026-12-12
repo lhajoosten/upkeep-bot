@@ -143,7 +143,11 @@ fn check_image_arg(lines: &[Instruction<'_>], bases: &[&str], name: &str) -> Res
     unique(lines.iter().filter(|i| declares(i, name)))?;
     let simple = format!("${name}");
     let braced = format!("${{{name}}}");
-    unique(bases.iter().filter(|&&v| v == simple || v == braced))?;
+    // A fallback, concatenation or alias could consume the same pin in another stage.
+    let reference = unique(bases.iter().copied().filter(|v| v.contains('$')))?;
+    if reference != simple && reference != braced {
+        return Err(EditError::Invalid);
+    }
     Ok(())
 }
 
