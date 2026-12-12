@@ -1,6 +1,7 @@
 //! Bounded, read-only discovery of GitHub job calls and Azure template repositories.
 use super::{Dir, open_root, read_manifest};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_saphyr::Spanned;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -247,21 +248,6 @@ fn github_pins(text: &str) -> Result<Vec<Pin>, PinError> {
 #[derive(Deserialize)]
 struct Pipeline {
     resources: Option<Resources>,
-    extends: Option<Template>,
-    #[serde(default)]
-    jobs: Vec<Template>,
-    #[serde(default)]
-    stages: Vec<Template>,
-    #[serde(default)]
-    steps: Vec<Template>,
-}
-#[derive(Deserialize)]
-struct Template {
-    template: Option<String>,
-    #[serde(default)]
-    jobs: Vec<Template>,
-    #[serde(default)]
-    steps: Vec<Template>,
 }
 #[derive(Deserialize)]
 struct Resources {
@@ -278,28 +264,80 @@ struct Resource {
     reference: Option<Spanned<String>>,
 }
 
-fn templates(pipe: &mut Pipeline) -> BTreeMap<String, BTreeSet<String>> {
-    let mut queue = std::mem::take(&mut pipe.stages);
-    queue.append(&mut pipe.jobs);
-    queue.append(&mut pipe.steps);
-    queue.extend(pipe.extends.take());
+fn dynamic(value: &str) -> bool {
+    value.contains("${{") || value.contains("$[") || value.contains("$(")
+}
+
+fn insertion_context(key: &str) -> bool {
+    matches!(
+        key,
+        "extends"
+            | "jobs"
+            | "stages"
+            | "steps"
+            | "variables"
+            | "strategy"
+            | "resources"
+            | "repositories"
+            | "runOnce"
+            | "rolling"
+            | "canary"
+            | "deploy"
+            | "preDeploy"
+            | "postRouteTraffic"
+            | "routeTraffic"
+            | "on"
+            | "success"
+            | "failure"
+    )
+}
+
+fn template_reference<'a>(context: &str, template: &'a Value) -> Option<(&'a str, &'a str)> {
+    if !matches!(
+        context,
+        "extends" | "jobs" | "stages" | "steps" | "variables"
+    ) {
+        return None;
+    }
+    template.as_str()?.rsplit_once('@')
+}
+
+// Template use is not limited to jobs and steps. Inspect every collection,
+// including variable templates and deployment strategies, without evaluating it.
+// A dynamic key can insert arbitrary nested references at expansion time.
+fn templates(root: &Value) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    let mut queue = vec![("", root)];
     let mut result = BTreeMap::<String, BTreeSet<String>>::new();
-    while let Some(mut item) = queue.pop() {
-        queue.append(&mut item.jobs);
-        queue.append(&mut item.steps);
-        if let Some((path, alias)) = item.template.as_deref().and_then(|s| s.rsplit_once('@')) {
-            result
-                .entry(alias.into())
-                .or_default()
-                .insert(path.strip_prefix('/').unwrap_or(path).into());
+    while let Some((context, node)) = queue.pop() {
+        match node {
+            Value::Object(map) => {
+                if map.keys().any(|key| dynamic(key)) {
+                    return None;
+                }
+                if let Some(template) = map.get("template") {
+                    let (path, alias) = template_reference(context, template)?;
+                    result
+                        .entry(alias.into())
+                        .or_default()
+                        .insert(path.strip_prefix('/').unwrap_or(path).into());
+                }
+                queue.extend(map.iter().map(|(key, value)| (key.as_str(), value)));
+            }
+            Value::Array(items) => queue.extend(items.iter().map(|item| (context, item))),
+            Value::String(value) if dynamic(value) && insertion_context(context) => return None,
+            _ => {}
         }
     }
-    result
+    Some(result)
 }
 
 fn azure_pins(text: &str) -> Result<Vec<Pin>, PinError> {
-    let mut pipeline: Pipeline = parse(text)?;
-    let mut references = templates(&mut pipeline);
+    let Some(mut references) = templates(&parse(text)?) else {
+        return Ok(vec![pin(text, None, None, "")]);
+    };
+    // Decode the original YAML again to obtain precise scalar positions. A
+    // generic value tree cannot preserve these offsets for the dry-run edit.
+    let pipeline: Pipeline = parse(text)?;
     let mut aliases = BTreeSet::new();
     let mut pins = Vec::new();
     for resource in pipeline.resources.into_iter().flat_map(|r| r.repositories) {
@@ -316,7 +354,7 @@ fn azure_pins(text: &str) -> Result<Vec<Pin>, PinError> {
         ));
     }
     if !references.is_empty() {
-        return Err(PinError::Yaml);
+        pins.push(pin(text, None, None, ""));
     }
     Ok(pins)
 }

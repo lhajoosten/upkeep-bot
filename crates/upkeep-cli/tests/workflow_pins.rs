@@ -200,3 +200,49 @@ fn indirect_and_null_references_never_authorize_an_edit() {
         cli(path).assert().code(4);
     }
 }
+
+#[test]
+fn conditional_or_uninspected_azure_templates_block_single_path_evidence() {
+    let dir = fixture();
+    let path = dir.path();
+    let file = path.join("repo").join(AZURE);
+    let initial = fs::read_to_string(&file).unwrap();
+    let mut receipt = evidence(path, AZURE);
+    for extra in [
+        "  - ${{ if eq(parameters.deploy, true) }}:\n      - template: deploy.yml@shared\n",
+        "  - ${{ each job in parameters.jobs }}:\n      - template: deploy.yml@shared\n",
+        "  - ${{ parameters.jobs }}\n",
+        "stages: ${{ parameters.stages }}\n",
+        "extends: ${{ parameters.base }}\n",
+        "  - deployment: prod\n    strategy:\n      runOnce:\n        deploy:\n          steps: ${{ parameters.actions }}\n",
+        "  - template: ${{ parameters.job }}\n",
+        "  - template: deploy.yml@${{ parameters.alias }}\n",
+        "  - template: local.yml\n",
+        "  - deployment: prod\n    strategy:\n      runOnce:\n        deploy:\n          steps:\n            - template: deploy.yml@shared\n",
+        "variables:\n  - template: settings.yml@shared\n",
+        "variables:\n  - template: settings.yml@unknown\n",
+        "stages:\n  - stage: release\n    jobs:\n      - steps:\n          - template: release.yml@shared\n",
+        "parameters:\n  - name: payload\n    type: object\n    default:\n      template: other.yml@shared\n",
+    ] {
+        let text = format!("{initial}{extra}");
+        fs::write(&file, &text).unwrap();
+        // Keep the receipt current. Staleness must not mask a discovery failure.
+        let digest: String = ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        receipt["input_sha256"] = json!(digest);
+        let result = preview(path, &receipt).code(4);
+        let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(report["complete"], false, "{extra}");
+        assert!(report["preview"].is_null());
+        assert!(
+            report["files"][AZURE]["pins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|pin| pin["status"] == "unsupported")
+        );
+    }
+}
