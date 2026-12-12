@@ -17,6 +17,7 @@ mod pnpm;
 pub use pnpm::{PnpmDependency, PnpmError, PnpmInventory, pnpm_inventory};
 mod python;
 mod uv_inventory;
+pub mod workflow_pins;
 
 /// Maximum bytes read from one manifest (1 MiB).
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;

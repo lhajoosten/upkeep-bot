@@ -1,0 +1,68 @@
+# Preview one CI dependency pin
+
+Run `upkeep workflow-pins` in a consumer checkout. It inventories remote reusable workflows referenced by GitHub job-level `uses` in top-level `.github/workflows/*.yml` and `*.yaml` files. Step actions and shell commands are outside this inventory. Repeat `--azure` for each Azure pipeline file to include.
+
+```sh
+upkeep workflow-pins --path . --azure examples/azure-pipelines/monitor.yml
+```
+
+The report shows each input SHA-256, source host, repository, upstream YAML path, line and full commit. An Azure pipeline may use a GitHub template. For Azure resources, the repository alias must identify a single literal template path through `extends`, stages, jobs or steps. Supported resource types are `github` with `owner/repo` and `git` with `Project/Repo`. The latter refers to the same Azure organization. The command does not expand templates or evaluate expressions.
+
+Floating pins, local calls and unsupported references produce a partial report with exit 4. Malformed YAML, duplicate keys, aliases with ambiguous edit locations, unsafe paths and unreadable files prevent an edit. The parser limits depth, events and aliases. Discovery inspects up to 1,024 GitHub workflow directory entries, 128 input files, 1 MiB per file, 8 MiB total and 256 references per file. Use portable paths made of letters, digits, dots, underscores and hyphens. Symlinked files and subdirectories are unsupported.
+
+## Supply reviewed evidence
+
+Use an isolated, trusted runner at the current default-branch commit. Confirm the consumer identity independently. Allowlist the source repository and upstream file. From trusted release records, verify the current version and commit. Require an immutable, published stable GitHub release or a reviewed Azure release manifest. Resolve the release to a commit and verify that it contains the intended upstream file. Hash that file at this commit and the unmodified consumer YAML at the reviewed base. Keep this evidence outside the checkout in a regular JSON file up to 64 KiB.
+
+The following example illustrates the schema. The hashes are placeholders. Use the actual runner-verified evidence for a preview.
+
+```json
+{
+  "schema_version": 1,
+  "repository": "org/consumer",
+  "base_revision": "1111111111111111111111111111111111111111",
+  "file": ".github/workflows/release.yml",
+  "input_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "source": {
+    "host": "github",
+    "repository": "org/tool",
+    "path": ".github/workflows/build.yml"
+  },
+  "current_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "current_version": "1.2.3",
+  "target_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "target_version": "1.2.4",
+  "target_file_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "release": {
+    "kind": "github",
+    "immutable": true,
+    "draft": false,
+    "prerelease": false,
+    "tag_name": "v1.2.4",
+    "resolved_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "html_url": "https://github.com/org/tool/releases/tag/v1.2.4"
+  }
+}
+```
+
+For Azure Repos use `"host": "azure_repos"`, the project/repository name and the exact template path from inventory. Supply the reviewed manifest digest and verified release fields in `release`.
+
+```json
+{
+  "kind": "azure_manifest",
+  "organization": "company",
+  "reviewed": true,
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "version": "1.2.4",
+  "manifest_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+}
+```
+
+```sh
+upkeep workflow-pins --path . --repository org/consumer \
+  --evidence /trusted/pin-evidence.json
+```
+
+For Azure templates include the same `--azure` options as discovery. Upkeep requires an exact match to the checkout HEAD, file digest, current commit and one upstream reference in the selected file. It checks the provider-specific release fields and requires a newer stable semantic version. The runner is responsible for authenticating the evidence and ensuring the checkout matches the intended remote repository and branch. This offline command cannot independently validate signatures, provider claims or remote state.
+
+The preview contains one zero-based byte offset, the exact old and new strings, and the SHA-256 of the resulting YAML. It replaces only the full commit and an optional matching adjacent `# v1.2.3` annotation. A stale version annotation stops planning. Other comments, quotes and line endings remain intact. The report excludes unrelated YAML text. No file is written, workflow executed or PR created. Delivery, maintenance of existing PRs and multiple-reference upgrades remain outside this command.

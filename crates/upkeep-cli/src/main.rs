@@ -13,6 +13,7 @@ mod pnpm;
 mod pr_context;
 mod prepare;
 mod resolver;
+mod workflow_pins;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -42,6 +43,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Discover reusable workflow and Azure template pins or preview one verified edit.
+    WorkflowPins(workflow_pins::Args),
     /// Verify pnpm workspace references and locked importers, including nested packages.
     PnpmInventory {
         /// Directory containing pnpm-workspace.yaml and pnpm-lock.yaml.
@@ -172,6 +175,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
+        Command::WorkflowPins(args) => workflow_pins::run(args),
         Command::PnpmInventory { path } => pnpm::inventory(&path),
         Command::PnpmEdit(args) => pnpm::edit(args),
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),

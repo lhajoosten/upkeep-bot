@@ -1,0 +1,202 @@
+//! Public, offline workflow discovery and dry-run contracts.
+#![allow(clippy::unwrap_used)]
+use assert_cmd::cargo::cargo_bin_cmd;
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const WORKFLOW: &str = ".github/workflows/release.yml";
+const AZURE: &str = "azure-pipelines.yml";
+const OLD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const NEW: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    fs::write(root.join(WORKFLOW),format!("# λ secret {OLD}\r\njobs:\r\n  publish:\r\n    uses: 'org/tool/.github/workflows/build.yml@{OLD}' # v1.2.3 pinned\r\n  local:\r\n    steps:\r\n      - uses: actions/checkout@{OLD}\r\n      - run: |\r\n          uses: org/tool/.github/workflows/build.yml@{OLD}\r\n")).unwrap();
+    fs::write(root.join(AZURE),format!("resources:\n  repositories:\n    - repository: shared\n      type: git\n      name: Project/tool\n      ref: \"{OLD}\" # keep\njobs:\n  - template: /templates/build.yml@shared\n")).unwrap();
+    git(&root, &["init", "-q", "--template="]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "fixture"]);
+    dir
+}
+
+fn cli(dir: &Path) -> assert_cmd::Command {
+    let mut cmd = cargo_bin_cmd!("upkeep");
+    cmd.current_dir(dir.join("repo"))
+        .args(["workflow-pins", "--azure", AZURE]);
+    cmd
+}
+fn inventory(dir: &Path) -> Value {
+    let output = cli(dir).assert().success();
+    assert!(!String::from_utf8_lossy(&output.get_output().stdout).contains("secret"));
+    serde_json::from_slice(&output.get_output().stdout).unwrap()
+}
+
+fn evidence(dir: &Path, file: &str) -> Value {
+    let report = inventory(dir);
+    let release = if file == WORKFLOW {
+        json!({"kind":"github","draft":false,"prerelease":false,"immutable":true,"tag_name":"v1.2.4","resolved_commit":NEW,
+            "html_url":"https://github.com/org/tool/releases/tag/v1.2.4"})
+    } else {
+        json!({"kind":"azure_manifest","organization":"company","reviewed":true,"commit":NEW,"version":"1.2.4","manifest_sha256":"d".repeat(64)})
+    };
+    json!({"schema_version":1,"repository":"org/consumer","base_revision":report["base_revision"],
+        "file":file,"input_sha256":report["files"][file]["input_sha256"],"source":report["files"][file]["pins"][0]["source"],
+        "current_commit":OLD,"current_version":"1.2.3","target_commit":NEW,"target_version":"1.2.4","target_file_sha256":"c".repeat(64),
+        "release":release})
+}
+
+fn preview(dir: &Path, record: &Value) -> assert_cmd::assert::Assert {
+    let file = dir.join("evidence.json");
+    fs::write(&file, record.to_string()).unwrap();
+    cli(dir)
+        .args(["--repository", "org/consumer", "--evidence"])
+        .arg(file)
+        .assert()
+}
+
+#[test]
+fn dry_run_edits_only_one_verified_scalar_and_its_release_annotation() {
+    let dir = fixture();
+    let path = dir.path();
+    let root = path.join("repo");
+    let report = inventory(path);
+    assert_eq!(report, inventory(path));
+    assert_eq!(report["base_revision"], git(&root, &["rev-parse", "HEAD"]));
+    assert_eq!(report["files"][WORKFLOW]["pins"][0]["line"], 4);
+    for file in [WORKFLOW, AZURE] {
+        assert_eq!(report["files"][file]["pins"].as_array().unwrap().len(), 1);
+        let before = fs::read_to_string(root.join(file)).unwrap();
+        let receipt = evidence(path, file);
+        let output = preview(path, &receipt).success();
+        let result: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        let edit = &result["preview"]["edit"];
+        let offset = edit["offset"].as_u64().unwrap() as usize;
+        let old = edit["before"].as_str().unwrap();
+        let new = edit["after"].as_str().unwrap();
+        let mut applied = before.clone();
+        assert_eq!(&applied[offset..offset + old.len()], old);
+        applied.replace_range(offset..offset + old.len(), new);
+        let expected = if file == WORKFLOW {
+            before.replace(&format!("@{OLD}' # v1.2.3"), &format!("@{NEW}' # v1.2.4"))
+        } else {
+            before.replace(OLD, NEW)
+        };
+        assert_eq!(applied, expected);
+        assert_eq!(fs::read_to_string(root.join(file)).unwrap(), before);
+    }
+    assert!(git(&root, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn stale_or_unverified_evidence_never_supplies_a_partial_edit() {
+    let dir = fixture();
+    let path = dir.path();
+    let record = evidence(path, WORKFLOW);
+    for (pointer, value) in [
+        ("/base_revision", json!(OLD)),
+        ("/repository", json!("org/other")),
+        ("/input_sha256", json!("f".repeat(64))),
+        ("/target_version", json!("1.2.4-rc.1")),
+        ("/target_version", json!("1.0.0")),
+        ("/target_commit", json!(OLD)),
+        ("/release/resolved_commit", json!(OLD)),
+        ("/release/draft", json!(true)),
+        ("/release/immutable", json!(false)),
+        (
+            "/release/html_url",
+            json!("https://secret@github.com/org/tool/releases/tag/v1.2.4"),
+        ),
+        ("/current_version", json!("1.2.2")),
+        ("/source/path", json!(".github/workflows/renamed.yml")),
+    ] {
+        let mut bad = record.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        let result = preview(path, &bad).code(4);
+        assert!(result.get_output().stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&result.get_output().stderr).contains("secret"));
+    }
+    let mut azure = evidence(path, AZURE);
+    azure["release"]["reviewed"] = json!(false);
+    preview(path, &azure).code(4);
+    let workflow = path.join("repo").join(WORKFLOW);
+    let text = fs::read_to_string(&workflow).unwrap();
+    fs::write(&workflow, format!("# unrelated\n{text}")).unwrap();
+    preview(path, &record).code(4);
+    fs::write(
+        &workflow,
+        format!("{text}  extra:\n    uses: org/tool/.github/workflows/build.yml@{OLD}\n"),
+    )
+    .unwrap();
+    preview(path, &evidence(path, WORKFLOW)).code(4);
+}
+
+#[test]
+fn floating_expression_and_duplicate_yaml_keys_fail_closed() {
+    let dir = fixture();
+    let path = dir.path();
+    let file = path.join("repo").join(WORKFLOW);
+    fs::write(&file,"jobs:\n  a:\n    uses: org/tool/.github/workflows/a.yml@main\n  b:\n    uses: org/tool/.github/workflows/a.yml@${{ secret }}\n").unwrap();
+    let out = cli(path).assert().code(4);
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["files"][WORKFLOW]["pins"][0]["status"], "floating");
+    assert_eq!(
+        report["files"][WORKFLOW]["pins"][1]["status"],
+        "unsupported"
+    );
+    assert!(report["preview"].is_null());
+    assert!(!report.to_string().contains("secret"));
+    fs::write(file, "jobs:\n  a:\n    uses: first\n    uses: second\n").unwrap();
+    assert!(cli(path).assert().code(4).get_output().stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_or_oversized_workflows_and_path_escapes_are_refused() {
+    let dir = fixture();
+    let path = dir.path();
+    let root = path.join("repo");
+    cli(path)
+        .args(["--azure", "../outside.yml"])
+        .assert()
+        .code(4);
+    fs::write(root.join(WORKFLOW), " ".repeat(1_048_577)).unwrap();
+    cli(path).assert().code(4);
+    fs::remove_file(root.join(WORKFLOW)).unwrap();
+    std::os::unix::fs::symlink(root.join(AZURE), root.join(WORKFLOW)).unwrap();
+    cli(path).assert().code(4);
+}
+
+#[test]
+fn indirect_and_null_references_never_authorize_an_edit() {
+    let dir = fixture();
+    let path = dir.path();
+    let file = path.join("repo").join(WORKFLOW);
+    for declaration in [
+        format!("&alias org/tool/.github/workflows/example.yml@{OLD}\nextra: *alias"),
+        format!("org/tool/.github/workflows/example.yml@{}", "0".repeat(40)),
+        "null".into(),
+    ] {
+        fs::write(&file, format!("jobs:\n  a:\n    uses: {declaration}\n")).unwrap();
+        cli(path).assert().code(4);
+    }
+}
