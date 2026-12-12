@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if '/pullrequests/' in url.path:
                 pr = next((row for row in state['prs']
                            if str(row['pullRequestId']) == path), None)
-                return self.reply(pr or {}, 200 if pr else 404)
+                return self.reply(state.get('detail', pr or {}), 200 if pr else 404)
             if path == 'pushes':
                 return self.reply({'value': [state['pushes'][query['searchCriteria.refName'][0]]]})
             if '/commits/' in url.path:
@@ -137,6 +137,7 @@ with tempfile.TemporaryDirectory() as tmp:
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             path = urllib.parse.urlsplit(self.path).path.rsplit('/', 1)[1]
             with mutex:
+                state.setdefault('attempts', []).append(path)
                 if path == 'refs':
                     name = body[0]['name']
                     if name in state['refs']:
@@ -166,7 +167,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     state['pushes'][name] = {'pushedBy': {'id': bot}, 'refUpdates': [update]}
                     state['posts'].append(('coord' if name == coord else 'source-push', mark))
                     return self.reply({'commits': [{'commitId': new}],
-                                       'refUpdates': [update]}, 201)
+                                       'refUpdates': [update]}, state.get('push_status', 201))
                 if path == 'pullrequests':
                     name = body['sourceRefName']
                     pr = pr_row(name, 2000 + len(state['prs']))
@@ -234,6 +235,18 @@ with tempfile.TemporaryDirectory() as tmp:
             foreign = publish()
             assert foreign[0] == 5 and not state['posts'], foreign
             state['pushes'][source]['pushedBy']['id'] = bot
+            # The direct lookup can disagree with an otherwise valid history and
+            # active list. Never defer as a verified candidate or update the PR.
+            for field, value in [
+                ('pullRequestId', 18), ('sourceRefName', 'refs/heads/another'),
+                ('targetRefName', 'refs/heads/release'), ('status', 'completed'),
+                ('createdBy', {'id': 'foreign'}), ('forkSource', {'repository': {'id': 'foreign'}}),
+            ]:
+                state['detail'] = {**state['prs'][0], field: value}
+                refused = publish()
+                assert refused[0] == 5 and 'Azure active PR identity changed' in refused[1], (field, refused)
+                assert not state.get('attempts'), state.get('attempts')
+            del state['detail']
             for field, value in [('createdBy', {'id': 'foreign'}), ('forkSource', {'repository': {'id': 'foreign'}}),
                                  ('lastMergeSourceCommit', {'commitId': 'f' * 40})]:
                 original = state['prs'][0].get(field)
@@ -414,6 +427,17 @@ with tempfile.TemporaryDirectory() as tmp:
             uncoordinated = publish()
             assert uncoordinated[0] == 0 and uncoordinated[1]['result'] == 'created', uncoordinated
             assert state['count_lists'] == 0 and not any(kind == 'coord' for kind, _ in state['posts'])
+            # The ref advanced even though the source push returned a gateway
+            # error. Verify that head and reconcile without repeating the push.
+            state.clear()
+            state.update(reset())
+            state['push_status'] = 503
+            recovered = publish()
+            assert recovered[0] == 0 and recovered[1]['result'] == 'created', recovered
+            assert recovered[1]['source_head'] == state['refs'][source]
+            repeated = publish()
+            assert repeated[0] == 0 and repeated[1]['result'] == 'unchanged', repeated
+            assert state['attempts'] == ['refs', 'pushes', 'pullrequests'], state['attempts']
             print('stale snapshots, direct slot retirement, ambiguous create, and filtered counts passed')
 
             violations = []
