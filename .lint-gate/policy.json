@@ -1,0 +1,8 @@
+{
+  "mode": "report-only",
+  "include": ["crates/**/src/**/*.rs", "scripts/**/*.py"],
+  "limits": {"rust": 12, "python": 12},
+  "cognitive_limits": {"python": 12},
+  "finally_exit": true,
+  "empty_handler": true
+}
