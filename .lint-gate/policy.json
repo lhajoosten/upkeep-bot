@@ -1,5 +1,11 @@
 {
-  "mode": "report-only",
+  "mode": "strict",
+  "severities": {
+    "cyclomatic-complexity": "error",
+    "cognitive-complexity": "error",
+    "finally-exit": "error",
+    "empty-handler": "error"
+  },
   "include": ["crates/**/src/**/*.rs", "scripts/**/*.py"],
   "limits": {"rust": 12, "python": 12},
   "cognitive_limits": {"python": 12},

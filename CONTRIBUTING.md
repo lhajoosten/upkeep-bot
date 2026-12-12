@@ -21,9 +21,10 @@ lint-gate scan --root . --format text
 
 Rust CI requires the read-only scanner to succeed for `quality`. Pull requests
 use the base policy and validate the candidate policy separately. Review
-`.lint-gate/policy.json` changes alongside local results. Findings remain
-advisory during rollout. Review scores above 12 for Rust and Python cyclomatic
-complexity and Python cognitive complexity. Check Python empty handlers and
-control flow leaving finally blocks for lost errors. Explain retained complexity
-in the PR or link a focused follow-up. Duplication analysis in this version
-supports TypeScript and TSX only. The npm fixtures are data.
+`.lint-gate/policy.json` changes alongside local results. Run the proposed policy locally before
+merging a policy change. Strict mode blocks every enabled rule at error
+severity. Rust and Python cyclomatic complexity and Python cognitive
+complexity must each be at most 12. Python empty exception handlers and
+control flow leaving finally blocks also block the check. Fix the source
+and rerun the scan. Duplication analysis in this version supports TypeScript
+and TSX only. The npm fixtures are data.
