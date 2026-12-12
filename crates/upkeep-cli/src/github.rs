@@ -54,15 +54,22 @@ fn sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
-    if args.replay_port.is_some() && !args.inspect && !publish {
-        return Err(Failure::new(
-            5,
-            "replay requires remote inspection or publication",
-        ));
+impl Args {
+    fn validate_replay(&self, publish: bool) -> Result<(), Failure> {
+        if self.replay_port.is_some() && !self.inspect && !publish {
+            return Err(Failure::new(
+                5,
+                "replay requires remote inspection or publication",
+            ));
+        }
+        Ok(())
     }
+}
+
+fn read_target(args: &Args) -> Result<Target, Failure> {
     let target_path = args
         .target
+        .clone()
         .unwrap_or_else(|| args.path.join(".upkeep/github.json"));
     let mut target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid GitHub delivery target"))?;
@@ -85,18 +92,10 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     }
     target.owner.make_ascii_lowercase();
     target.repository.make_ascii_lowercase();
-    let (report, title, body) = pr_context::render(&args.evidence, None)?;
-    if !sha(&report.base_revision) {
-        return Err(Failure::new(5, "GitHub requires a SHA-1 base commit"));
-    }
-    let embedded = delivery_files::embedded(&report)?;
-    let changes = delivery_files::apply(&args.path, &report, &args.evidence.patch)?;
-    if embedded.is_some_and(|files| files != changes) {
-        return Err(Failure::new(
-            5,
-            "embedded delivery content differs from verified patch",
-        ));
-    }
+    Ok(target)
+}
+
+fn source_branch(target: &Target, report: &pr_context::Prepared) -> Result<String, Failure> {
     let identity = match (&report.update_group, &report.updates[..]) {
         (Some(name), _) => serde_json::json!(["group", name]),
         (None, [m]) => serde_json::json!([
@@ -110,13 +109,39 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     };
     // Include the candidate, so a subsequent update never changes an existing ref.
     let key = serde_json::to_vec(&(
-        &target,
+        target,
         &identity,
         &report.base_revision,
         &report.patch_sha256,
     ))
     .map_err(|_| Failure::new(5, "invalid target identity"))?;
-    let source = format!("upkeep/{}", &digest_bytes(&key)[..32]);
+    Ok(format!("upkeep/{}", &digest_bytes(&key)[..32]))
+}
+
+fn verified_changes(
+    args: &Args,
+    report: &pr_context::Prepared,
+) -> Result<std::collections::BTreeMap<PathBuf, String>, Failure> {
+    if !sha(&report.base_revision) {
+        return Err(Failure::new(5, "GitHub requires a SHA-1 base commit"));
+    }
+    let embedded = delivery_files::embedded(report)?;
+    let changes = delivery_files::apply(&args.path, report, &args.evidence.patch)?;
+    if embedded.is_some_and(|files| files != changes) {
+        return Err(Failure::new(
+            5,
+            "embedded delivery content differs from verified patch",
+        ));
+    }
+    Ok(changes)
+}
+
+pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
+    args.validate_replay(publish)?;
+    let target = read_target(&args)?;
+    let (report, title, body) = pr_context::render(&args.evidence, None)?;
+    let changes = verified_changes(&args, &report)?;
+    let source = source_branch(&target, &report)?;
     let deferral = target.rollout.deferral(
         report.update_group.as_deref(),
         report
@@ -150,8 +175,12 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(),
         "pull_request_endpoint":format!("https://api.github.com/repos/{}/{}/pulls",target.owner,target.repository),
         "pull_request":{"head":source,"base":target.branch,"title":title,"body":body,"draft":true}, "observation":observation});
+    write_preview(&output)
+}
+
+fn write_preview(output: &serde_json::Value) -> Result<(), Failure> {
     let mut out = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut out, &output)
+    serde_json::to_writer_pretty(&mut out, output)
         .map_err(|_| Failure::new(1, "cannot write GitHub preview"))?;
     writeln!(out).map_err(|_| Failure::new(1, "cannot write GitHub preview"))
 }
@@ -161,6 +190,61 @@ struct Remote {
     repository: String,
     token: Option<String>,
 }
+#[derive(Deserialize)]
+struct Repository {
+    id: u64,
+    full_name: String,
+}
+#[derive(Deserialize)]
+struct Object {
+    sha: String,
+}
+#[derive(Deserialize)]
+struct Reference {
+    #[serde(rename = "ref")]
+    name: String,
+    object: Object,
+}
+#[derive(Deserialize)]
+struct User {
+    id: u64,
+}
+#[derive(Deserialize)]
+struct Head {
+    #[serde(rename = "ref")]
+    name: String,
+    sha: String,
+    repo: Repository,
+}
+#[derive(Deserialize)]
+struct Pull {
+    number: u64,
+    state: String,
+    user: User,
+    head: Head,
+    base: Head,
+}
+
+impl Pull {
+    fn matches(
+        &self,
+        target: &Target,
+        source: &str,
+        base: &Reference,
+        head: Option<&Reference>,
+    ) -> bool {
+        self.number > 0
+            && self.state == "open"
+            && self.user.id == target.bot_id
+            && self.head.name == source
+            && self.head.repo.id == target.repository_id
+            && self.base.name == target.branch
+            && self.base.repo.id == target.repository_id
+            && self.base.sha.eq_ignore_ascii_case(&base.object.sha)
+            && head.is_some_and(|h| h.object.sha.eq_ignore_ascii_case(&self.head.sha))
+    }
+}
+
 impl Remote {
     fn new(target: &Target, port: Option<u16>) -> Result<Self, Failure> {
         let (origin, token) = match port {
@@ -246,77 +330,25 @@ impl Remote {
         self.get(path, query, false)?
             .ok_or_else(|| Failure::new(5, "missing GitHub response"))
     }
-    fn observe(
+    fn lookup(&self, name: &str) -> Result<Option<Reference>, Failure> {
+        let reference: Option<Reference> =
+            self.get(&format!("/git/ref/heads/{name}"), &[], true)?;
+        if reference
+            .as_ref()
+            .is_some_and(|r| r.name != format!("refs/heads/{name}") || !sha(&r.object.sha))
+        {
+            return Err(Failure::new(5, "invalid GitHub ref result"));
+        }
+        Ok(reference)
+    }
+
+    fn open_pull(
         &self,
         target: &Target,
         source: &str,
-        expected: &str,
-    ) -> Result<serde_json::Value, Failure> {
-        #[derive(Deserialize)]
-        struct Repository {
-            id: u64,
-            full_name: String,
-        }
-        #[derive(Deserialize)]
-        struct Object {
-            sha: String,
-        }
-        #[derive(Deserialize)]
-        struct Reference {
-            #[serde(rename = "ref")]
-            name: String,
-            object: Object,
-        }
-        #[derive(Deserialize)]
-        struct User {
-            id: u64,
-        }
-        #[derive(Deserialize)]
-        struct Head {
-            #[serde(rename = "ref")]
-            name: String,
-            sha: String,
-            repo: Repository,
-        }
-        #[derive(Deserialize)]
-        struct Pull {
-            number: u64,
-            state: String,
-            user: User,
-            head: Head,
-            base: Head,
-        }
-        let repository: Repository = self.required("", &[])?;
-        if repository.id != target.repository_id
-            || !repository
-                .full_name
-                .eq_ignore_ascii_case(&format!("{}/{}", target.owner, target.repository))
-        {
-            return Err(Failure::new(
-                5,
-                "GitHub repository identity differs from target",
-            ));
-        }
-        let lookup = |name: &str| -> Result<Option<Reference>, Failure> {
-            let reference: Option<Reference> =
-                self.get(&format!("/git/ref/heads/{name}"), &[], true)?;
-            if reference
-                .as_ref()
-                .is_some_and(|r| r.name != format!("refs/heads/{name}") || !sha(&r.object.sha))
-            {
-                return Err(Failure::new(5, "invalid GitHub ref result"));
-            }
-            Ok(reference)
-        };
-        let base = lookup(&target.branch)?
-            .ok_or_else(|| Failure::new(5, "GitHub target branch does not exist"))?;
-        if !base.object.sha.eq_ignore_ascii_case(expected) {
-            return Err(Failure::new(
-                5,
-                "GitHub base advanced; regenerate the plan and patch",
-            ));
-        }
-        let head = lookup(source)?;
+        base: &Reference,
+        head: Option<&Reference>,
+    ) -> Result<Option<u64>, Failure> {
         let pair = format!("{}:{source}", target.owner);
         let pulls: Vec<Pull> = self.required(
             "/pulls",
@@ -329,20 +361,7 @@ impl Remote {
         )?;
         let pull = match &pulls[..] {
             [] => None,
-            [p] if p.number > 0
-                && p.state == "open"
-                && p.user.id == target.bot_id
-                && p.head.name == source
-                && p.head.repo.id == target.repository_id
-                && p.base.name == target.branch
-                && p.base.repo.id == target.repository_id
-                && p.base.sha.eq_ignore_ascii_case(&base.object.sha)
-                && head
-                    .as_ref()
-                    .is_some_and(|h| h.object.sha.eq_ignore_ascii_case(&p.head.sha)) =>
-            {
-                Some(p.number)
-            }
+            [p] if p.matches(target, source, base, head) => Some(p.number),
             _ => {
                 return Err(Failure::new(
                     5,
@@ -350,7 +369,43 @@ impl Remote {
                 ));
             }
         };
-        let base_after = lookup(&target.branch)?;
+        Ok(pull)
+    }
+
+    fn verify_target(&self, target: &Target, expected: &str) -> Result<Reference, Failure> {
+        let repository: Repository = self.required("", &[])?;
+        if repository.id != target.repository_id
+            || !repository
+                .full_name
+                .eq_ignore_ascii_case(&format!("{}/{}", target.owner, target.repository))
+        {
+            return Err(Failure::new(
+                5,
+                "GitHub repository identity differs from target",
+            ));
+        }
+        let base = self
+            .lookup(&target.branch)?
+            .ok_or_else(|| Failure::new(5, "GitHub target branch does not exist"))?;
+        if !base.object.sha.eq_ignore_ascii_case(expected) {
+            return Err(Failure::new(
+                5,
+                "GitHub base advanced; regenerate the plan and patch",
+            ));
+        }
+        Ok(base)
+    }
+
+    fn observe(
+        &self,
+        target: &Target,
+        source: &str,
+        expected: &str,
+    ) -> Result<serde_json::Value, Failure> {
+        let base = self.verify_target(target, expected)?;
+        let head = self.lookup(source)?;
+        let pull = self.open_pull(target, source, &base, head.as_ref())?;
+        let base_after = self.lookup(&target.branch)?;
         if !base_after
             .as_ref()
             .is_some_and(|r| r.object.sha.eq_ignore_ascii_case(&base.object.sha))
@@ -360,7 +415,7 @@ impl Remote {
                 "GitHub target branch moved during inspection",
             ));
         }
-        let head_after = lookup(source)?;
+        let head_after = self.lookup(source)?;
         if head.as_ref().map(|r| &r.object.sha) != head_after.as_ref().map(|r| &r.object.sha) {
             return Err(Failure::new(
                 5,

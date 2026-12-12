@@ -183,7 +183,14 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
     fs::write(root.join("target"), json!({"owner":"Example","repository":"Repo","repository_id":7,"bot_id":11,"branch":"main"}).to_string()).unwrap();
     assert_eq!(value["pull_request"]["draft"], true);
     assert_eq!(value["observation"], Value::Null);
-    for case in ["valid", "foreign", "base_moved", "source_moved"] {
+    for case in [
+        "valid",
+        "foreign",
+        "fork",
+        "wrong_base",
+        "base_moved",
+        "source_moved",
+    ] {
         let author = if case == "foreign" { 12 } else { 11 };
         let source = source.clone();
         let base = base.clone();
@@ -193,7 +200,7 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
             for (i, stream) in listener
                 .incoming()
                 .take(match case {
-                    "foreign" => 4,
+                    "foreign" | "fork" | "wrong_base" => 4,
                     "base_moved" => 5,
                     _ => 6,
                 })
@@ -219,7 +226,17 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
                 0 => json!({"id":7,"full_name":"Example/Repo"}),
                 1 => json!({"ref":"refs/heads/main","object":{"sha":base}}),
                 2 => json!({"ref":format!("refs/heads/{source}"),"object":{"sha":"b".repeat(40)}}),
-                3 => json!([{"number":42,"echo":"fixture-token-secret","state":"open","user":{"id":author},"head":{"ref":source,"sha":"b".repeat(40),"repo":{"id":7,"full_name":"Example/Repo"}},"base":{"ref":"main","sha":base,"repo":{"id":7,"full_name":"Example/Repo"}}}]),
+                3 => json!([{
+                    "number":42, "echo":"fixture-token-secret", "state":"open", "user":{"id":author},
+                    "head":{
+                        "ref":source, "sha":"b".repeat(40),
+                        "repo":{"id": if case == "fork" { 8 } else { 7 }, "full_name":"Example/Repo"}
+                    },
+                    "base":{
+                        "ref":"main", "sha":if case == "wrong_base" { "e".repeat(40) } else { base.clone() },
+                        "repo":{"id":7,"full_name":"Example/Repo"}
+                    }
+                }]),
                 4 => json!({"ref":"refs/heads/main","object":{"sha": if case == "base_moved" { "c".repeat(40) } else { base.clone() }}}),
                 _ => json!({"ref":format!("refs/heads/{source}"),"object":{"sha": if case == "source_moved" { "c".repeat(40) } else { "b".repeat(40) }}}),
             }.to_string();
@@ -239,11 +256,13 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
             assert!(observed.stdout.is_empty());
             assert!(!String::from_utf8_lossy(&observed.stderr).contains("fixture-token-secret"));
             let diagnostic = String::from_utf8_lossy(&observed.stderr);
-            assert!(diagnostic.contains(if case == "foreign" {
-                "foreign GitHub"
-            } else {
-                "moved during inspection"
-            }));
+            assert!(
+                diagnostic.contains(if matches!(case, "foreign" | "fork" | "wrong_base") {
+                    "foreign GitHub"
+                } else {
+                    "moved during inspection"
+                })
+            );
             continue;
         }
         assert!(

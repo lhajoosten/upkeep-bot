@@ -16,6 +16,8 @@ fn git_blob(content: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+type Tree = BTreeMap<String, (String, String, String)>;
+
 impl Remote {
     fn post(&self, path: &str, body: &Value) -> Result<Value, Failure> {
         let mut req = self
@@ -61,31 +63,35 @@ impl Remote {
             })
             .transpose()
     }
-    fn tree(&self, id: &str) -> Result<BTreeMap<String, (String, String, String)>, Failure> {
+    fn tree(&self, id: &str) -> Result<Tree, Failure> {
         let result: Value = self.required(&format!("/git/trees/{id}"), &[("recursive", "1")])?;
         if text(&result, "/sha")? != id || result["truncated"] != false {
             return Err(Failure::new(5, "GitHub tree is incomplete"));
         }
-        let entries = result["tree"]
-            .as_array()
-            .ok_or_else(|| Failure::new(5, "invalid GitHub tree"))?;
-        let mut tree = BTreeMap::new();
-        for e in entries {
-            let path = text(e, "/path")?.to_owned();
-            let mode = text(e, "/mode")?.to_owned();
-            let kind = text(e, "/type")?.to_owned();
-            let hash = text(e, "/sha")?.to_owned();
-            if !sha(&hash) {
-                return Err(Failure::new(5, "invalid GitHub tree"));
-            }
-            // Directory IDs change when descendants change, but their paths and modes must remain.
-            let hash = if kind == "tree" { String::new() } else { hash };
-            if tree.insert(path, (mode, kind, hash)).is_some() {
-                return Err(Failure::new(5, "invalid GitHub tree"));
-            }
-        }
-        Ok(tree)
+        parse_tree(&result)
     }
+}
+
+fn parse_tree(result: &Value) -> Result<Tree, Failure> {
+    let entries = result["tree"]
+        .as_array()
+        .ok_or_else(|| Failure::new(5, "invalid GitHub tree"))?;
+    let mut tree = BTreeMap::new();
+    for e in entries {
+        let path = text(e, "/path")?.to_owned();
+        let mode = text(e, "/mode")?.to_owned();
+        let kind = text(e, "/type")?.to_owned();
+        let hash = text(e, "/sha")?.to_owned();
+        if !sha(&hash) {
+            return Err(Failure::new(5, "invalid GitHub tree"));
+        }
+        // Directory IDs change when descendants change, but their paths and modes must remain.
+        let hash = if kind == "tree" { String::new() } else { hash };
+        if tree.insert(path, (mode, kind, hash)).is_some() {
+            return Err(Failure::new(5, "invalid GitHub tree"));
+        }
+    }
+    Ok(tree)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -98,6 +104,27 @@ pub(super) fn create(
     title: &str,
     body: &str,
 ) -> Result<Value, Failure> {
+    authorize_runner(target)?;
+    let remote = Remote::new(target, port)?;
+    verify_scope(&remote, target)?;
+    let draft = Draft {
+        target,
+        source,
+        base,
+        title,
+        body,
+    };
+    let (base_tree, expected, edits) = draft.prepare(&remote, changes)?;
+    let reconcile = || draft.reconcile(&remote, &expected);
+    if let Some(id) = reconcile()? {
+        return Ok(json!({"outcome":"existing", "pull_request":id}));
+    }
+    let tree_id = create_tree(&remote, &base_tree, edits, &expected)?;
+    let commit_id = create_commit(&remote, title, base, &tree_id)?;
+    draft.publish(&remote, &commit_id, &expected)
+}
+
+fn authorize_runner(target: &Target) -> Result<(), Failure> {
     let authorize = |key: &str, expected: &str| std::env::var(key).is_ok_and(|v| v == expected);
     if target.app_id == 0
         || !authorize(
@@ -116,7 +143,10 @@ pub(super) fn create(
             "runner must authorize the GitHub repository, base ref, App and bot identity",
         ));
     }
-    let remote = Remote::new(target, port)?;
+    Ok(())
+}
+
+fn verify_scope(remote: &Remote, target: &Target) -> Result<(), Failure> {
     let repo: Value = remote.required("", &[])?;
     if repo["id"].as_u64() != Some(target.repository_id)
         || !text(&repo, "/full_name")?
@@ -127,6 +157,26 @@ pub(super) fn create(
             "GitHub repository identity differs from target",
         ));
     }
+    let install = installation(remote)?;
+    let repos = install["repositories"].as_array();
+    if install["total_count"].as_u64() != Some(1)
+        || repos.is_none_or(|r| {
+            r.len() != 1
+                || r[0]["id"].as_u64() != Some(target.repository_id)
+                || !r[0]["full_name"].as_str().is_some_and(|n| {
+                    n.eq_ignore_ascii_case(&format!("{}/{}", target.owner, target.repository))
+                })
+        })
+    {
+        return Err(Failure::new(
+            5,
+            "GitHub installation token must be scoped to the target repository",
+        ));
+    }
+    Ok(())
+}
+
+fn installation(remote: &Remote) -> Result<Value, Failure> {
     // The trusted runner mints the App token; GitHub confirms its single-repository scope.
     let origin = remote
         .repository
@@ -157,31 +207,10 @@ pub(super) fn create(
         .map_err(|_| Failure::new(5, "invalid GitHub App installation"))?;
     let install: Value = serde_json::from_slice(&data)
         .map_err(|_| Failure::new(5, "invalid GitHub App installation"))?;
-    let repos = install["repositories"].as_array();
-    if install["total_count"].as_u64() != Some(1)
-        || repos.is_none_or(|r| {
-            r.len() != 1
-                || r[0]["id"].as_u64() != Some(target.repository_id)
-                || !r[0]["full_name"].as_str().is_some_and(|n| {
-                    n.eq_ignore_ascii_case(&format!("{}/{}", target.owner, target.repository))
-                })
-        })
-    {
-        return Err(Failure::new(
-            5,
-            "GitHub installation token must be scoped to the target repository",
-        ));
-    }
-    let check_base = || -> Result<(), Failure> {
-        if remote.reference(&target.branch)?.as_deref() != Some(base) {
-            return Err(Failure::new(
-                5,
-                "GitHub base advanced; regenerate the plan and patch",
-            ));
-        }
-        Ok(())
-    };
-    check_base()?;
+    Ok(install)
+}
+
+fn base_tree(remote: &Remote, base: &str) -> Result<String, Failure> {
     let base_commit: Value = remote.required(&format!("/git/commits/{base}"), &[])?;
     if text(&base_commit, "/sha")? != base {
         return Err(Failure::new(5, "invalid GitHub base commit"));
@@ -190,7 +219,20 @@ pub(super) fn create(
     if !sha(base_tree) {
         return Err(Failure::new(5, "invalid GitHub base tree"));
     }
-    let mut expected = remote.tree(base_tree)?;
+    Ok(base_tree.to_owned())
+}
+
+struct Edit<'a> {
+    path: &'a str,
+    mode: String,
+    hash: String,
+    content: &'a str,
+}
+
+fn prepare_edits<'a>(
+    expected: &mut Tree,
+    changes: &'a BTreeMap<PathBuf, String>,
+) -> Result<Vec<Edit<'a>>, Failure> {
     let mut edits = Vec::new();
     for (path, content) in changes {
         let path = path
@@ -203,10 +245,143 @@ pub(super) fn create(
             return Err(Failure::new(5, "invalid GitHub base file mode"));
         }
         entry.2 = git_blob(content);
-        edits.push((path.to_owned(), entry.0.clone(), entry.2.clone(), content));
+        edits.push(Edit {
+            path,
+            mode: entry.0.clone(),
+            hash: entry.2.clone(),
+            content,
+        });
     }
-    let pair = format!("{}:{source}", target.owner);
-    let reconcile = || -> Result<Option<u64>, Failure> {
+    Ok(edits)
+}
+
+struct Draft<'a> {
+    target: &'a Target,
+    source: &'a str,
+    base: &'a str,
+    title: &'a str,
+    body: &'a str,
+}
+
+impl Draft<'_> {
+    fn prepare<'a>(
+        &self,
+        remote: &Remote,
+        changes: &'a BTreeMap<PathBuf, String>,
+    ) -> Result<(String, Tree, Vec<Edit<'a>>), Failure> {
+        self.check_base(remote)?;
+        let base_tree = base_tree(remote, self.base)?;
+        let mut expected = remote.tree(&base_tree)?;
+        let edits = prepare_edits(&mut expected, changes)?;
+        Ok((base_tree, expected, edits))
+    }
+
+    fn publish(&self, remote: &Remote, commit_id: &str, expected: &Tree) -> Result<Value, Failure> {
+        let Self {
+            source,
+            target,
+            title,
+            body,
+            ..
+        } = *self;
+        let reconcile = || self.reconcile(remote, expected);
+        self.check_base(remote)?;
+        if remote
+            .post(
+                "/git/refs",
+                &json!({"ref":format!("refs/heads/{source}"),"sha":commit_id}),
+            )
+            .is_err()
+        {
+            return match reconcile()? {
+                Some(id) => Ok(json!({"outcome":"reconciled", "pull_request":id})),
+                None => Err(Failure::new(
+                    5,
+                    "GitHub source creation outcome is ambiguous",
+                )),
+            };
+        }
+        if remote.reference(source)?.as_deref() != Some(commit_id) {
+            return Err(Failure::new(5, "GitHub source moved during creation"));
+        }
+        self.check_base(remote)?;
+        let posted = remote.post(
+            "/pulls",
+            &json!({"head":source,"base":target.branch,"title":title,"body":body,"draft":true}),
+        );
+        // Even a successful response must be corroborated with an independently fetched PR.
+        match reconcile()? {
+            Some(id) => Ok(
+                json!({"outcome": if posted.is_ok() { "created" } else { "reconciled" }, "pull_request":id}),
+            ),
+            None => Err(Failure::new(
+                5,
+                "GitHub pull request creation outcome is ambiguous",
+            )),
+        }
+    }
+
+    fn check_base(&self, remote: &Remote) -> Result<(), Failure> {
+        if remote.reference(&self.target.branch)?.as_deref() != Some(self.base) {
+            return Err(Failure::new(
+                5,
+                "GitHub base advanced; regenerate the plan and patch",
+            ));
+        }
+        Ok(())
+    }
+    fn verify_identity(&self, p: &Value, h: &str) -> Result<(), Failure> {
+        let Self {
+            target,
+            title,
+            body,
+            source,
+            base,
+        } = *self;
+        if p["user"]["id"].as_u64() != Some(target.bot_id)
+            || p["state"] != "open"
+            || p["draft"] != true
+            || p["title"] != title
+            || p["body"] != body
+            || p["head"]["ref"] != source
+            || p["head"]["sha"] != h
+            || p["head"]["repo"]["id"].as_u64() != Some(target.repository_id)
+            || p["base"]["ref"] != target.branch
+            || p["base"]["repo"]["id"].as_u64() != Some(target.repository_id)
+            || p["base"]["sha"] != base
+        {
+            return Err(Failure::new(
+                5,
+                "conflicting or foreign GitHub pull request state",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_content(&self, remote: &Remote, h: &str, expected: &Tree) -> Result<(), Failure> {
+        let Self { source, base, .. } = *self;
+        let commit: Value = remote.required(&format!("/git/commits/{h}"), &[])?;
+        if text(&commit, "/sha")? != h
+            || commit["parents"]
+                .as_array()
+                .is_none_or(|p| p.len() != 1 || p[0]["sha"] != base)
+            || remote.tree(text(&commit, "/tree/sha")?)? != *expected
+        {
+            return Err(Failure::new(
+                5,
+                "GitHub pull request content differs from verified candidate",
+            ));
+        }
+        self.check_base(remote)?;
+        if remote.reference(source)?.as_deref() != Some(h) {
+            return Err(Failure::new(5, "GitHub source moved during verification"));
+        }
+        Ok(())
+    }
+
+    fn reconcile(&self, remote: &Remote, expected: &Tree) -> Result<Option<u64>, Failure> {
+        let Self { target, source, .. } = *self;
+        let pair = format!("{}:{source}", target.owner);
         let head = remote.reference(source)?;
         let pulls: Vec<Value> = remote.required(
             "/pulls",
@@ -232,50 +407,30 @@ pub(super) fn create(
         }
         let p = &pulls[0];
         let h = head.ok_or_else(|| Failure::new(5, "missing GitHub source ref"))?;
-        if p["user"]["id"].as_u64() != Some(target.bot_id)
-            || p["state"] != "open"
-            || p["draft"] != true
-            || p["title"] != title
-            || p["body"] != body
-            || p["head"]["ref"] != source
-            || p["head"]["sha"] != h
-            || p["head"]["repo"]["id"].as_u64() != Some(target.repository_id)
-            || p["base"]["ref"] != target.branch
-            || p["base"]["repo"]["id"].as_u64() != Some(target.repository_id)
-            || p["base"]["sha"] != base
-        {
-            return Err(Failure::new(
-                5,
-                "conflicting or foreign GitHub pull request state",
-            ));
-        }
-        let commit: Value = remote.required(&format!("/git/commits/{h}"), &[])?;
-        if text(&commit, "/sha")? != h
-            || commit["parents"]
-                .as_array()
-                .is_none_or(|p| p.len() != 1 || p[0]["sha"] != base)
-            || remote.tree(text(&commit, "/tree/sha")?)? != expected
-        {
-            return Err(Failure::new(
-                5,
-                "GitHub pull request content differs from verified candidate",
-            ));
-        }
-        check_base()?;
-        if remote.reference(source)?.as_deref() != Some(&h) {
-            return Err(Failure::new(5, "GitHub source moved during verification"));
-        }
+        self.verify_identity(p, &h)?;
+        self.verify_content(remote, &h, expected)?;
         p["number"]
             .as_u64()
             .filter(|n| *n > 0)
             .map(Some)
             .ok_or_else(|| Failure::new(5, "invalid GitHub pull request"))
-    };
-    if let Some(id) = reconcile()? {
-        return Ok(json!({"outcome":"existing", "pull_request":id}));
     }
+}
+
+fn create_tree(
+    remote: &Remote,
+    base_tree: &str,
+    edits: Vec<Edit<'_>>,
+    expected: &Tree,
+) -> Result<String, Failure> {
     let mut entries = Vec::new();
-    for (path, mode, hash, content) in edits {
+    for Edit {
+        path,
+        mode,
+        hash,
+        content,
+    } in edits
+    {
         let blob = remote.post("/git/blobs", &json!({"content":content,"encoding":"utf-8"}))?;
         if text(&blob, "/sha")? != hash {
             return Err(Failure::new(5, "GitHub blob differs from verified content"));
@@ -284,12 +439,21 @@ pub(super) fn create(
     }
     let tree = remote.post("/git/trees", &json!({"base_tree":base_tree,"tree":entries}))?;
     let tree_id = text(&tree, "/sha")?;
-    if !sha(tree_id) || remote.tree(tree_id)? != expected {
+    if !sha(tree_id) || remote.tree(tree_id)? != *expected {
         return Err(Failure::new(
             5,
             "GitHub tree differs from verified candidate",
         ));
     }
+    Ok(tree_id.to_owned())
+}
+
+fn create_commit(
+    remote: &Remote,
+    title: &str,
+    base: &str,
+    tree_id: &str,
+) -> Result<String, Failure> {
     let commit = remote.post(
         "/git/commits",
         &json!({"message":title,"tree":tree_id,"parents":[base]}),
@@ -310,38 +474,5 @@ pub(super) fn create(
             "GitHub commit differs from verified candidate",
         ));
     }
-    check_base()?;
-    if remote
-        .post(
-            "/git/refs",
-            &json!({"ref":format!("refs/heads/{source}"),"sha":commit_id}),
-        )
-        .is_err()
-    {
-        return match reconcile()? {
-            Some(id) => Ok(json!({"outcome":"reconciled", "pull_request":id})),
-            None => Err(Failure::new(
-                5,
-                "GitHub source creation outcome is ambiguous",
-            )),
-        };
-    }
-    if remote.reference(source)?.as_deref() != Some(commit_id) {
-        return Err(Failure::new(5, "GitHub source moved during creation"));
-    }
-    check_base()?;
-    let posted = remote.post(
-        "/pulls",
-        &json!({"head":source,"base":target.branch,"title":title,"body":body,"draft":true}),
-    );
-    // Even a successful response must be corroborated with an independently fetched PR.
-    match reconcile()? {
-        Some(id) => Ok(
-            json!({"outcome": if posted.is_ok() { "created" } else { "reconciled" }, "pull_request":id}),
-        ),
-        None => Err(Failure::new(
-            5,
-            "GitHub pull request creation outcome is ambiguous",
-        )),
-    }
+    Ok(commit_id.to_owned())
 }
