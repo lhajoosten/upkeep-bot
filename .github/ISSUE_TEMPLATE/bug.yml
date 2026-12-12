@@ -1,0 +1,48 @@
+name: Bug report
+description: Report incorrect behavior in the CLI, a provider integration or a release.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is public. Omit tokens, private URLs, package names and raw CI logs.
+        For vulnerabilities, follow the [security policy](https://github.com/lhajoosten/upkeep-bot/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Upkeep version or image digest
+      description: Include the output of upkeep --version or a source commit.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: Ubuntu 24.04, Docker, npm, Azure Pipelines
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce this?
+      description: Give the command and minimal synthetic inputs. Include the lockfile format when relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Include exit codes and sanitized diagnostics. Mention any unexpected changes to files or pull requests.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact and workarounds
+      description: Who is blocked, how often does this happen and is there a safe workaround?
