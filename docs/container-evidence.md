@@ -1,6 +1,6 @@
 # Verify a container release
 
-Use the [release run](https://github.com/lhajoosten/upkeep-bot/actions/workflows/container-release.yml) for the stable tag or protected main revision. The publication summary and `publication.json` identify the GHCR manifest digest. Compare the source commit with the tag in Git before deployment. Treat `candidate-<run>-<attempt>` tags as staging data, even when they remain visible after a failed run.
+Use the [release run](https://github.com/lhajoosten/upkeep-bot/actions/workflows/container-release.yml) for the stable tag or protected main revision. The **Verified release image** notice, publication summary and `publication.json` identify the GHCR manifest digest after successful promotion. Compare the source commit with the tag in Git before deployment. Treat `candidate-<run>-<attempt>` tags as staging data, even when they remain visible after a failed run.
 
 ## Select a channel
 
@@ -34,6 +34,8 @@ bash scripts/check-container.sh "$reference" "$version"
 ## Promotion and recovery
 
 The rolling path requires a successful Rust CI push run from this repository at the current protected `main` commit. It checks out that revision directly and consumes no triggering workflow artifacts. One queue serializes registry writes. The publisher checks the current protected branch before writing the SHA tag and immediately before moving `edge`. It also requires the previous edge revision to be an ancestor with a matching SHA tag.
+
+Before starting the candidate job, a read-only job verifies source eligibility. A **Superseded rolling release** notice means the GitHub branch API reported a different protected head and the comparison of the two exact commits confirmed a forward move. The run finishes without moving `edge` or uploading a publication receipt. Missing protection, unexpected history, malformed responses, API errors and conflicting image identities remain failures. Inspect the failed step and verify the head and registry state before retrying.
 
 GitHub and GHCR do not offer a shared transaction. A branch advance during publication can leave a verified SHA tag without an alias update. Let the newer main run finish. A replay for an older revision cannot rewind `edge`. If an alias disagrees with its SHA tag, stop and investigate the registry history before retrying.
 

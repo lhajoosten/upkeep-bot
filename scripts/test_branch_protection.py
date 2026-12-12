@@ -1,5 +1,6 @@
 """Focused offline tests for GitHub branch-protection reconciliation."""
 
+import io
 import json
 import unittest
 from unittest.mock import patch
@@ -60,6 +61,15 @@ def current_protection():
     }
 
 
+def expand_restrictions(group, path, first_id):
+    url = f"https://example.invalid/{path}"
+    group["url"] = url
+    for offset, key in enumerate(("users", "teams", "apps")):
+        group[f"{key}_url"] = f"{url}/{key}"
+        identity = "login" if key == "users" else "slug"
+        group[key] = [{identity: item, "id": first_id + offset} for item in group[key]]
+
+
 def get_protection(payload):
     """Model GitHub's GET shape, including wrapped booleans and identity objects."""
     result = json.loads(json.dumps(payload))
@@ -83,32 +93,10 @@ def get_protection(payload):
     reviews = result["required_pull_request_reviews"]
     reviews["url"] = "https://example.invalid/reviews"
     for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
-        if key in reviews and reviews[key] is not None:
-            group = reviews[key]
-            group.update(
-                {
-                    "url": "https://example.invalid/review-restrictions",
-                    "users_url": "https://example.invalid/review-restrictions/users",
-                    "teams_url": "https://example.invalid/review-restrictions/teams",
-                    "apps_url": "https://example.invalid/review-restrictions/apps",
-                }
-            )
-            group["users"] = [{"login": item, "id": 1} for item in group["users"]]
-            group["teams"] = [{"slug": item, "id": 2} for item in group["teams"]]
-            group["apps"] = [{"slug": item, "id": 3} for item in group["apps"]]
+        if reviews.get(key) is not None:
+            expand_restrictions(reviews[key], "review-restrictions", 1)
     if result["restrictions"] is not None:
-        group = result["restrictions"]
-        group.update(
-            {
-                "url": "https://example.invalid/restrictions",
-                "users_url": "https://example.invalid/restrictions/users",
-                "teams_url": "https://example.invalid/restrictions/teams",
-                "apps_url": "https://example.invalid/restrictions/apps",
-            }
-        )
-        group["users"] = [{"login": item, "id": 4} for item in group["users"]]
-        group["teams"] = [{"slug": item, "id": 5} for item in group["teams"]]
-        group["apps"] = [{"slug": item, "id": 6} for item in group["apps"]]
+        expand_restrictions(result["restrictions"], "restrictions", 4)
     return result
 
 
@@ -146,6 +134,35 @@ class BranchProtectionTests(unittest.TestCase):
                 "checks": [{"context": "quality", "app_id": 15368}],
             },
         )
+
+    def test_legacy_live_contexts_retain_names_without_assuming_an_app(self):
+        live = {"required_status_checks": {"contexts": ["quality"]}}
+        payload = protection.build_protection_payload(live, [{"context": "quality", "app_id": 42}])
+        self.assertEqual(
+            payload["required_status_checks"],
+            {"strict": True, "checks": [{"context": "quality", "app_id": None}]},
+        )
+
+    def test_invalid_second_repository_stops_apply_before_any_writes(self):
+        policy = {"repositories": [{"repository": "example/project"}, {"repository": "invalid"}]}
+        with (
+            patch.object(protection, "load_policy", return_value=policy),
+            patch.object(protection, "gh_api", side_effect=[
+                {"full_name": "example/project", "id": 101}, None, {"enabled": False}
+            ]) as api,
+            patch("sys.stderr", new_callable=io.StringIO) as stderr,
+        ):
+            self.assertEqual(protection.main(["--apply"]), 1)
+        self.assertIn("Invalid repository name", stderr.getvalue())
+        self.assertEqual([call.kwargs.get("method", "GET") for call in api.call_args_list], ["GET"] * 3)
+
+    def test_changed_review_identity_fails_verification(self):
+        payload = protection.build_protection_payload(current_protection(), [])
+        actual = get_protection(payload)
+        reviews = actual["required_pull_request_reviews"]
+        reviews["dismissal_restrictions"]["users"][0]["login"] = "other"
+        with self.assertRaisesRegex(protection.PolicyError, "required_pull_request_reviews"):
+            protection.verify_readback(payload, actual)
 
     def test_stricter_review_and_repository_restrictions_are_preserved(self):
         payload = protection.build_protection_payload(current_protection(), [])
@@ -266,20 +283,7 @@ class BranchProtectionTests(unittest.TestCase):
                 return None
             if protection_payload is None:
                 return None
-            bool_keys = {
-                "enforce_admins",
-                "required_conversation_resolution",
-                "allow_force_pushes",
-                "allow_deletions",
-                "block_creations",
-                "required_linear_history",
-                "lock_branch",
-                "allow_fork_syncing",
-            }
-            return {
-                key: ({"enabled": value} if key in bool_keys else value)
-                for key, value in protection_payload.items()
-            }
+            return get_protection(protection_payload)
 
         with (
             patch.object(protection, "load_policy", return_value=policy),

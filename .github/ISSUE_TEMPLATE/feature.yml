@@ -1,0 +1,34 @@
+name: Feature request
+description: Propose a capability, workflow improvement or documentation change.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. Use synthetic examples and keep credentials and private repository details out of this public form.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe your workflow, who needs this and what currently gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected behavior
+      description: Give an example input and the result you would want to see.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would you verify it works?
+      description: List observable success criteria, including behavior on failure or a repeated run.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and dependencies
+      description: Mention relevant ecosystems, providers, permissions, blockers or related issues.

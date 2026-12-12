@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,9 +38,8 @@ def gh_api(endpoint: str, *, method: str = "GET", data: dict[str, Any] | None = 
         raise PolicyError(f"Could not run gh: {error}") from error
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
-        if "Branch not protected (HTTP 404)" in detail:
-            return None
-        if "Not Found (HTTP 404)" in detail or "Could not resolve" in detail:
+        missing = ("Branch not protected (HTTP 404)", "Not Found (HTTP 404)", "Could not resolve")
+        if any(message in detail for message in missing):
             return None
         raise PolicyError(f"GitHub request failed for {endpoint}: {detail}")
     if not result.stdout.strip():
@@ -83,6 +83,17 @@ def validate_checks(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return normalized
 
 
+def is_link(key: str) -> bool:
+    return key in {"url", "links"} or key.endswith("_url")
+
+
+def restriction_identity(member: Any, identity_key: str, label: str) -> str:
+    identity = member.get(identity_key) if isinstance(member, dict) else member
+    if not isinstance(identity, str) or not identity.strip() or identity != identity.strip():
+        raise PolicyError(f"Invalid identity in {label}; expected {identity_key}.")
+    return identity
+
+
 def normalize_restrictions(value: Any, label: str) -> dict[str, list[str]] | None:
     """Convert GitHub GET identity objects to the string lists accepted by PUT."""
     if value is None:
@@ -92,25 +103,16 @@ def normalize_restrictions(value: Any, label: str) -> dict[str, list[str]] | Non
     identity_keys = {"users": "login", "teams": "slug", "apps": "slug"}
     result: dict[str, list[str]] = {}
     for key, members in value.items():
-        if key == "url" or key == "html_url" or key == "links" or key.endswith("_url"):
+        if is_link(key):
             continue
         identity_key = identity_keys.get(key)
         if identity_key is None:
             raise PolicyError(f"Unsupported field {key!r} in {label}; refusing to drop it.")
         if not isinstance(members, list):
             raise PolicyError(f"Invalid {label}.{key}: expected an array.")
-        normalized = []
-        for member in members:
-            if isinstance(member, str):
-                identity = member
-            elif isinstance(member, dict):
-                identity = member.get(identity_key)
-            else:
-                identity = None
-            if not isinstance(identity, str) or not identity.strip() or identity != identity.strip():
-                raise PolicyError(f"Invalid identity in {label}.{key}; expected {identity_key}.")
-            normalized.append(identity)
-        result[key] = normalized
+        result[key] = [
+            restriction_identity(member, identity_key, f"{label}.{key}") for member in members
+        ]
     return result
 
 
@@ -119,7 +121,7 @@ def normalize_review_restrictions(reviews: dict[str, Any]) -> dict[str, Any]:
     normalized = {
         key: value
         for key, value in reviews.items()
-        if not (key == "url" or key == "html_url" or key == "links" or key.endswith("_url"))
+        if not is_link(key)
     }
     for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
         if key in normalized:
@@ -127,32 +129,27 @@ def normalize_review_restrictions(reviews: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def required_status_checks(
+    live_status: dict[str, Any] | None, configured_checks: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Validate the configuration, but preserve existing names and app IDs."""
+    checks = validate_checks(configured_checks)
+    if live_status is not None:
+        live_checks = live_status.get("checks")
+        if live_checks is None:
+            live_checks = [
+                {"context": context, "app_id": None} for context in live_status.get("contexts", [])
+            ]
+        checks = validate_checks(live_checks)
+    return {"strict": True, "checks": checks} if checks else None
+
+
 def build_protection_payload(
     live: dict[str, Any] | None, configured_checks: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """Build a full branch-protection PUT body while retaining live restrictions."""
     current = live or {}
-    current_status = current.get("required_status_checks") or {}
-    configured = validate_checks(configured_checks)
-    if live is not None and current.get("required_status_checks") is not None:
-        # Existing names and app IDs are authoritative; never silently replace them.
-        checks = current_status.get("checks")
-        if checks is None:
-            checks = [
-                {"context": context, "app_id": None}
-                for context in current_status.get("contexts", [])
-            ]
-        checks = validate_checks(checks)
-    else:
-        checks = configured
-
-    status_checks = None
-    if checks:
-        status_checks = {
-            "strict": True,
-            "checks": checks,
-        }
-
+    status_checks = required_status_checks(current.get("required_status_checks"), configured_checks)
     reviews = normalize_review_restrictions(current.get("required_pull_request_reviews") or {})
     for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
         if key in reviews and reviews[key] is None:
@@ -192,6 +189,17 @@ def load_policy(path: Path) -> dict[str, Any]:
     return policy
 
 
+def parse_check(value: str) -> dict[str, Any]:
+    context, separator, raw_app_id = value.rpartition("=")
+    if not separator or not context.strip():
+        raise PolicyError(f"Invalid --check {value!r}; expected CONTEXT=APP_ID or CONTEXT=null.")
+    try:
+        app_id = None if raw_app_id == "null" else int(raw_app_id)
+    except ValueError as error:
+        raise PolicyError(f"Invalid app ID in --check {value!r}.") from error
+    return {"context": context, "app_id": app_id}
+
+
 def explicit_repository(args: argparse.Namespace, policy: dict[str, Any]) -> list[dict[str, Any]]:
     if not args.repo:
         return policy["repositories"]
@@ -201,24 +209,20 @@ def explicit_repository(args: argparse.Namespace, policy: dict[str, Any]) -> lis
         raise PolicyError("Use --no-checks or --check, not both.")
     if not args.no_checks and not args.check:
         raise PolicyError("An explicit --repo requires one or more --check CONTEXT=APP_ID entries or --no-checks.")
-    checks = []
-    for value in args.check:
-        context, separator, raw_app_id = value.rpartition("=")
-        if not separator or not context.strip():
-            raise PolicyError(f"Invalid --check {value!r}; expected CONTEXT=APP_ID or CONTEXT=null.")
-        if raw_app_id == "null":
-            app_id = None
-        else:
-            try:
-                app_id = int(raw_app_id)
-            except ValueError as error:
-                raise PolicyError(f"Invalid app ID in --check {value!r}.") from error
-        checks.append({"context": context, "app_id": app_id})
+    checks = [parse_check(value) for value in args.check]
     return [{"repository": args.repo, "checks": checks, "aliases": []}]
 
 
-def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
-    """Check fields that the script intends to own after a GitHub PUT."""
+def without_links(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: without_links(item) for key, item in value.items() if not is_link(key)}
+    if isinstance(value, list):
+        return [without_links(item) for item in value]
+    return value
+
+
+def readback_value(key: str, value: Any, expected: Any) -> Any:
+    """Convert GitHub's response to the corresponding field in the PUT payload."""
     wrapped_booleans = {
         "enforce_admins",
         "required_conversation_resolution",
@@ -230,34 +234,24 @@ def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
         "allow_fork_syncing",
     }
 
-    def without_links(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {
-                key: without_links(item)
-                for key, item in value.items()
-                if not (
-                    key in {"url", "html_url", "links"}
-                    or key.endswith("_url")
-                )
-            }
-        if isinstance(value, list):
-            return [without_links(item) for item in value]
+    if key == "restrictions":
+        return normalize_restrictions(value, "readback restrictions")
+    if not isinstance(value, dict):
         return value
+    if key in wrapped_booleans:
+        return value.get("enabled")
+    if key == "required_status_checks":
+        return {name: value.get(name) for name in expected}
+    if key == "required_pull_request_reviews":
+        return normalize_review_restrictions(value)
+    return value
 
-    for key in expected:
-        actual_value = actual.get(key)
-        if key in wrapped_booleans and isinstance(actual_value, dict):
-            actual_value = actual_value.get("enabled")
-        if key == "required_status_checks" and isinstance(actual_value, dict):
-            actual_value = {
-                name: actual_value.get(name)
-                for name in expected[key]
-            }
-        if key == "restrictions":
-            actual_value = normalize_restrictions(actual_value, "readback restrictions")
-        if key == "required_pull_request_reviews" and isinstance(actual_value, dict):
-            actual_value = normalize_review_restrictions(actual_value)
-        if without_links(actual_value) != without_links(expected[key]):
+
+def verify_readback(expected: dict[str, Any], actual: dict[str, Any]) -> None:
+    """Check fields that the script intends to own after a GitHub PUT."""
+    for key, expected_value in expected.items():
+        actual_value = readback_value(key, actual.get(key), expected_value)
+        if without_links(actual_value) != without_links(expected_value):
             raise PolicyError(f"Post-write verification mismatch for {key}.")
 
 
@@ -292,6 +286,35 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+@dataclass(frozen=True)
+class ProtectionPlan:
+    """Preflight results for one repository. No writes occur until all plans exist."""
+
+    requested: str
+    endpoint: str
+    repo_endpoint: str
+    immutable_endpoint: str
+    payload: dict[str, Any]
+    immutable: bool
+
+
+def apply_protection(
+    plan: ProtectionPlan, repository_settings: dict[str, Any], immutable_enabled: bool
+) -> None:
+    gh_api(plan.endpoint, method="PUT", data=plan.payload)
+    updated = gh_api(plan.endpoint)
+    if updated is None:
+        raise PolicyError(f"Protection disappeared after update: {plan.endpoint}")
+    verify_readback(plan.payload, updated)
+    gh_api(plan.repo_endpoint, method="PATCH", data=repository_settings)
+    verify_repository_settings(repository_settings, gh_api(plan.repo_endpoint))
+    if immutable_enabled:
+        if not plan.immutable:
+            gh_api(plan.immutable_endpoint, method="PUT")
+        verify_immutable_releases(gh_api(plan.immutable_endpoint))
+    print(f"Verified protection and repository setting for {plan.requested}.")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -301,18 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         branch = policy.get("branch", "main")
         repository_settings = policy.get("repository_settings", {"delete_branch_on_merge": True})
         immutable_enabled = immutability.get("enabled", False)
-        planned: list[
-            tuple[
-                str,
-                str,
-                str,
-                str,
-                int,
-                dict[str, Any],
-                dict[str, Any],
-                dict[str, Any] | None,
-            ]
-        ] = []
+        planned: list[ProtectionPlan] = []
         for entry in repositories:
             canonical, repo_id, repo_info = resolve_repository(entry["repository"], entry.get("aliases", []))
             endpoint = f"repos/{canonical}/branches/{branch}/protection"
@@ -321,18 +333,6 @@ def main(argv: list[str] | None = None) -> int:
             repo_endpoint = f"repos/{canonical}"
             immutable_endpoint = f"repos/{canonical}/immutable-releases"
             current_immutability = gh_api(immutable_endpoint)
-            planned.append(
-                (
-                    entry["repository"],
-                    endpoint,
-                    repo_endpoint,
-                    immutable_endpoint,
-                    repo_id,
-                    payload,
-                    repository_settings,
-                    current_immutability,
-                )
-            )
             print(f"=== {entry['repository']} -> {canonical} (id {repo_id}, {branch}) ===")
             print(json.dumps(payload, indent=2, sort_keys=True))
             print(
@@ -348,33 +348,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"enabled={current_immutable}, enforced_by_owner={enforced}, "
                 f"target={immutable_enabled}"
             )
-        for (
-            requested,
-            endpoint,
-            repo_endpoint,
-            immutable_endpoint,
-            repo_id,
-            payload,
-            repository_settings,
-            current_immutability,
-        ) in planned:
-            if args.apply:
-                gh_api(endpoint, method="PUT", data=payload)
-                updated = gh_api(endpoint)
-                if updated is None:
-                    raise PolicyError(f"Protection disappeared after update: {endpoint}")
-                verify_readback(payload, updated)
-                gh_api(repo_endpoint, method="PATCH", data=repository_settings)
-                updated_repository = gh_api(repo_endpoint)
-                verify_repository_settings(repository_settings, updated_repository)
-                if immutable_enabled:
-                    if not (current_immutability or {}).get("enabled", False):
-                        gh_api(immutable_endpoint, method="PUT")
-                    immutable_readback = gh_api(immutable_endpoint)
-                    verify_immutable_releases(immutable_readback)
-                print(f"Verified protection and repository setting for {requested}.")
+            planned.append(
+                ProtectionPlan(
+                    entry["repository"], endpoint, repo_endpoint, immutable_endpoint, payload, current_immutable
+                )
+            )
         if not args.apply:
             print("Dry run only; no GitHub settings changed. Add --apply to write these protections.")
+            return 0
+        for plan in planned:
+            apply_protection(plan, repository_settings, immutable_enabled)
     except PolicyError as error:
         print(f"branch-protection: {error}", file=sys.stderr)
         return 1

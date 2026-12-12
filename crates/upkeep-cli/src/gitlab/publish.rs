@@ -14,6 +14,39 @@ struct Git {
     destination: String,
     token: Option<String>,
 }
+fn kill_process_group(child: &std::process::Child) {
+    #[cfg(not(unix))]
+    let _ = child;
+    #[cfg(unix)]
+    {
+        let _ = Command::new("/bin/kill")
+            .env_clear()
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn wait_for_git(
+    child: &mut std::process::Child,
+    deadline: Instant,
+) -> Result<std::process::ExitStatus, Failure> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                kill_process_group(child);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Failure::new(5, "isolated Git deadline exceeded"));
+            }
+        }
+    }
+}
+
 impl Git {
     fn new(target: &Target, replay: Option<&Path>, token: Option<String>) -> Result<Self, Failure> {
         let dir = tempfile::tempdir()
@@ -50,12 +83,7 @@ impl Git {
     fn output(&self, args: &[&str], input: Option<&[u8]>) -> Result<std::process::Output, Failure> {
         self.output_with_timeout(args, input, Duration::from_secs(30))
     }
-    fn output_with_timeout(
-        &self,
-        args: &[&str],
-        input: Option<&[u8]>,
-        timeout: Duration,
-    ) -> Result<std::process::Output, Failure> {
+    fn command(&self, args: &[&str], has_input: bool) -> Command {
         let mut command = Command::new("git");
         command
             .current_dir(self.dir.path())
@@ -97,7 +125,7 @@ impl Git {
                 },
             ])
             .args(args)
-            .stdin(if input.is_some() {
+            .stdin(if has_input {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -114,6 +142,16 @@ impl Git {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        command
+    }
+
+    fn output_with_timeout(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<std::process::Output, Failure> {
+        let mut command = self.command(args, input.is_some());
         let mut child = command
             .spawn()
             .map_err(|_| Failure::new(5, "cannot run isolated Git"))?;
@@ -138,43 +176,12 @@ impl Git {
             let result = stdout.take(1024 * 1024 + 1).read_to_end(&mut bytes);
             let _ = sender.send((result, bytes));
         });
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(25))
-                }
-                _ => {
-                    #[cfg(unix)]
-                    {
-                        let _ = Command::new("/bin/kill")
-                            .env_clear()
-                            .args(["-KILL", "--", &format!("-{}", child.id())])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Failure::new(5, "isolated Git deadline exceeded"));
-                }
-            }
-        };
+        let status = wait_for_git(&mut child, deadline)?;
         let (read, stdout) =
             match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(output) => output,
                 Err(_) => {
-                    #[cfg(unix)]
-                    {
-                        let _ = Command::new("/bin/kill")
-                            .env_clear()
-                            .args(["-KILL", "--", &format!("-{}", child.id())])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
+                    kill_process_group(&child);
                     return Err(Failure::new(5, "isolated Git output deadline exceeded"));
                 }
             };
@@ -205,6 +212,27 @@ impl Git {
         }
         Ok(id.to_owned())
     }
+    fn stage_change(&self, base: &str, path: &Path, content: &str) -> Result<(), Failure> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| Failure::new(5, "invalid Git path"))?;
+        let entry = self.run(&["ls-tree", "-z", base, "--", path], None)?;
+        let mode = if entry.starts_with(b"100644 blob ") {
+            "100644"
+        } else if entry.starts_with(b"100755 blob ") {
+            "100755"
+        } else {
+            return Err(Failure::new(5, "invalid Git base file"));
+        };
+        let blob = self.id(&["hash-object", "-w", "--stdin"], Some(content.as_bytes()))?;
+        let line = format!("{mode} {blob}\t{path}\0");
+        self.run(
+            &["update-index", "-z", "--index-info"],
+            Some(line.as_bytes()),
+        )?;
+        Ok(())
+    }
+
     fn candidate(
         &self,
         target: &Target,
@@ -237,23 +265,7 @@ impl Git {
         }
         self.run(&["read-tree", base], None)?;
         for (path, content) in changes {
-            let path = path
-                .to_str()
-                .ok_or_else(|| Failure::new(5, "invalid Git path"))?;
-            let entry = self.run(&["ls-tree", "-z", base, "--", path], None)?;
-            let mode = if entry.starts_with(b"100644 blob ") {
-                "100644"
-            } else if entry.starts_with(b"100755 blob ") {
-                "100755"
-            } else {
-                return Err(Failure::new(5, "invalid Git base file"));
-            };
-            let blob = self.id(&["hash-object", "-w", "--stdin"], Some(content.as_bytes()))?;
-            let line = format!("{mode} {blob}\t{path}\0");
-            self.run(
-                &["update-index", "-z", "--index-info"],
-                Some(line.as_bytes()),
-            )?;
+            self.stage_change(base, path, content)?;
         }
         let tree = self.id(&["write-tree"], None)?;
         self.id(&["commit-tree", &tree, "-p", base, "-m", title], None)
@@ -354,6 +366,25 @@ pub(super) fn create(
     title: &str,
     body: &str,
 ) -> Result<Value, Failure> {
+    authorize_runner(target)?;
+    let remote = verified_remote(target, port)?;
+    let git = Git::new(target, replay, remote.token.clone())?;
+    let commit = git.candidate(target, base, changes, title)?;
+    let draft = Draft {
+        target,
+        base,
+        source,
+        title,
+        body,
+        commit: &commit,
+    };
+    if let Some(id) = draft.reconcile(&remote)? {
+        return Ok(json!({"outcome":"existing", "merge_request":id}));
+    }
+    draft.publish(&remote, &git)
+}
+
+fn authorize_runner(target: &Target) -> Result<(), Failure> {
     let authorized = |key: &str, value: &str| std::env::var(key).is_ok_and(|v| v == value);
     if !authorized("UPKEEP_GITLAB_PROJECT_ID", &target.project_id.to_string())
         || !authorized(
@@ -372,6 +403,10 @@ pub(super) fn create(
             "runner must authorize GitLab project, base ref, bot and project-scoped token",
         ));
     }
+    Ok(())
+}
+
+fn verified_remote(target: &Target, port: Option<u16>) -> Result<Remote, Failure> {
     let remote = Remote::new(target, port)?;
     let project: Value = remote.required("", &[])?;
     if project["id"].as_u64() != Some(target.project_id)
@@ -383,12 +418,23 @@ pub(super) fn create(
             "GitLab project or bot identity differs from target",
         ));
     }
-    let git = Git::new(target, replay, remote.token.clone())?;
-    let commit = git.candidate(target, base, changes, title)?;
-    let check_base = || -> Result<(), Failure> {
+    Ok(remote)
+}
+
+struct Draft<'a> {
+    target: &'a Target,
+    base: &'a str,
+    source: &'a str,
+    title: &'a str,
+    body: &'a str,
+    commit: &'a str,
+}
+
+impl Draft<'_> {
+    fn check_base(&self, remote: &Remote) -> Result<(), Failure> {
         if !remote
-            .branch(&target.branch)?
-            .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(base))
+            .branch(&self.target.branch)?
+            .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(self.base))
         {
             return Err(Failure::new(
                 5,
@@ -396,9 +442,33 @@ pub(super) fn create(
             ));
         }
         Ok(())
-    };
-    let reconcile = || -> Result<Option<u64>, Failure> {
-        check_base()?;
+    }
+
+    fn matches(&self, m: &Value) -> bool {
+        let Self {
+            target,
+            source,
+            title,
+            body,
+            commit,
+            ..
+        } = *self;
+        m["iid"].as_u64().is_some_and(|id| id > 0)
+            && m["state"] == "opened"
+            && m["draft"] == true
+            && m["title"] == title
+            && m["description"] == body
+            && m["author"]["id"].as_u64() == Some(target.bot_id)
+            && m["source_project_id"].as_u64() == Some(target.project_id)
+            && m["target_project_id"].as_u64() == Some(target.project_id)
+            && m["source_branch"] == source
+            && m["target_branch"] == target.branch
+            && m["sha"] == commit
+    }
+
+    fn reconcile(&self, remote: &Remote) -> Result<Option<u64>, Failure> {
+        let Self { source, commit, .. } = *self;
+        self.check_base(remote)?;
         let head = remote.branch(source)?;
         let requests: Vec<Value> = remote.required(
             "/merge_requests",
@@ -421,24 +491,12 @@ pub(super) fn create(
         if requests.len() != 1 {
             return Err(Failure::new(5, "conflicting GitLab merge requests"));
         }
-        let valid = |m: &Value| {
-            m["iid"].as_u64().is_some_and(|id| id > 0)
-                && m["state"] == "opened"
-                && m["draft"] == true
-                && m["title"] == title
-                && m["description"] == body
-                && m["author"]["id"].as_u64() == Some(target.bot_id)
-                && m["source_project_id"].as_u64() == Some(target.project_id)
-                && m["target_project_id"].as_u64() == Some(target.project_id)
-                && m["source_branch"] == source
-                && m["target_branch"] == target.branch
-                && m["sha"] == commit
-                && head
-                    .as_ref()
-                    .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(&commit))
-        };
         let mr = &requests[0];
-        if !valid(mr) {
+        if !self.matches(mr)
+            || !head
+                .as_ref()
+                .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(commit))
+        {
             return Err(Failure::new(
                 5,
                 "conflicting or foreign GitLab merge request",
@@ -447,48 +505,61 @@ pub(super) fn create(
         let id = mr["iid"]
             .as_u64()
             .ok_or_else(|| Failure::new(5, "invalid GitLab merge request"))?;
+        self.verify_readback(remote, id)?;
+        Ok(Some(id))
+    }
+
+    fn verify_readback(&self, remote: &Remote, id: u64) -> Result<(), Failure> {
         let current: Value = remote.required(&format!("/merge_requests/{id}"), &[])?;
-        if current["iid"].as_u64() != Some(id) || !valid(&current) {
+        if current["iid"].as_u64() != Some(id) || !self.matches(&current) {
             return Err(Failure::new(5, "GitLab merge request moved"));
         }
-        check_base()?;
+        self.check_base(remote)?;
         if !remote
-            .branch(source)?
-            .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(&commit))
+            .branch(self.source)?
+            .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(self.commit))
         {
             return Err(Failure::new(5, "GitLab source moved"));
         }
-        Ok(Some(id))
-    };
-    if let Some(id) = reconcile()? {
-        return Ok(json!({"outcome":"existing", "merge_request":id}));
+        Ok(())
     }
-    check_base()?;
-    if git.push_new(source, &commit).is_err() {
-        return match reconcile()? {
-            Some(id) => Ok(json!({"outcome":"reconciled", "merge_request":id})),
+
+    fn publish(&self, remote: &Remote, git: &Git) -> Result<Value, Failure> {
+        let Self {
+            target,
+            source,
+            title,
+            body,
+            commit,
+            ..
+        } = *self;
+        self.check_base(remote)?;
+        if git.push_new(source, commit).is_err() {
+            return match self.reconcile(remote)? {
+                Some(id) => Ok(json!({"outcome":"reconciled", "merge_request":id})),
+                None => Err(Failure::new(
+                    5,
+                    "GitLab source creation outcome is ambiguous",
+                )),
+            };
+        }
+        if !remote
+            .branch(source)?
+            .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(commit))
+        {
+            return Err(Failure::new(5, "GitLab source moved during creation"));
+        }
+        self.check_base(remote)?;
+        let posted = remote.post_merge_request(&json!({"source_branch":source,"target_branch":target.branch,"title":title,"description":body}));
+        match self.reconcile(remote)? {
+            Some(id) => Ok(
+                json!({"outcome":if posted.is_ok() { "created" } else { "reconciled" }, "merge_request":id}),
+            ),
             None => Err(Failure::new(
                 5,
-                "GitLab source creation outcome is ambiguous",
+                "GitLab merge request creation outcome is ambiguous",
             )),
-        };
-    }
-    if !remote
-        .branch(source)?
-        .is_some_and(|b| b.commit.id.eq_ignore_ascii_case(&commit))
-    {
-        return Err(Failure::new(5, "GitLab source moved during creation"));
-    }
-    check_base()?;
-    let posted = remote.post_merge_request(&json!({"source_branch":source,"target_branch":target.branch,"title":title,"description":body}));
-    match reconcile()? {
-        Some(id) => Ok(
-            json!({"outcome":if posted.is_ok() { "created" } else { "reconciled" }, "merge_request":id}),
-        ),
-        None => Err(Failure::new(
-            5,
-            "GitLab merge request creation outcome is ambiguous",
-        )),
+        }
     }
 }
 

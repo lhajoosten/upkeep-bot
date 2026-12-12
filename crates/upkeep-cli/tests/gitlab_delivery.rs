@@ -139,6 +139,8 @@ fn preview_and_inspection_verify_candidate_and_remote_identity() {
         ("base moved", 6, Some("target branch moved")),
         ("source moved", 7, Some("source branch moved")),
         ("MR moved", 5, Some("merge request moved")),
+        ("author changed", 5, Some("merge request moved")),
+        ("wrong target", 4, Some("conflicting or foreign")),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
@@ -159,9 +161,11 @@ fn preview_and_inspection_verify_candidate_and_remote_identity() {
                     assert!(!header.to_ascii_lowercase().starts_with("private-token:"));
                 }
                 let mr = json!({
-                    "iid": 42, "state": "opened", "author": {"id": 11},
+                    "iid": 42, "state": "opened",
+                    "author": {"id": if case == "author changed" && index == 4 { 12 } else { 11 }},
                     "source_project_id": if case == "fork" { 8 } else { 7 },
-                    "target_project_id": 7, "source_branch": server_source,
+                    "target_project_id": if case == "wrong target" { 8 } else { 7 },
+                    "source_branch": server_source,
                     "target_branch": "feature/main",
                     "sha": if case == "MR moved" && index == 4 { "e" } else { "d" }.repeat(40)
                 });

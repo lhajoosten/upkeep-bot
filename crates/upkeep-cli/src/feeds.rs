@@ -30,85 +30,8 @@ impl Feeds {
         let Some(path) = path else {
             return Ok(Self::default());
         };
-        // Reject checkout-controlled paths before resolving symlinks. Canonicalizing first
-        // would let a repository symlink point at an operator-owned policy.
-        let absolute = std::path::absolute(path)
-            .map_err(|_| Failure::new(4, "cannot access runner feed policy"))?;
-        let mut lexical = PathBuf::new();
-        for part in absolute.components() {
-            match part {
-                Component::ParentDir => {
-                    return Err(Failure::new(
-                        4,
-                        "runner feed policy path cannot contain parent traversal",
-                    ));
-                }
-                Component::CurDir => {}
-                _ => lexical.push(part.as_os_str()),
-            }
-        }
-        let root = checkout
-            .canonicalize()
-            .map_err(|_| Failure::new(4, "cannot access repository"))?;
-        if lexical.starts_with(&root) {
-            return Err(Failure::new(
-                4,
-                "runner feed policy must be outside the repository",
-            ));
-        }
-        let mut prefix = PathBuf::new();
-        for component in lexical.components() {
-            prefix.push(component.as_os_str());
-            if fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err(Failure::new(
-                    4,
-                    "runner feed policy path cannot contain symlinks",
-                ));
-            }
-        }
-        if !fs::symlink_metadata(&lexical).is_ok_and(|m| m.file_type().is_file()) {
-            return Err(Failure::new(4, "runner feed policy must be a regular file"));
-        }
-        let resolved = lexical
-            .canonicalize()
-            .map_err(|_| Failure::new(4, "cannot access runner feed policy"))?;
-        if resolved.starts_with(root) {
-            return Err(Failure::new(
-                4,
-                "runner feed policy must be outside the repository",
-            ));
-        }
-        let mut data = Vec::new();
-        if !fs::symlink_metadata(&resolved).is_ok_and(|m| m.file_type().is_file()) {
-            return Err(Failure::new(4, "runner feed policy must be a regular file"));
-        }
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let parent = resolved
-            .parent()
-            .ok_or_else(|| Failure::new(4, "cannot open runner feed policy"))?;
-        let name = resolved
-            .file_name()
-            .ok_or_else(|| Failure::new(4, "cannot open runner feed policy"))?;
-        let directory = Dir::open_ambient_dir(parent, ambient_authority())
-            .map_err(|_| Failure::new(4, "cannot open runner feed policy"))?;
-        let file = directory
-            .open_with(name, &options)
-            .map_err(|_| Failure::new(4, "cannot open runner feed policy"))?;
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
-            return Err(Failure::new(4, "runner feed policy must be a regular file"));
-        }
-        file.take(65537)
-            .read_to_end(&mut data)
-            .map_err(|_| Failure::new(4, "cannot read runner feed policy"))?;
-        if data.len() > 65536 {
-            return Err(Failure::new(4, "runner feed policy exceeds 64 KiB"));
-        }
+        let resolved = policy_path(path, checkout)?;
+        let data = read_policy(&resolved)?;
         let policy: Self = serde_json::from_slice(&data)
             .map_err(|_| Failure::new(4, "invalid runner feed policy"))?;
         if policy.feeds.contains_key("public") {
@@ -307,6 +230,95 @@ pub(super) fn npm_publication_identity(
     ))
     .map_err(|_| invalid())?;
     Ok(super::digest_bytes(&value))
+}
+
+fn policy_path(path: &Path, checkout: &Path) -> Result<PathBuf, Failure> {
+    // Reject checkout-controlled paths before resolving symlinks. Canonicalizing first
+    // would let a repository symlink point at an operator-owned policy.
+    let absolute = std::path::absolute(path)
+        .map_err(|_| Failure::new(4, "cannot access runner feed policy"))?;
+    let mut lexical = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            Component::ParentDir => {
+                return Err(Failure::new(
+                    4,
+                    "runner feed policy path cannot contain parent traversal",
+                ));
+            }
+            Component::CurDir => {}
+            _ => lexical.push(part.as_os_str()),
+        }
+    }
+    let root = checkout
+        .canonicalize()
+        .map_err(|_| Failure::new(4, "cannot access repository"))?;
+    if lexical.starts_with(&root) {
+        return Err(Failure::new(
+            4,
+            "runner feed policy must be outside the repository",
+        ));
+    }
+    resolve_external(lexical, &root)
+}
+fn resolve_external(lexical: PathBuf, root: &Path) -> Result<PathBuf, Failure> {
+    let mut prefix = PathBuf::new();
+    for component in lexical.components() {
+        prefix.push(component.as_os_str());
+        if fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Failure::new(
+                4,
+                "runner feed policy path cannot contain symlinks",
+            ));
+        }
+    }
+    if !fs::symlink_metadata(&lexical).is_ok_and(|m| m.file_type().is_file()) {
+        return Err(Failure::new(4, "runner feed policy must be a regular file"));
+    }
+    let resolved = lexical
+        .canonicalize()
+        .map_err(|_| Failure::new(4, "cannot access runner feed policy"))?;
+    if resolved.starts_with(root) {
+        return Err(Failure::new(
+            4,
+            "runner feed policy must be outside the repository",
+        ));
+    }
+    Ok(resolved)
+}
+fn read_policy(resolved: &Path) -> Result<Vec<u8>, Failure> {
+    let mut data = Vec::new();
+    if !fs::symlink_metadata(resolved).is_ok_and(|m| m.file_type().is_file()) {
+        return Err(Failure::new(4, "runner feed policy must be a regular file"));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let parent = resolved
+        .parent()
+        .ok_or_else(|| Failure::new(4, "cannot open runner feed policy"))?;
+    let name = resolved
+        .file_name()
+        .ok_or_else(|| Failure::new(4, "cannot open runner feed policy"))?;
+    let directory = Dir::open_ambient_dir(parent, ambient_authority())
+        .map_err(|_| Failure::new(4, "cannot open runner feed policy"))?;
+    let file = directory
+        .open_with(name, &options)
+        .map_err(|_| Failure::new(4, "cannot open runner feed policy"))?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(Failure::new(4, "runner feed policy must be a regular file"));
+    }
+    file.take(65537)
+        .read_to_end(&mut data)
+        .map_err(|_| Failure::new(4, "cannot read runner feed policy"))?;
+    if data.len() > 65536 {
+        return Err(Failure::new(4, "runner feed policy exceeds 64 KiB"));
+    }
+    Ok(data)
 }
 
 #[cfg(test)]

@@ -1,88 +1,82 @@
-# Upkeep
+# Upkeep Bot
 
-<img width="2172" height="724" alt="upkeep-bot-header" src="https://github.com/user-attachments/assets/e0c743aa-508c-4bd9-9f08-6bb0dddc89d0" />
+<img width="2172" height="724" alt="Upkeep Bot" src="https://github.com/user-attachments/assets/e0c743aa-508c-4bd9-9f08-6bb0dddc89d0" />
 
-Upkeep is an Azure DevOps-first dependency management bot being built in Rust for Python and TypeScript/npm projects.
+Upkeep finds Python and npm dependencies, checks what the lockfiles actually installed, and proposes updates under your repository policy. You can review a plan locally, prepare a verified patch, then publish a draft pull request through Azure DevOps or GitHub, or a draft merge request on GitLab.com.
 
-The CLI creates/validates YAML configuration and discovers static Python and TypeScript/npm dependencies in local repositories.
+**Start read-only.** Scanning and inventory run offline without package scripts or credentials. Preparing a patch and publishing it are separate commands. Delivery defaults to report-only.
 
-## Get started
+[Releases](https://github.com/lhajoosten/upkeep-bot/releases) · [Configuration](docs/configuration.md) · [Azure Pipelines](docs/monitoring.md) · [Operational readiness](docs/operational-readiness.md) · [Security](SECURITY.md)
 
-### Run the Linux container
+## Scan your repository with Docker
 
-Once the first container release is published, run a scan from your repository root:
+Run this in the repository you want to inspect. Docker needs access to GHCR to pull the Linux/amd64 image. If the pull returns `unauthorized`, authenticate to GHCR with package read access or use the source installation below.
 
 ```sh
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  ghcr.io/lhajoosten/upkeep-bot:latest scan --format json
+  ghcr.io/lhajoosten/upkeep-bot:v0.4.2 scan --format json
 ```
 
-The image runs as UID/GID 1000 by default. Use `--user "$(id -u):$(id -g)"` if the mounted files require your host user. See the [release runbook](docs/releasing.md#container-images) for local builds and version or digest references.
+Look for `manifests`, `dependencies` and `diagnostics`. To see installed versions, replace `scan --format json` with `inventory`. Exit code **4** means coverage is incomplete. Check the diagnostics before acting on the results.
 
-### Install from source
+The image runs as UID/GID 1000. On Linux, add `--user "$(id -u):$(id -g)"` before the image name if the checkout requires your user ID. For automation, [verify and pin an image digest](docs/container-evidence.md). The `latest` tag follows stable releases and `edge` follows verified main builds.
 
-Install Rust using [rustup](https://rustup.rs/) and a native linker (for example, Ubuntu's `build-essential`). Cargo installs the pinned Rust 1.100.0 toolchain, including rustfmt, Clippy, and rust-analyzer.
+## Try a complete plan offline
+
+Install [rustup](https://rustup.rs/), Git and a native linker such as Ubuntu's `build-essential`. The workspace pins the Rust toolchain. The initial install downloads dependencies.
 
 ```sh
-cargo install --path crates/upkeep-cli --locked
-upkeep init
-upkeep check
-upkeep scan --path .
-upkeep scan --path . --format json
+git clone https://github.com/lhajoosten/upkeep-bot.git
+cd upkeep-bot
+cargo install --locked --path crates/upkeep-cli
+upkeep --version
 ```
 
-`init` creates `upkeep.yaml` without overwriting an existing file; use `--force` to replace a regular file. `check --config PATH` validates an explicit file. See [configuration](docs/configuration.md) for schema, supported formats, limits, and exit codes.
-
-Read [architecture](docs/architecture.md) for crate boundaries, [Rust learning notes](docs/rust-learning.md) for the concepts in this checkpoint, and [engineering standards](docs/engineering-standards.md) for checks and tooling. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution expectations.
-
-Licensed under [MIT](LICENSE).
-
-Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies/optional groups use PEP 508/440 semantics. TypeScript and JavaScript package.json dependencies/devDependencies/peerDependencies/optionalDependencies use npm range semantics. Sorted JSON preserves source paths, groups, and original declarations. Unsupported/dynamic inputs produce explicit diagnostics and exit 4. No registries, scripts, file updates, or pull-request automation run during scanning.
-
-The offline `scan`, `inventory`, and recorded-metadata `plan` commands have CI coverage configured for Linux, macOS, and Windows. Their JSON repository paths use forward slashes as separators; a literal backslash in a Unix filename remains a literal character. JSON paths must be valid UTF-8. Native preparation and delivery workflows and container execution are not covered by those platform checks.
-
-Both managers are enabled by default, including mixed repositories and nested packages. npm tags, workspace protocols, aliases, file/Git/URL sources, and overrides/resolutions are explicitly unsupported in this slice. TypeScript source imports and tsconfig path mappings are not package manifests. Inventory supports adjacent npm package-lock and single-project uv lockfiles as described below; other lockfile formats remain unsupported.
-
-Use `upkeep inspect npm is-number --minimum-days 7` or `upkeep inspect pypi sampleproject --minimum-days 7` to inspect public releases. The command returns version-ordered JSON with publication times and an age assessment. The default minimum is zero days. Missing timestamps yield unknown age. PyPI eligibility requires every available non-yanked file to meet the cutoff.
-
-Replay saved metadata offline with a fixed evaluation time:
+From the Upkeep checkout, use the included Python sample and a recorded release. This example needs no registry access or provider account.
 
 ```sh
-upkeep inspect pypi sampleproject --stdin --as-of 2024-11-07T00:00:00Z --minimum-days 1 < tests/fixtures/registry/pypi/sampleproject.json
+sample=tests/fixtures/inventory/uv
+upkeep scan --path "$sample"
+upkeep inventory --path "$sample"
+upkeep plan --path "$sample" --stdin --as-of 2024-01-01T00:00:00Z <<'JSON'
+{"pypi":{"widget":{"info":{"name":"widget"},"releases":{"1.2.4":[{"yanked":false,"upload_time_iso_8601":"2023-01-01T00:00:00Z"}]}}}}
+JSON
 ```
 
-Online inspection uses a direct HTTPS request with a 15-second deadline and an 8 MiB body limit. Local discovery remains offline.
+The manifest allows `widget>=1,<2`. The lockfile records `1.2.3`. The plan proposes `1.2.4`, which fits the existing range, so only the lockfile would change.
 
-Use `upkeep inspect crates-io <crate-name>` for explicit Cargo registry lookup. All three registries report source links from package metadata when a credential-free HTTPS repository URL is supplied. The CLI reports unavailable releases separately from timestamp eligibility. Check both `availability` and `age` when evaluating a version. PyPI distinguishes empty releases from fully yanked ones. Cargo inspection does not require a Cargo manifest.
+```text
+Update plan (complete)
+"pyproject.toml" ["project"] "widget" (feed public) — 1.2.3 -> 1.2.4 (Patch, Propose, LockfileOnly)
+```
 
-To run HTTP contract tests against recorded responses, pass `--replay-port PORT` to `inspect`. The client sends its normal registry request path to the IPv4 loopback server. Each lookup runs synchronously with one 15-second total budget. A 502, 503 or 504 response without a Retry-After header permits one retry within that budget.
+## Plan updates for your project
 
-Run `upkeep plan --path . --format json` for a read-only JSON preview using the public registries. To reproduce it offline, supply `--stdin --as-of <timestamp>` and a JSON object mapping `npm` or `pypi` to package names and their recorded metadata. Configure default actions and package exceptions in [configuration](docs/configuration.md).
+| Ecosystem | Read declarations from | Verify installed versions with |
+| --- | --- | --- |
+| Python | PEP 621 dependencies and optional groups in `pyproject.toml` | Adjacent single-project `uv.lock` |
+| JavaScript and TypeScript | Dependencies, dev, peer and optional sections in `package.json` | Adjacent `package-lock.json` v2 or v3 |
 
-Run `upkeep inventory --path .` to report declarations together with resolutions from adjacent npm package-lock v2/v3 files and single-project Python uv.lock files. Each resolved package includes its installation location, version and matching root declarations. Missing, stale, unsupported and unreadable lockfiles leave diagnostics and exit 4. Local inventory never invokes npm.
+Upkeep scans nested projects and mixed repositories. Dynamic Python declarations, npm aliases, workspace protocols and other unsupported inputs can leave gaps. See [coverage and diagnostics](docs/inspection.md) for the limits.
 
-The JSON field `project_coverage` maps each observed manifest path to `completed`, `excluded`, `missing_lockfile`, `unsupported` or `failed`. When a project has several problems, failed checks take precedence over unsupported inputs and missing lockfiles. Consult both diagnostic arrays for every affected path, including traversal failures outside known projects. The `declaration_only` list contains declarations without a verified installation, including optional dependencies absent from an otherwise complete inventory.
+1. In your project's root, run `upkeep scan` and `upkeep inventory`. Check that inventory reports `"complete": true`.
+2. Both ecosystems are enabled by default. To customize policy, run `upkeep init` once, edit `upkeep.yaml`, then run `upkeep check`. Existing files are preserved by default.
+3. **Configure [private feed routing](docs/configuration.md#registry-feed-routing) before online planning** if package names are confidential. By default, `upkeep plan --format json` queries public registries. Review the proposed versions, policy decisions and affected files.
+4. Follow [change preparation](docs/preparation.md) to resolve a selected update or group with Git, Docker and a trusted offline cache. Review the patch and [preview the PR](docs/pr-context.md) before granting a publishing job write access.
 
-During traversal Upkeep records up to 1,000 excluded manifest paths in path-component order and counts the rest under `excluded_manifests_omitted`. Excluded files are never opened. Disabling all managers skips traversal and lists both ecosystems under `excluded_ecosystems`.
+## Set up automation
 
-Use `upkeep advisory-scan --scanner-image "$SCANNER_IMAGE_ID" --output /tmp/trivy.json` for an isolated offline scan, then `upkeep advisories --path . --report /tmp/trivy.json` to match a completed Trivy filesystem scan to the local lockfiles. The JSON lists findings by severity, identifies direct and transitive matches, and retains reported fixes. Pass the same file to `upkeep plan --trivy-report trivy.json` to select registry-backed direct update candidates under repository policy. For an advisory plan, `prepare --scanner-image` checks the original and resolved projects before emitting a patch and includes the rescan evidence in the PR. Missing coverage or ambiguous matches during import exit 4. [Advisory report input and output](docs/advisories.md)
+| Goal | Start here |
+| --- | --- |
+| Schedule checks in Azure Pipelines | [Report-only monitoring](docs/monitoring.md) and [scheduled preparation](docs/preparation.md#scheduled-azure-producer) |
+| Deliver Azure Repos drafts | [Federated identity, preview and recovery](docs/azure-delivery.md) and [active PR limits](docs/azure-coordination.md) |
+| Create drafts on other providers | [GitHub](docs/github-delivery.md) and [GitLab.com](docs/gitlab-delivery.md) support opt-in, create-only delivery |
+| Check security updates | [Match Trivy findings to lockfiles and verify fixes](docs/advisories.md) |
+| Operate the container | [Release channels and rollback](docs/releasing.md) and [verification gaps](docs/operational-readiness.md) |
 
+## Contribute
 
-Plans use verified adjacent lockfile records as resolution baselines. An eligible version inside a range produces a lockfile-only candidate. An exact pin change identifies both the manifest and lockfile. JSON records include the owning lockfile, installation location, SHA-256 hashes of the input files and the Git checkout revision when available. Plain directories still support local preview.
+The executable and its five libraries are Rust crates. Python supports integration tests and release tooling. Start with the [contributor guide](CONTRIBUTING.md), [crate responsibilities](docs/architecture.md) and [engineering checks](docs/engineering-standards.md). See the [roadmap](docs/roadmap.md) and [open issues](https://github.com/lhajoosten/upkeep-bot/issues) for planned work.
 
-Use `upkeep prepare` to produce a verified local Git patch from an individually proposed update. Use `upkeep azure-prepare-run` to stage a bounded fixed Azure run from a complete plan. See [local change preparation](docs/preparation.md) for the isolated runner, required cache and retry behavior.
-
-Preview dependency PR titles and descriptions from a verified patch with `upkeep render-pr`. See [PR context and templates](docs/pr-context.md).
-
-Run `upkeep monitor --path . --target <repository-id>` for one report-only inventory and planning pass. The reusable Azure Pipelines job pulls a pinned image and retains the run summary with the exact source revision. [Scheduled monitoring and replay](docs/monitoring.md)
-
-Preview a verified update from the Upkeep container, then opt the repository into publication through its Azure Pipelines federated service connection. Targets default to report-only. Publication can be limited to specific ecosystems and update groups. Repeating a verified delivery after its PR merges returns the recorded PR and merge commit. See [Azure Repos delivery](docs/azure-delivery.md) for bounded retries on throttled reads and recovery after uncertain writes. An optional [Azure active PR limit](docs/azure-coordination.md) requires a protected coordination ref and all publishers to participate.
-
-GitHub targets support verified preview, read-only inspection, and explicitly opted-in create-only draft pull requests. See [GitHub delivery](docs/github-delivery.md).
-
-GitLab.com targets support verified offline preview, read-only inspection, and explicitly authorized create-only draft merge requests. See [GitLab delivery](docs/gitlab-delivery.md).
-
-Registry inspection and planning can route npm, Warehouse-compatible Python metadata and Python Simple API JSON metadata through runner-approved feeds. See [feed routing](docs/configuration.md#registry-feed-routing) for the trust boundary and current preparation limitations.
-
-For scheduled Azure fixed-run preparation, see [the producer setup](docs/preparation.md#scheduled-azure-producer) and [delivery](docs/azure-delivery.md).
+[MIT license](LICENSE)

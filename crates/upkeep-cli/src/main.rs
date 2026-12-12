@@ -44,6 +44,14 @@ enum Command {
     Advisories(advisories::Args),
     /// Run an offline vulnerability scan using a locally installed immutable image.
     AdvisoryScan(resolver::ScanArgs),
+    #[command(flatten)]
+    Delivery(DeliveryCommand),
+    #[command(flatten)]
+    Local(LocalCommand),
+}
+
+#[derive(Subcommand)]
+enum DeliveryCommand {
     /// Preview Azure Repos delivery for a verified patch using an explicit target.
     AzurePreview(azure::PreviewArgs),
     /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
@@ -62,6 +70,10 @@ enum Command {
     GitlabPublish(gitlab::Args),
     /// Preview the title and description of a verified dependency update PR.
     RenderPr(pr_context::Args),
+}
+
+#[derive(Subcommand)]
+enum LocalCommand {
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
@@ -140,7 +152,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
-        Command::AzurePreview(args) => azure::run(
+        Command::Delivery(command) => run_delivery(command, cli.config),
+        Command::Local(command) => run_local(command, cli.config),
+    }
+}
+
+fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(), Failure> {
+    match command {
+        DeliveryCommand::AzurePreview(args) => azure::run(
             args.delivery,
             if let Some(id) = args.verify_active {
                 azure::Operation::VerifyActive(id)
@@ -150,73 +169,26 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 azure::Operation::OfflinePreview
             },
         ),
-        Command::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
-        Command::AzureRun(args) => azure::run_once(args),
-        Command::AzurePrepareRun(args) => prepare::prepare_run(args, cli.config),
-        Command::GithubPreview(args) => github::run(args, false),
-        Command::GithubPublish(args) => github::run(args, true),
-        Command::GitlabPreview(args) => gitlab::run(args, false),
-        Command::GitlabPublish(args) => gitlab::run(args, true),
-        Command::RenderPr(args) => pr_context::run(args),
-        Command::Prepare(args) => prepare::run(args, cli.config),
-        Command::Monitor(args) => monitor::run(args, cli.config),
-        Command::Plan(args) => plan::run(args, cli.config),
-        Command::Inventory { path } => {
-            let (_, inventory) = local_inventory(&path, cli.config.as_deref())?;
-            let mut out = io::stdout().lock();
-            #[derive(serde::Serialize)]
-            struct Summary {
-                declarations: usize,
-                diagnostics: usize,
-                lockfiles: usize,
-                manifests: usize,
-                resolutions: usize,
-            }
-            #[derive(serde::Serialize)]
-            struct Report<'a> {
-                complete: bool,
-                diagnostics: &'a [upkeep_core::InventoryDiagnostic],
-                discovery: &'a upkeep_core::ScanReport,
-                excluded_ecosystems: &'a [upkeep_core::Ecosystem],
-                excluded_manifests_omitted: usize,
-                project_coverage: std::collections::BTreeMap<String, upkeep_core::CoverageStatus>,
-                declaration_only: Vec<&'a upkeep_core::Dependency>,
-                #[serde(serialize_with = "upkeep_core::portable_path::paths")]
-                lockfiles: &'a [PathBuf],
-                resolved: &'a [upkeep_core::ResolvedPackage],
-                summary: Summary,
-            }
-            let report = Report {
-                complete: inventory.complete(),
-                diagnostics: &inventory.diagnostics,
-                discovery: &inventory.discovery,
-                excluded_ecosystems: &inventory.excluded_ecosystems,
-                excluded_manifests_omitted: inventory.excluded_manifests_omitted,
-                project_coverage: inventory.project_coverage(),
-                declaration_only: inventory.declaration_only(),
-                lockfiles: &inventory.lockfiles,
-                resolved: &inventory.resolved,
-                summary: Summary {
-                    declarations: inventory.discovery.dependencies.len(),
-                    diagnostics: inventory.diagnostics.len()
-                        + inventory.discovery.diagnostics.len(),
-                    lockfiles: inventory.lockfiles.len(),
-                    manifests: inventory.discovery.manifests.len(),
-                    resolutions: inventory.resolved.len(),
-                },
-            };
-            serde_json::to_writer_pretty(&mut out, &report)
-                .map_err(|_| Failure::new(1, "cannot write inventory"))?;
-            writeln!(out).map_err(|_| Failure::new(1, "cannot write inventory"))?;
-            if inventory.complete() {
-                Ok(())
-            } else {
-                Err(Failure::new(4, "inventory is incomplete; see diagnostics"))
-            }
-        }
-        Command::Inspect(args) => inspect::run(args, cli.config),
-        Command::Init { force } => {
-            if cli.config.is_some() {
+        DeliveryCommand::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
+        DeliveryCommand::AzureRun(args) => azure::run_once(args),
+        DeliveryCommand::AzurePrepareRun(args) => prepare::prepare_run(args, config),
+        DeliveryCommand::GithubPreview(args) => github::run(args, false),
+        DeliveryCommand::GithubPublish(args) => github::run(args, true),
+        DeliveryCommand::GitlabPreview(args) => gitlab::run(args, false),
+        DeliveryCommand::GitlabPublish(args) => gitlab::run(args, true),
+        DeliveryCommand::RenderPr(args) => pr_context::run(args),
+    }
+}
+
+fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
+    match command {
+        LocalCommand::Prepare(args) => prepare::run(args, config),
+        LocalCommand::Monitor(args) => monitor::run(args, config),
+        LocalCommand::Plan(args) => plan::run(args, config),
+        LocalCommand::Inventory { path } => inventory(&path, config.as_deref()),
+        LocalCommand::Inspect(args) => inspect::run(args, config),
+        LocalCommand::Init { force } => {
+            if config.is_some() {
                 return Err(Failure::new(
                     2,
                     "init writes ./upkeep.yaml; --config is supported by check and scan",
@@ -224,38 +196,90 @@ fn run(cli: Cli) -> Result<(), Failure> {
             }
             init(force)
         }
-        Command::Check => {
-            let path = cli.config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
+        LocalCommand::Check => {
+            let path = config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
             read_config(&path, false)?;
             output_line(&format!("Configuration is valid: {}", path.display()))
         }
-        Command::Scan { path, format } => {
-            let config_path = cli
-                .config
-                .as_ref()
-                .cloned()
-                .unwrap_or_else(|| path.join("upkeep.yaml"));
-            let config = read_config(&config_path, cli.config.is_none())?;
-            let options = upkeep_managers::ScanOptions {
-                python: config.python_enabled(),
-                npm: config.npm_enabled(),
-            };
-            let report = upkeep_managers::scan_with_options(&path, options)
-                .map_err(|error| Failure::new(4, error.to_string()))?;
-            write_report(&report, format)
-                .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))?;
-            if report.diagnostics.is_empty() {
-                Ok(())
-            } else {
-                Err(Failure::new(
-                    4,
-                    "discovery is incomplete; see report diagnostics",
-                ))
-            }
-        }
+        LocalCommand::Scan { path, format } => scan(&path, format, config.as_deref()),
     }
 }
 
+fn inventory(path: &Path, config: Option<&Path>) -> Result<(), Failure> {
+    let (_, inventory) = local_inventory(path, config)?;
+    let mut out = io::stdout().lock();
+    #[derive(serde::Serialize)]
+    struct Summary {
+        declarations: usize,
+        diagnostics: usize,
+        lockfiles: usize,
+        manifests: usize,
+        resolutions: usize,
+    }
+    #[derive(serde::Serialize)]
+    struct Report<'a> {
+        complete: bool,
+        diagnostics: &'a [upkeep_core::InventoryDiagnostic],
+        discovery: &'a upkeep_core::ScanReport,
+        excluded_ecosystems: &'a [upkeep_core::Ecosystem],
+        excluded_manifests_omitted: usize,
+        project_coverage: std::collections::BTreeMap<String, upkeep_core::CoverageStatus>,
+        declaration_only: Vec<&'a upkeep_core::Dependency>,
+        #[serde(serialize_with = "upkeep_core::portable_path::paths")]
+        lockfiles: &'a [PathBuf],
+        resolved: &'a [upkeep_core::ResolvedPackage],
+        summary: Summary,
+    }
+    let report = Report {
+        complete: inventory.complete(),
+        diagnostics: &inventory.diagnostics,
+        discovery: &inventory.discovery,
+        excluded_ecosystems: &inventory.excluded_ecosystems,
+        excluded_manifests_omitted: inventory.excluded_manifests_omitted,
+        project_coverage: inventory.project_coverage(),
+        declaration_only: inventory.declaration_only(),
+        lockfiles: &inventory.lockfiles,
+        resolved: &inventory.resolved,
+        summary: Summary {
+            declarations: inventory.discovery.dependencies.len(),
+            diagnostics: inventory.diagnostics.len() + inventory.discovery.diagnostics.len(),
+            lockfiles: inventory.lockfiles.len(),
+            manifests: inventory.discovery.manifests.len(),
+            resolutions: inventory.resolved.len(),
+        },
+    };
+    serde_json::to_writer_pretty(&mut out, &report)
+        .map_err(|_| Failure::new(1, "cannot write inventory"))?;
+    writeln!(out).map_err(|_| Failure::new(1, "cannot write inventory"))?;
+    if inventory.complete() {
+        Ok(())
+    } else {
+        Err(Failure::new(4, "inventory is incomplete; see diagnostics"))
+    }
+}
+
+fn scan(path: &Path, format: Format, explicit: Option<&Path>) -> Result<(), Failure> {
+    let config_path = explicit
+        .map(Path::to_owned)
+        .unwrap_or_else(|| path.join("upkeep.yaml"));
+    let config = read_config(&config_path, explicit.is_none())?;
+    let options = upkeep_managers::ScanOptions {
+        python: config.python_enabled(),
+        npm: config.npm_enabled(),
+    };
+    let report = upkeep_managers::scan_with_options(path, options)
+        .map_err(|error| Failure::new(4, error.to_string()))?;
+    write_report(&report, format)
+        .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))?;
+    if report.diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            4,
+            "discovery is incomplete; see report diagnostics",
+        ))
+    }
+}
 fn local_inventory(
     path: &Path,
     explicit: Option<&Path>,

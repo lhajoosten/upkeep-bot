@@ -183,6 +183,489 @@ fn oid_bytes(id: &str) -> Result<Vec<u8>, Failure> {
         .collect()
 }
 
+fn active_id(
+    pulls: &[Pull],
+    source: &str,
+    base: &str,
+    has_source: bool,
+) -> Result<Option<u64>, Failure> {
+    Ok(match pulls {
+        [] => None,
+        [pr] if pr.source_ref_name == source
+            && pr.target_ref_name == base
+            && pr.status == "active"
+            && pr.pull_request_id > 0
+            && has_source =>
+        {
+            Some(pr.pull_request_id)
+        }
+        _ => return Err(Failure::new(5, "conflicting Azure pull request state")),
+    })
+}
+
+impl TreeEntry {
+    fn validate(&self) -> Result<(), Failure> {
+        let name = &self.relative_path;
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\0')
+            || !matches!(
+                (self.mode.as_str(), self.git_object_type.as_str()),
+                ("40000", "tree") | ("100644" | "100755" | "120000", "blob") | ("160000", "commit")
+            )
+        {
+            return Err(Failure::new(5, "invalid Azure tree entry"));
+        }
+        oid_bytes(&self.object_id)?;
+        Ok(())
+    }
+}
+
+fn root_tree(value: &serde_json::Value, expected: &str) -> Result<String, Failure> {
+    if value["commitId"] != expected {
+        return Err(Failure::new(5, "Azure commit identity mismatch"));
+    }
+    let id = value["treeId"]
+        .as_str()
+        .ok_or_else(|| Failure::new(5, "missing Azure root tree"))?;
+    oid_bytes(id)?;
+    Ok(id.to_owned())
+}
+
+fn check_blob(
+    old: &TreeEntry,
+    new: &TreeEntry,
+    base_id: &str,
+    content: &str,
+) -> Result<(), Failure> {
+    if !matches!(old.mode.as_str(), "100644" | "100755")
+        || new.mode != old.mode
+        || old.git_object_type != "blob"
+        || new.git_object_type != "blob"
+        || !old.object_id.eq_ignore_ascii_case(base_id)
+        || !new
+            .object_id
+            .eq_ignore_ascii_case(&git_hash("blob", content.as_bytes()))
+    {
+        return Err(Failure::new(5, "Azure prepared file tree entry mismatch"));
+    }
+    Ok(())
+}
+
+type TreePaths<'a> = Vec<(String, &'a str, String)>;
+type PendingTree<'a> = (String, String, TreePaths<'a>);
+
+fn compare_directory<'a>(
+    before: &std::collections::BTreeMap<String, TreeEntry>,
+    after: &std::collections::BTreeMap<String, TreeEntry>,
+    paths: TreePaths<'a>,
+    pending: &mut Vec<PendingTree<'a>>,
+) -> Result<(), Failure> {
+    if before.keys().ne(after.keys()) {
+        return Err(Failure::new(5, "unexpected Azure tree entries"));
+    }
+    let mut groups: std::collections::BTreeMap<&str, TreePaths<'a>> =
+        std::collections::BTreeMap::new();
+    for (path, content, base_id) in &paths {
+        let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+        groups
+            .entry(name)
+            .or_default()
+            .push((rest.to_owned(), *content, base_id.clone()));
+    }
+    for (name, old) in before {
+        let new = &after[name];
+        if let Some(paths) = groups.remove(name.as_str()) {
+            if paths.len() == 1 && paths[0].0.is_empty() {
+                check_blob(old, new, &paths[0].2, paths[0].1)?;
+            } else {
+                check_subtree(old, new, &paths)?;
+                pending.push((old.object_id.clone(), new.object_id.clone(), paths));
+            }
+        } else if old != new {
+            return Err(Failure::new(5, "unexpected Azure tree change"));
+        }
+    }
+    if !groups.is_empty() {
+        return Err(Failure::new(5, "missing Azure prepared tree entry"));
+    }
+    Ok(())
+}
+
+fn check_subtree(old: &TreeEntry, new: &TreeEntry, paths: &TreePaths<'_>) -> Result<(), Failure> {
+    if paths.iter().any(|(p, _, _)| p.is_empty())
+        || old.mode != "40000"
+        || new.mode != "40000"
+        || old.git_object_type != "tree"
+        || new.git_object_type != "tree"
+    {
+        return Err(Failure::new(5, "invalid Azure prepared tree path"));
+    }
+    Ok(())
+}
+
+fn commit_edits(response: &serde_json::Value) -> Result<&[serde_json::Value], Failure> {
+    let rows = response["changes"]
+        .as_array()
+        .filter(|r| r.len() <= 1000)
+        .ok_or_else(|| Failure::new(5, "invalid or oversized Azure commit changes"))?;
+    let counts = response["changeCounts"]
+        .as_object()
+        .ok_or_else(|| Failure::new(5, "missing Azure change counts"))?;
+    if counts.len() != 1 || counts.get("Edit").and_then(|v| v.as_u64()) != Some(rows.len() as u64) {
+        return Err(Failure::new(
+            5,
+            "incomplete or unexpected Azure commit changes",
+        ));
+    }
+    Ok(rows)
+}
+
+impl Pull {
+    fn is_current(&self, id: u64, source: &str, base: &str) -> bool {
+        self.pull_request_id == id
+            && self.source_ref_name == source
+            && self.target_ref_name == base
+            && self.status == "active"
+            && self.fork_source.is_none()
+    }
+}
+
+fn latest_iteration(iterations: &[Iteration], head: &str) -> Result<Option<u64>, Failure> {
+    if iterations.len() > 1000 {
+        return Err(Failure::new(5, "Azure iteration limit exceeded"));
+    }
+    let Some(latest) = iterations.iter().max_by_key(|i| i.id) else {
+        return Ok(None);
+    };
+    if latest.id == 0
+        || iterations.iter().filter(|i| i.id == latest.id).count() != 1
+        || !latest
+            .source_ref_commit
+            .as_ref()
+            .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
+    {
+        return Ok(None);
+    }
+    Ok(Some(latest.id))
+}
+
+fn status_state(state: Option<&str>) -> &'static str {
+    match state {
+        Some("pending") => "pending",
+        Some("succeeded") => "succeeded",
+        Some("failed") => "failed",
+        Some("error") => "error",
+        Some("notApplicable") => "not_applicable",
+        _ => "unknown",
+    }
+}
+
+fn observations(statuses: Vec<Status>, latest: u64) -> Result<Vec<StatusObservation>, Failure> {
+    if statuses.len() > 1000 {
+        return Err(Failure::new(5, "Azure iteration status limit exceeded"));
+    }
+    let mut observations = Vec::with_capacity(statuses.len());
+    for status in statuses {
+        if status.id == 0
+            || status.iteration_id != Some(latest)
+            || status.context.name.is_empty()
+            || status.context.name.len() > 1024
+            || status.context.genre.len() > 1024
+        {
+            return Err(Failure::new(5, "invalid Azure iteration status"));
+        }
+        let state = status_state(status.state.as_deref()).to_owned();
+        observations.push(StatusObservation {
+            id: status.id,
+            context: status.context,
+            state,
+        });
+    }
+    observations.sort_by_key(|s| s.id);
+    Ok(observations)
+}
+
+fn edited_path(row: &serde_json::Value) -> Result<&str, Failure> {
+    let path = row
+        .pointer("/item/path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Failure::new(5, "invalid Azure change path"))?;
+    if row["changeType"] != "edit" || row.get("originalPath").is_some_and(|v| !v.is_null()) {
+        return Err(Failure::new(5, "unexpected Azure change type"));
+    }
+    Ok(path)
+}
+
+fn verify_changed_paths(
+    rows: &[serde_json::Value],
+    names: std::collections::BTreeSet<String>,
+) -> Result<(), Failure> {
+    let mut leaves = std::collections::BTreeSet::new();
+    let mut trees = std::collections::BTreeSet::new();
+    for row in rows {
+        let path = edited_path(row)?;
+        match row.pointer("/item/gitObjectType").and_then(|v| v.as_str()) {
+            Some("blob") if names.contains(path) && leaves.insert(path.to_owned()) => (),
+            Some("tree")
+                if names.iter().any(|name| {
+                    name.strip_prefix(path)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                }) && trees.insert(path.to_owned()) => {}
+            _ => return Err(Failure::new(5, "unexpected Azure commit change")),
+        }
+    }
+    if leaves != names {
+        return Err(Failure::new(
+            5,
+            "Azure commit changes differ from prepared patch",
+        ));
+    }
+    Ok(())
+}
+
+fn valid_slots(ledger: &Ledger) -> bool {
+    ledger.slots.len() <= 100
+        && ledger
+            .held
+            .as_ref()
+            .is_none_or(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        && ledger.slots.iter().all(|(source, id)| {
+            source.starts_with("refs/heads/upkeep/")
+                && source.len() == 50
+                && source[18..].bytes().all(|b| b.is_ascii_hexdigit())
+                && id.is_none_or(|id| id > 0)
+        })
+}
+
+fn read_ledger(
+    item: &serde_json::Value,
+    commit: &serde_json::Value,
+) -> Result<(Ledger, bool), Failure> {
+    let contents = item["content"]
+        .as_str()
+        .filter(|s| s.len() <= 16 * 1024)
+        .ok_or_else(|| Failure::new(5, "invalid coordination ledger file"))?;
+    let ledger: Ledger = serde_json::from_str(contents)
+        .map_err(|_| Failure::new(5, "invalid coordination ledger file"))?;
+    let valid_marker = item["path"] == "/.upkeep-coordination"
+        && item["gitObjectType"] == "blob"
+        && ledger_file(&ledger).is_ok_and(|canonical| canonical == contents)
+        && commit["comment"]
+            .as_str()
+            .map(|s| s.strip_suffix('\n').unwrap_or(s))
+            == Some(ledger_marker(contents).as_str())
+        && valid_slots(&ledger);
+    Ok((ledger, valid_marker))
+}
+
+fn verify_ledger_push(
+    push: &serde_json::Value,
+    commit: &serde_json::Value,
+    name: &str,
+    head: &str,
+    bot: &str,
+    valid_marker: bool,
+) -> Result<(), Failure> {
+    let refs = push["refUpdates"].as_array();
+    if !push
+        .pointer("/pushedBy/id")
+        .and_then(|v| v.as_str())
+        .is_some_and(|id| id.eq_ignore_ascii_case(bot))
+        || !refs.is_some_and(|r| {
+            r.len() == 1
+                && r[0]["name"] == name
+                && r[0]["newObjectId"] == head
+                && r[0]["oldObjectId"] == commit["parents"][0]
+        })
+        || commit["commitId"] != head
+        || commit["commentTruncated"] == true
+        || !commit["parents"].as_array().is_some_and(|p| {
+            p.len() == 1
+                && p[0]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        || !valid_marker
+    {
+        return Err(Failure::new(
+            5,
+            "invalid coordination ownership or marker; operator action required",
+        ));
+    }
+    Ok(())
+}
+
+fn coordination_response(
+    response: &serde_json::Value,
+    name: &str,
+    old: &str,
+) -> Result<String, Failure> {
+    let commits = response["commits"]
+        .as_array()
+        .filter(|v| v.len() == 1)
+        .ok_or_else(|| {
+            Failure::new(
+                5,
+                "coordination push response ambiguous; operator recovery required",
+            )
+        })?;
+    let new = commit_id(commits[0].get("commitId"))?.to_owned();
+    let updates = response["refUpdates"]
+        .as_array()
+        .filter(|v| v.len() == 1)
+        .ok_or_else(|| {
+            Failure::new(
+                5,
+                "coordination push response ambiguous; operator recovery required",
+            )
+        })?;
+    if updates[0]["name"] != name
+        || updates[0]["oldObjectId"] != old
+        || updates[0]["newObjectId"] != new
+    {
+        return Err(Failure::new(
+            5,
+            "coordination push response differs; operator recovery required",
+        ));
+    }
+    Ok(new)
+}
+
+fn check_slot(
+    pr: &serde_json::Value,
+    id: u64,
+    name: &str,
+    guard: &Guard<'_>,
+) -> Result<(), Failure> {
+    if pr["pullRequestId"] != id
+        || pr["sourceRefName"] != name
+        || pr["targetRefName"] != guard.base
+        || !pr
+            .pointer("/createdBy/id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case(guard.bot))
+        || pr.get("forkSource").is_some_and(|v| !v.is_null())
+    {
+        return Err(Failure::new(5, "invalid ledger PR identity"));
+    }
+    Ok(())
+}
+
+fn monitored_source<'a>(
+    pr: &'a serde_json::Value,
+    guard: &Guard<'_>,
+) -> Result<Option<&'a str>, Failure> {
+    let name = pr["sourceRefName"]
+        .as_str()
+        .ok_or_else(|| Failure::new(5, "invalid Azure active PR"))?;
+    let creator = pr
+        .pointer("/createdBy/id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Failure::new(5, "invalid Azure active PR owner"))?;
+    if pr["status"] != "active"
+        || pr["targetRefName"] != guard.base
+        || !creator.eq_ignore_ascii_case(guard.bot)
+    {
+        return Err(Failure::new(5, "invalid Azure active PR result"));
+    }
+    if !name.starts_with("refs/heads/upkeep/") {
+        return Ok(None);
+    }
+    Ok(Some(name))
+}
+
+fn counted_id(pr: &serde_json::Value, repository_id: &str) -> Result<u64, Failure> {
+    let id = pr["pullRequestId"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| Failure::new(5, "invalid Azure active PR identity"))?;
+    if pr.get("forkSource").is_some_and(|v| !v.is_null())
+        || pr.pointer("/repository/id").is_some_and(|value| {
+            !value
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(repository_id))
+        })
+    {
+        return Err(Failure::new(5, "ambiguous Azure active PR count"));
+    }
+    Ok(id)
+}
+
+fn historical_id(
+    pr: &serde_json::Value,
+    source: &str,
+    base: &str,
+    bot: &str,
+    ids: &mut std::collections::HashSet<u64>,
+) -> Result<u64, Failure> {
+    if pr["sourceRefName"] != source
+        || pr["targetRefName"] != base
+        || !pr
+            .pointer("/createdBy/id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.eq_ignore_ascii_case(bot))
+    {
+        return Err(Failure::new(
+            5,
+            "existing Azure pull request belongs to another identity or target",
+        ));
+    }
+    if pr.get("forkSource").is_some_and(|fork| !fork.is_null()) {
+        return Err(Failure::new(
+            5,
+            "Azure pull request history includes a fork",
+        ));
+    }
+    let id = pr["pullRequestId"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
+    if !ids.insert(id) {
+        return Err(Failure::new(5, "ambiguous Azure PR history"));
+    }
+    Ok(id)
+}
+
+fn active_marker(commit: &serde_json::Value) -> Result<(&str, &str, &str), Failure> {
+    let parent = commit_id(commit.pointer("/parents/0"))?;
+    let comment = commit["comment"]
+        .as_str()
+        .filter(|_| commit["commentTruncated"] != true)
+        .map(str::trim_end)
+        .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+    let prefix = format!("Upkeep dependency update\n\nBase: {parent}\nPatch-SHA256: ");
+    let digest = comment
+        .strip_prefix(&prefix)
+        .filter(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        })
+        .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
+    Ok((parent, comment, digest))
+}
+
+fn validate_distinct(
+    parent: &str,
+    comment: &str,
+    digest: &str,
+    require_distinct_parent: bool,
+    revision: &str,
+    marker: &str,
+) -> Result<(), Failure> {
+    if (require_distinct_parent && parent.eq_ignore_ascii_case(revision))
+        || comment == marker
+        || digest.is_empty()
+    {
+        return Err(Failure::new(5, "ambiguous Azure PR history"));
+    }
+    Ok(())
+}
+
 impl Remote {
     pub(super) fn new(target: &Target, port: Option<u16>) -> Result<Self, Failure> {
         let (origin, bearer) = match port {
@@ -222,6 +705,7 @@ impl Remote {
     fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Failure> {
         self.get_url(&format!("{}/{}", self.repository, path), "7.1", query)
     }
+
     fn get_url<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -262,6 +746,7 @@ impl Remote {
             attempt += 1;
         }
     }
+
     fn decode<T: DeserializeOwned>(
         mut response: ureq::http::Response<ureq::Body>,
     ) -> Result<T, Failure> {
@@ -435,18 +920,7 @@ impl Remote {
                 ("searchCriteria.status", "active"),
             ],
         )?;
-        let active_pull_request = match &page.value[..] {
-            [] => None,
-            [pr] if pr.source_ref_name == source
-                && pr.target_ref_name == base
-                && pr.status == "active"
-                && pr.pull_request_id > 0
-                && source_head.is_some() =>
-            {
-                Some(pr.pull_request_id)
-            }
-            _ => return Err(Failure::new(5, "conflicting Azure pull request state")),
-        };
+        let active_pull_request = active_id(&page.value, source, base, source_head.is_some())?;
         Ok(Observation {
             base_head,
             source_head,
@@ -472,6 +946,35 @@ impl Remote {
         Ok(observation)
     }
 
+    fn check_active_pr(&self, identity: &ActivePull<'_>, head: &str) -> Result<(), Failure> {
+        let ActivePull { id, source, .. } = *identity;
+
+        let page: Page<serde_json::Value> = self.get(
+            "pullrequests",
+            &[
+                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.status", "active"),
+                ("$top", "101"),
+            ],
+        )?;
+        let [pr] = &page.value[..] else {
+            return Err(Failure::new(5, "ambiguous Azure active PR"));
+        };
+        let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
+        let matches = |pr: &serde_json::Value| {
+            identity.matches(pr)
+                && pr["isDraft"] == true
+                && pr
+                    .pointer("/lastMergeSourceCommit/commitId")
+                    .and_then(|v| v.as_str())
+                    == Some(head)
+        };
+        if !matches(pr) || !matches(&detail) {
+            return Err(Failure::new(5, "Azure active PR identity changed"));
+        }
+        Ok(())
+    }
+
     pub(super) fn verify_active(
         &self,
         id: u64,
@@ -493,51 +996,14 @@ impl Remote {
             base,
             bot,
         };
-        let check_pr = || -> Result<(), Failure> {
-            let page: Page<serde_json::Value> = self.get(
-                "pullrequests",
-                &[
-                    ("searchCriteria.sourceRefName", source),
-                    ("searchCriteria.status", "active"),
-                    ("$top", "101"),
-                ],
-            )?;
-            let [pr] = &page.value[..] else {
-                return Err(Failure::new(5, "ambiguous Azure active PR"));
-            };
-            let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-            let matches = |pr: &serde_json::Value| {
-                identity.matches(pr)
-                    && pr["isDraft"] == true
-                    && pr
-                        .pointer("/lastMergeSourceCommit/commitId")
-                        .and_then(|v| v.as_str())
-                        == Some(head.as_str())
-            };
-            if !matches(pr) || !matches(&detail) {
-                return Err(Failure::new(5, "Azure active PR identity changed"));
-            }
-            Ok(())
-        };
-        check_pr()?;
+        self.check_active_pr(&identity, &head)?;
         let marker = format!(
             "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
             report.base_revision, report.patch_sha256
         );
-        self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
-        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        if commit["commentTruncated"] == true {
-            return Err(Failure::new(5, "truncated Azure commit marker"));
-        }
-        let mut base_ids = std::collections::BTreeMap::new();
-        self.verify_files_with(report, None, |path, content| {
-            base_ids.insert(path.to_path_buf(), git_hash("blob", content));
-        })?;
-        self.verify_files(report, Some(&head))?;
-        self.verify_commit_changes(&head, changes)?;
         let (base_tree, source_tree) =
-            self.verify_tree_delta(&report.base_revision, &head, &commit, changes, &base_ids)?;
-        check_pr()?;
+            self.verify_active_commit(&identity, &head, &marker, report, changes)?;
+        self.check_active_pr(&identity, &head)?;
         if self.head(source)?.as_deref() != Some(&head)
             || self.head(base)?.as_deref() != Some(&target_head)
         {
@@ -553,6 +1019,39 @@ impl Remote {
             "target_head":target_head, "source_ref":source,
             "source_head":head, "base_tree":base_tree, "source_tree":source_tree, "patch_sha256":report.patch_sha256}),
         )
+    }
+
+    fn verify_active_commit(
+        &self,
+        identity: &ActivePull<'_>,
+        head: &str,
+        marker: &str,
+        report: &super::pr_context::Prepared,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<(String, String), Failure> {
+        let ActivePull { source, bot, .. } = *identity;
+        self.verify_tip(source, head, marker, bot, &report.base_revision)?;
+        let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
+        if commit["commentTruncated"] == true {
+            return Err(Failure::new(5, "truncated Azure commit marker"));
+        }
+        self.verify_active_files(report, head, &commit, changes)
+    }
+
+    fn verify_active_files(
+        &self,
+        report: &super::pr_context::Prepared,
+        head: &str,
+        commit: &serde_json::Value,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<(String, String), Failure> {
+        let mut base_ids = std::collections::BTreeMap::new();
+        self.verify_files_with(report, None, |path, content| {
+            base_ids.insert(path.to_path_buf(), git_hash("blob", content));
+        })?;
+        self.verify_files(report, Some(head))?;
+        self.verify_commit_changes(head, changes)?;
+        self.verify_tree_delta(&report.base_revision, head, commit, changes, &base_ids)
     }
 
     fn tree(
@@ -575,22 +1074,8 @@ impl Remote {
             .ok_or_else(|| Failure::new(5, "Azure tree entry limit exceeded"))?;
         let mut names = std::collections::BTreeMap::new();
         for entry in entries {
+            entry.validate()?;
             let name = &entry.relative_path;
-            if name.is_empty()
-                || name == "."
-                || name == ".."
-                || name.contains('/')
-                || name.contains('\0')
-                || !matches!(
-                    (entry.mode.as_str(), entry.git_object_type.as_str()),
-                    ("40000", "tree")
-                        | ("100644" | "100755" | "120000", "blob")
-                        | ("160000", "commit")
-                )
-            {
-                return Err(Failure::new(5, "invalid Azure tree entry"));
-            }
-            oid_bytes(&entry.object_id)?;
             if names.insert(name.clone(), entry.clone()).is_some() {
                 return Err(Failure::new(5, "duplicate Azure tree entry"));
             }
@@ -626,18 +1111,8 @@ impl Remote {
         base_ids: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<(String, String), Failure> {
         let base_commit: serde_json::Value = self.get(&format!("commits/{base}"), &[])?;
-        let root = |value: &serde_json::Value, expected: &str| -> Result<String, Failure> {
-            if value["commitId"] != expected {
-                return Err(Failure::new(5, "Azure commit identity mismatch"));
-            }
-            let id = value["treeId"]
-                .as_str()
-                .ok_or_else(|| Failure::new(5, "missing Azure root tree"))?;
-            oid_bytes(id)?;
-            Ok(id.to_owned())
-        };
-        let base_tree = root(&base_commit, base)?;
-        let source_tree = root(commit, head)?;
+        let base_tree = root_tree(&base_commit, base)?;
+        let source_tree = root_tree(commit, head)?;
         let mut pending = vec![(
             base_tree.clone(),
             source_tree.clone(),
@@ -663,51 +1138,7 @@ impl Remote {
             }
             let before = self.tree(&before_id, &mut entries_left)?;
             let after = self.tree(&after_id, &mut entries_left)?;
-            if before.keys().ne(after.keys()) {
-                return Err(Failure::new(5, "unexpected Azure tree entries"));
-            }
-            let mut groups: std::collections::BTreeMap<&str, Vec<(String, &str, String)>> =
-                std::collections::BTreeMap::new();
-            for (path, content, base_id) in &paths {
-                let (name, rest) = path.split_once('/').unwrap_or((path, ""));
-                groups
-                    .entry(name)
-                    .or_default()
-                    .push((rest.to_owned(), *content, base_id.clone()));
-            }
-            for (name, old) in &before {
-                let new = &after[name];
-                if let Some(paths) = groups.remove(name.as_str()) {
-                    if paths.len() == 1 && paths[0].0.is_empty() {
-                        if !matches!(old.mode.as_str(), "100644" | "100755")
-                            || new.mode != old.mode
-                            || old.git_object_type != "blob"
-                            || new.git_object_type != "blob"
-                            || !old.object_id.eq_ignore_ascii_case(&paths[0].2)
-                            || !new
-                                .object_id
-                                .eq_ignore_ascii_case(&git_hash("blob", paths[0].1.as_bytes()))
-                        {
-                            return Err(Failure::new(5, "Azure prepared file tree entry mismatch"));
-                        }
-                    } else {
-                        if paths.iter().any(|(p, _, _)| p.is_empty())
-                            || old.mode != "40000"
-                            || new.mode != "40000"
-                            || old.git_object_type != "tree"
-                            || new.git_object_type != "tree"
-                        {
-                            return Err(Failure::new(5, "invalid Azure prepared tree path"));
-                        }
-                        pending.push((old.object_id.clone(), new.object_id.clone(), paths));
-                    }
-                } else if old != new {
-                    return Err(Failure::new(5, "unexpected Azure tree change"));
-                }
-            }
-            if !groups.is_empty() {
-                return Err(Failure::new(5, "missing Azure prepared tree entry"));
-            }
+            compare_directory(&before, &after, paths, &mut pending)?;
         }
         Ok((base_tree, source_tree))
     }
@@ -721,53 +1152,29 @@ impl Remote {
             &format!("commits/{head}/changes"),
             &[("top", "1001"), ("skip", "0")],
         )?;
-        let rows = response["changes"]
-            .as_array()
-            .filter(|r| r.len() <= 1000)
-            .ok_or_else(|| Failure::new(5, "invalid or oversized Azure commit changes"))?;
-        let counts = response["changeCounts"]
-            .as_object()
-            .ok_or_else(|| Failure::new(5, "missing Azure change counts"))?;
-        if counts.len() != 1
-            || counts.get("Edit").and_then(|v| v.as_u64()) != Some(rows.len() as u64)
-        {
-            return Err(Failure::new(
-                5,
-                "incomplete or unexpected Azure commit changes",
-            ));
-        }
+        let rows = commit_edits(&response)?;
         let names: std::collections::BTreeSet<String> = expected
             .keys()
             .map(|p| format!("/{}", p.display()))
             .collect();
-        let mut leaves = std::collections::BTreeSet::new();
-        let mut trees = std::collections::BTreeSet::new();
-        for row in rows {
-            let path = row
-                .pointer("/item/path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| Failure::new(5, "invalid Azure change path"))?;
-            if row["changeType"] != "edit" || row.get("originalPath").is_some_and(|v| !v.is_null())
-            {
-                return Err(Failure::new(5, "unexpected Azure change type"));
-            }
-            match row.pointer("/item/gitObjectType").and_then(|v| v.as_str()) {
-                Some("blob") if names.contains(path) && leaves.insert(path.to_owned()) => (),
-                Some("tree")
-                    if names.iter().any(|name| {
-                        name.strip_prefix(path)
-                            .is_some_and(|suffix| suffix.starts_with('/'))
-                    }) && trees.insert(path.to_owned()) => {}
-                _ => return Err(Failure::new(5, "unexpected Azure commit change")),
-            }
-        }
-        if leaves != names {
-            return Err(Failure::new(
-                5,
-                "Azure commit changes differ from prepared patch",
-            ));
-        }
+        verify_changed_paths(rows, names)?;
         Ok(())
+    }
+
+    fn is_current_pull(
+        &self,
+        id: u64,
+        source: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<bool, Failure> {
+        let detail: Pull = self.get(&format!("pullrequests/{id}"), &[])?;
+        Ok(detail.is_current(id, source, base) && self.head(source)?.as_deref() == Some(head))
+    }
+
+    fn latest_iteration(&self, path: &str, head: &str) -> Result<Option<u64>, Failure> {
+        let page: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
+        latest_iteration(&page.value, head)
     }
 
     fn iteration_statuses(
@@ -778,90 +1185,23 @@ impl Remote {
         head: &str,
     ) -> Result<Option<IterationStatuses>, Failure> {
         let path = format!("pullrequests/{id}");
-        let current = |pr: &Pull| {
-            pr.pull_request_id == id
-                && pr.source_ref_name == source
-                && pr.target_ref_name == base
-                && pr.status == "active"
-                && pr.fork_source.is_none()
-        };
-        let detail: Pull = self.get(&path, &[])?;
-        if !current(&detail) || self.head(source)?.as_deref() != Some(head) {
+        if !self.is_current_pull(id, source, base, head)? {
             return Ok(None);
         }
-        let iterations: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
-        if iterations.value.len() > 1000 {
-            return Err(Failure::new(5, "Azure iteration limit exceeded"));
-        }
-        let Some(latest) = iterations.value.iter().max_by_key(|i| i.id) else {
+        let Some(latest) = self.latest_iteration(&path, head)? else {
             return Ok(None);
         };
-        if latest.id == 0
-            || iterations
-                .value
-                .iter()
-                .filter(|i| i.id == latest.id)
-                .count()
-                != 1
-            || !latest
-                .source_ref_commit
-                .as_ref()
-                .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
-        {
-            return Ok(None);
-        }
         let statuses: Page<Status> =
-            self.get(&format!("{path}/iterations/{}/statuses", latest.id), &[])?;
-        if statuses.value.len() > 1000 {
-            return Err(Failure::new(5, "Azure iteration status limit exceeded"));
-        }
-        let mut observations = Vec::with_capacity(statuses.value.len());
-        for status in statuses.value {
-            if status.id == 0
-                || status.iteration_id != Some(latest.id)
-                || status.context.name.is_empty()
-                || status.context.name.len() > 1024
-                || status.context.genre.len() > 1024
-            {
-                return Err(Failure::new(5, "invalid Azure iteration status"));
-            }
-            let state = match status.state.as_deref() {
-                Some("pending") => "pending",
-                Some("succeeded") => "succeeded",
-                Some("failed") => "failed",
-                Some("error") => "error",
-                Some("notApplicable") => "not_applicable",
-                _ => "unknown",
-            }
-            .to_owned();
-            observations.push(StatusObservation {
-                id: status.id,
-                context: status.context,
-                state,
-            });
-        }
-        observations.sort_by_key(|s| s.id);
-        let again: Page<Iteration> = self.get(&format!("{path}/iterations"), &[])?;
-        if again.value.len() > 1000 {
-            return Err(Failure::new(5, "Azure iteration limit exceeded"));
-        }
-        if again.value.iter().filter(|i| i.id == latest.id).count() != 1
-            || again.value.iter().any(|i| i.id > latest.id)
-            || !again.value.iter().any(|i| {
-                i.id == latest.id
-                    && i.source_ref_commit
-                        .as_ref()
-                        .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
-            })
-        {
+            self.get(&format!("{path}/iterations/{}/statuses", latest), &[])?;
+        let observations = observations(statuses.value, latest)?;
+        if self.latest_iteration(&path, head)? != Some(latest) {
             return Ok(None);
         }
-        let detail: Pull = self.get(&path, &[])?;
-        if !current(&detail) || self.head(source)?.as_deref() != Some(head) {
+        if !self.is_current_pull(id, source, base, head)? {
             return Ok(None);
         }
         Ok(Some(IterationStatuses {
-            iteration: latest.id,
+            iteration: latest,
             source_commit: head.to_owned(),
             statuses: observations,
         }))
@@ -929,14 +1269,7 @@ impl Remote {
         Ok(())
     }
 
-    fn history(
-        &self,
-        source: &str,
-        base: &str,
-        bot: &str,
-        revision: &str,
-        marker: &str,
-    ) -> Result<Option<PriorPull>, Failure> {
+    fn pull_history(&self, source: &str) -> Result<Page<serde_json::Value>, Failure> {
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
             &[
@@ -952,56 +1285,27 @@ impl Remote {
                 "Azure PR history exceeds the reconciliation limit",
             ));
         }
+        Ok(page)
+    }
+
+    fn history(
+        &self,
+        source: &str,
+        base: &str,
+        bot: &str,
+        revision: &str,
+        marker: &str,
+    ) -> Result<Option<PriorPull>, Failure> {
+        let page = self.pull_history(source)?;
         let mut active = None;
         let mut completed = None;
         let mut ids = std::collections::HashSet::new();
         for pr in page.value {
-            if pr["sourceRefName"] != source
-                || pr["targetRefName"] != base
-                || !pr
-                    .pointer("/createdBy/id")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|id| id.eq_ignore_ascii_case(bot))
-            {
-                return Err(Failure::new(
-                    5,
-                    "existing Azure pull request belongs to another identity or target",
-                ));
-            }
-            if pr.get("forkSource").is_some_and(|fork| !fork.is_null()) {
-                return Err(Failure::new(
-                    5,
-                    "Azure pull request history includes a fork",
-                ));
-            }
-            let id = pr["pullRequestId"]
-                .as_u64()
-                .filter(|id| *id > 0)
-                .ok_or_else(|| Failure::new(5, "invalid Azure PR identity"))?;
-            if !ids.insert(id) {
-                return Err(Failure::new(5, "ambiguous Azure PR history"));
-            }
-            match pr["status"].as_str() {
-                Some("active") => {
-                    if active.replace((id, pr)).is_some() {
-                        return Err(Failure::new(5, "ambiguous Azure PR history"));
-                    }
-                }
-                Some("completed") => {
-                    let candidate = self.completed_candidate(&pr, id, revision, marker, bot)?;
-                    if let Some(candidate) = candidate
-                        && completed.replace(candidate).is_some()
-                    {
-                        return Err(Failure::new(5, "ambiguous Azure PR history"));
-                    }
-                }
-                Some("abandoned") => {
-                    return Err(Failure::new(
-                        5,
-                        "Azure update PR was abandoned; review before reopening",
-                    ));
-                }
-                _ => return Err(Failure::new(5, "ambiguous Azure PR history")),
+            let id = historical_id(&pr, source, base, bot, &mut ids)?;
+            if pr["status"] == "active" {
+                record_unique(&mut active, (id, pr))?;
+            } else if let Some(candidate) = self.closed_candidate(&pr, id, revision, marker, bot)? {
+                record_unique(&mut completed, candidate)?;
             }
         }
         if let (Some((_, pr)), Some(_)) = (&active, &completed) {
@@ -1031,29 +1335,21 @@ impl Remote {
             return Err(Failure::new(5, "ambiguous Azure active source evidence"));
         }
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        let parent = commit_id(commit.pointer("/parents/0"))?;
-        let comment = commit["comment"]
-            .as_str()
-            .filter(|_| commit["commentTruncated"] != true)
-            .map(str::trim_end)
-            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
-        let prefix = format!("Upkeep dependency update\n\nBase: {parent}\nPatch-SHA256: ");
-        let digest = comment
-            .strip_prefix(&prefix)
-            .filter(|digest| {
-                digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-            })
-            .ok_or_else(|| Failure::new(5, "invalid Azure active source evidence"))?;
-        if (require_distinct_parent && parent.eq_ignore_ascii_case(revision))
-            || comment == marker
-            || digest.is_empty()
-        {
-            return Err(Failure::new(5, "ambiguous Azure PR history"));
-        }
+        let (parent, comment, digest) = active_marker(&commit)?;
+        validate_distinct(
+            parent,
+            comment,
+            digest,
+            require_distinct_parent,
+            revision,
+            marker,
+        )?;
         self.verify_tip(source, &head, comment, bot, parent)?;
+        self.confirm_active(source, base, id, &head)?;
+        Ok((head, parent.to_owned(), digest.to_owned()))
+    }
+
+    fn confirm_active(&self, source: &str, base: &str, id: u64, head: &str) -> Result<(), Failure> {
         let page: Page<Pull> = self.get(
             "pullrequests",
             &[
@@ -1064,11 +1360,29 @@ impl Remote {
         )?;
         if !matches!(&page.value[..], [current] if current.pull_request_id == id
             && current.source_ref_name == source && current.target_ref_name == base && current.status == "active")
-            || self.head(source)?.as_deref() != Some(&head)
+            || self.head(source)?.as_deref() != Some(head)
         {
             return Err(Failure::new(5, "ambiguous Azure active source evidence"));
         }
-        Ok((head, parent.to_owned(), digest.to_owned()))
+        Ok(())
+    }
+
+    fn closed_candidate(
+        &self,
+        pr: &serde_json::Value,
+        id: u64,
+        revision: &str,
+        marker: &str,
+        bot: &str,
+    ) -> Result<Option<PriorPull>, Failure> {
+        match pr["status"].as_str() {
+            Some("completed") => self.completed_candidate(pr, id, revision, marker, bot),
+            Some("abandoned") => Err(Failure::new(
+                5,
+                "Azure update PR was abandoned; review before reopening",
+            )),
+            _ => Err(Failure::new(5, "ambiguous Azure PR history")),
+        }
     }
 
     fn completed_candidate(
@@ -1207,7 +1521,7 @@ impl Remote {
         let [push] = &pushes.value[..] else {
             return Err(Failure::new(5, "missing coordination ownership evidence"));
         };
-        let refs = push["refUpdates"].as_array();
+
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
         let item: serde_json::Value = self.get(
             "items",
@@ -1218,54 +1532,8 @@ impl Remote {
                 ("versionDescriptor.version", &head),
             ],
         )?;
-        let contents = item["content"]
-            .as_str()
-            .filter(|s| s.len() <= 16 * 1024)
-            .ok_or_else(|| Failure::new(5, "invalid coordination ledger file"))?;
-        let ledger: Ledger = serde_json::from_str(contents)
-            .map_err(|_| Failure::new(5, "invalid coordination ledger file"))?;
-        let valid_marker = item["path"] == "/.upkeep-coordination"
-            && item["gitObjectType"] == "blob"
-            && ledger_file(&ledger).is_ok_and(|canonical| canonical == contents)
-            && commit["comment"]
-                .as_str()
-                .map(|s| s.strip_suffix('\n').unwrap_or(s))
-                == Some(ledger_marker(contents).as_str())
-            && ledger.slots.len() <= 100
-            && ledger.held.as_ref().is_none_or(|token| {
-                token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-            && ledger.slots.iter().all(|(source, id)| {
-                source.starts_with("refs/heads/upkeep/")
-                    && source.len() == 50
-                    && source[18..].bytes().all(|b| b.is_ascii_hexdigit())
-                    && id.is_none_or(|id| id > 0)
-            });
-        if !push
-            .pointer("/pushedBy/id")
-            .and_then(|v| v.as_str())
-            .is_some_and(|id| id.eq_ignore_ascii_case(bot))
-            || !refs.is_some_and(|r| {
-                r.len() == 1
-                    && r[0]["name"] == name
-                    && r[0]["newObjectId"] == head
-                    && r[0]["oldObjectId"] == commit["parents"][0]
-            })
-            || commit["commitId"] != head
-            || commit["commentTruncated"] == true
-            || !commit["parents"].as_array().is_some_and(|p| {
-                p.len() == 1
-                    && p[0]
-                        .as_str()
-                        .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            })
-            || !valid_marker
-        {
-            return Err(Failure::new(
-                5,
-                "invalid coordination ownership or marker; operator action required",
-            ));
-        }
+        let (ledger, valid_marker) = read_ledger(&item, &commit)?;
+        verify_ledger_push(push, &commit, name, &head, bot, valid_marker)?;
         Ok((head, ledger))
     }
 
@@ -1288,34 +1556,7 @@ impl Remote {
                 "coordination push outcome unknown; operator recovery required",
             )
         })?;
-        let commits = response["commits"]
-            .as_array()
-            .filter(|v| v.len() == 1)
-            .ok_or_else(|| {
-                Failure::new(
-                    5,
-                    "coordination push response ambiguous; operator recovery required",
-                )
-            })?;
-        let new = commit_id(commits[0].get("commitId"))?.to_owned();
-        let updates = response["refUpdates"]
-            .as_array()
-            .filter(|v| v.len() == 1)
-            .ok_or_else(|| {
-                Failure::new(
-                    5,
-                    "coordination push response ambiguous; operator recovery required",
-                )
-            })?;
-        if updates[0]["name"] != name
-            || updates[0]["oldObjectId"] != old
-            || updates[0]["newObjectId"] != new
-        {
-            return Err(Failure::new(
-                5,
-                "coordination push response differs; operator recovery required",
-            ));
-        }
+        let new = coordination_response(&response, name, old)?;
         let (observed, observed_marker) = self.coordination_tip(name, bot)?;
         let commit: serde_json::Value = self.get(&format!("commits/{new}"), &[])?;
         if observed != new
@@ -1335,10 +1576,20 @@ impl Remote {
         Ok(())
     }
 
-    fn admit(&self, guard: &mut Guard<'_>, source: &str, reserve: bool) -> Result<bool, Failure> {
-        let Some(limit) = guard.limit else {
-            return Ok(true);
-        };
+    fn retire_slots(&self, guard: &mut Guard<'_>, retired: Vec<String>) -> Result<(), Failure> {
+        if !retired.is_empty() {
+            for name in retired {
+                guard.ledger.slots.remove(&name);
+            }
+            self.persist_guard(guard)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_slots(
+        &self,
+        guard: &mut Guard<'_>,
+    ) -> Result<std::collections::BTreeMap<u64, String>, Failure> {
         if guard.ledger.slots.values().any(Option::is_none) {
             return Err(Failure::new(
                 5,
@@ -1352,17 +1603,7 @@ impl Remote {
                 Failure::new(5, "pending Azure publication requires operator recovery")
             })?;
             let pr: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-            if pr["pullRequestId"] != id
-                || pr["sourceRefName"] != *name
-                || pr["targetRefName"] != guard.base
-                || !pr
-                    .pointer("/createdBy/id")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|id| id.eq_ignore_ascii_case(guard.bot))
-                || pr.get("forkSource").is_some_and(|v| !v.is_null())
-            {
-                return Err(Failure::new(5, "invalid ledger PR identity"));
-            }
+            check_slot(&pr, id, name, guard)?;
             match pr["status"].as_str() {
                 Some("active" | "abandoned") => {
                     if active.insert(id, name.clone()).is_some() {
@@ -1373,12 +1614,15 @@ impl Remote {
                 _ => return Err(Failure::new(5, "invalid ledger PR status")),
             }
         }
-        if !retired.is_empty() {
-            for name in retired {
-                guard.ledger.slots.remove(&name);
-            }
-            self.persist_guard(guard)?;
-        }
+        self.retire_slots(guard, retired)?;
+        Ok(active)
+    }
+
+    fn merge_active(
+        &self,
+        guard: &Guard<'_>,
+        active: &mut std::collections::BTreeMap<u64, String>,
+    ) -> Result<std::collections::BTreeMap<String, u64>, Failure> {
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
             &[
@@ -1397,35 +1641,10 @@ impl Remote {
         }
         let mut observed_sources = std::collections::BTreeMap::new();
         for pr in page.value {
-            let name = pr["sourceRefName"]
-                .as_str()
-                .ok_or_else(|| Failure::new(5, "invalid Azure active PR"))?;
-            let creator = pr
-                .pointer("/createdBy/id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| Failure::new(5, "invalid Azure active PR owner"))?;
-            if pr["status"] != "active"
-                || pr["targetRefName"] != guard.base
-                || !creator.eq_ignore_ascii_case(guard.bot)
-            {
-                return Err(Failure::new(5, "invalid Azure active PR result"));
-            }
-            if !name.starts_with("refs/heads/upkeep/") {
+            let Some(name) = monitored_source(&pr, guard)? else {
                 continue;
-            }
-            let id = pr["pullRequestId"]
-                .as_u64()
-                .filter(|id| *id > 0)
-                .ok_or_else(|| Failure::new(5, "invalid Azure active PR identity"))?;
-            if pr.get("forkSource").is_some_and(|v| !v.is_null())
-                || pr.pointer("/repository/id").is_some_and(|value| {
-                    !value
-                        .as_str()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(&self.repository_id))
-                })
-            {
-                return Err(Failure::new(5, "ambiguous Azure active PR count"));
-            }
+            };
+            let id = counted_id(&pr, &self.repository_id)?;
             if guard
                 .ledger
                 .slots
@@ -1443,6 +1662,15 @@ impl Remote {
                 return Err(Failure::new(5, "duplicate Azure active PR identity"));
             }
         }
+        Ok(observed_sources)
+    }
+
+    fn admit(&self, guard: &mut Guard<'_>, source: &str, reserve: bool) -> Result<bool, Failure> {
+        let Some(limit) = guard.limit else {
+            return Ok(true);
+        };
+        let mut active = self.refresh_slots(guard)?;
+        let observed_sources = self.merge_active(guard, &mut active)?;
         if active.len() >= limit as usize {
             return Ok(false);
         }
@@ -1468,23 +1696,14 @@ impl Remote {
         Ok(true)
     }
 
-    pub(super) fn publish_coordinated(
+    fn acquire<'a>(
         &self,
-        bot: &str,
-        target: (&str, Option<u32>),
-        source: &str,
-        report: &super::pr_context::Prepared,
-        draft: &serde_json::Value,
-        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
-    ) -> Result<serde_json::Value, Failure> {
+        coordination: &'a str,
+        base: &'a str,
+        bot: &'a str,
+        limit: Option<u32>,
+    ) -> Result<Guard<'a>, Failure> {
         use ring::rand::SecureRandom;
-        let (base, limit) = target;
-        self.assert_bot(bot)?;
-        let coordination = format!(
-            "refs/heads/upkeep/coordination/{}",
-            &super::digest_bytes(base.as_bytes())[..32]
-        );
-        let coordination = coordination.as_str();
         let (old, mut ledger) = self.coordination_tip(coordination, bot)?;
         if limit.is_some() && !ledger.ready {
             return Err(Failure::new(
@@ -1520,29 +1739,28 @@ impl Remote {
             limit,
         };
         self.persist_guard(&mut guard)?;
-        let result = match self.publish_internal(
-            bot,
-            base,
-            source,
-            report,
-            draft,
-            changes,
-            Some(&mut guard),
-        ) {
-            Ok(result) => result,
-            Err(error) => {
-                if guard.ledger.slots.values().all(Option::is_some)
-                    && let Ok((head, ledger)) = self.coordination_tip(coordination, bot)
-                    && head == guard.head
-                    && ledger == guard.ledger
-                    && guard.ledger.held.as_deref() == Some(&guard.token)
-                {
-                    guard.ledger.held = None;
-                    self.persist_guard(&mut guard)?;
-                }
-                return Err(error);
-            }
-        };
+        Ok(guard)
+    }
+
+    fn release_if_safe(&self, guard: &mut Guard<'_>) -> Result<(), Failure> {
+        if guard.ledger.slots.values().all(Option::is_some)
+            && let Ok((head, ledger)) = self.coordination_tip(guard.name, guard.bot)
+            && head == guard.head
+            && ledger == guard.ledger
+            && guard.ledger.held.as_deref() == Some(&guard.token)
+        {
+            guard.ledger.held = None;
+            self.persist_guard(guard)?;
+        }
+        Ok(())
+    }
+
+    fn record_publication(
+        &self,
+        guard: &mut Guard<'_>,
+        source: &str,
+        result: &serde_json::Value,
+    ) -> Result<(), Failure> {
         if let Some(id) = result.get("pull_request_id").and_then(|id| id.as_u64())
             && result["result"] != "completed"
         {
@@ -1558,15 +1776,19 @@ impl Remote {
                 ));
             }
             guard.ledger.slots.insert(source.to_owned(), Some(id));
-            self.persist_guard(&mut guard)?;
+            self.persist_guard(guard)?;
         }
+        Ok(())
+    }
+
+    fn release_guard(&self, guard: &mut Guard<'_>) -> Result<(), Failure> {
         if guard.ledger.slots.values().any(Option::is_none) {
             return Err(Failure::new(
                 5,
                 "pending Azure publication requires operator recovery",
             ));
         }
-        let (current, current_marker) = self.coordination_tip(coordination, bot)?;
+        let (current, current_marker) = self.coordination_tip(guard.name, guard.bot)?;
         if current != guard.head
             || current_marker != guard.ledger
             || guard.ledger.held.as_deref() != Some(&guard.token)
@@ -1577,7 +1799,44 @@ impl Remote {
             ));
         }
         guard.ledger.held = None;
-        self.persist_guard(&mut guard)?;
+        self.persist_guard(guard)?;
+        Ok(())
+    }
+
+    pub(super) fn publish_coordinated(
+        &self,
+        bot: &str,
+        target: (&str, Option<u32>),
+        source: &str,
+        report: &super::pr_context::Prepared,
+        draft: &serde_json::Value,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<serde_json::Value, Failure> {
+        let (base, limit) = target;
+        self.assert_bot(bot)?;
+        let coordination = format!(
+            "refs/heads/upkeep/coordination/{}",
+            &super::digest_bytes(base.as_bytes())[..32]
+        );
+        let coordination = coordination.as_str();
+        let mut guard = self.acquire(coordination, base, bot, limit)?;
+        let result = match self.publish_internal(
+            bot,
+            base,
+            source,
+            report,
+            draft,
+            changes,
+            Some(&mut guard),
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                self.release_if_safe(&mut guard)?;
+                return Err(error);
+            }
+        };
+        self.record_publication(&mut guard, source, &result)?;
+        self.release_guard(&mut guard)?;
         Ok(result)
     }
 
@@ -1688,7 +1947,7 @@ impl Remote {
         report: &super::pr_context::Prepared,
         draft: &serde_json::Value,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
-        mut guard: Option<&mut Guard<'_>>,
+        guard: Option<&mut Guard<'_>>,
     ) -> Result<serde_json::Value, Failure> {
         self.assert_bot(bot)?;
         self.verify_files(report, None)?;
@@ -1696,153 +1955,346 @@ impl Remote {
             "Upkeep dependency update\n\nBase: {}\nPatch-SHA256: {}",
             report.base_revision, report.patch_sha256
         );
-        let history = || self.history(source, base, bot, &report.base_revision, &marker);
-        let receipt = |pr: &PriorPull| -> Option<Result<serde_json::Value, Failure>> {
-            let PriorPull::Completed { id, head, merge } = pr else {
-                return None;
-            };
-            Some((|| {
-                if report.security.is_some() {
-                    self.verify_advisory_pr(*id, source, base, bot, "completed", draft)?;
-                }
-                self.verify_files(report, Some(merge))?;
-                Ok(serde_json::json!({
-                    "mode":"publish", "result":"completed", "pull_request_id":id,
-                    "base":report.base_revision, "source_ref":source, "source_head":head, "merge_commit":merge
-                }))
-            })())
+        let publication = Publication {
+            remote: self,
+            base,
+            bot,
+            source,
+            report,
+            draft,
+            marker,
         };
-        let pr = history()?;
-        if let Some(done) = pr.as_ref().and_then(receipt) {
-            return done;
+        publication.run(changes, guard)
+    }
+}
+
+// One immutable proposal binds every verification and write to the same target.
+// Only the optional coordination guard changes while the proposal is reconciled.
+struct Publication<'a> {
+    remote: &'a Remote,
+    base: &'a str,
+    bot: &'a str,
+    source: &'a str,
+    report: &'a super::pr_context::Prepared,
+    draft: &'a serde_json::Value,
+    marker: String,
+}
+
+impl Publication<'_> {
+    fn history(&self) -> Result<Option<PriorPull>, Failure> {
+        self.remote.history(
+            self.source,
+            self.base,
+            self.bot,
+            &self.report.base_revision,
+            &self.marker,
+        )
+    }
+
+    fn completed_receipt(
+        &self,
+        pr: Option<&PriorPull>,
+    ) -> Result<Option<serde_json::Value>, Failure> {
+        let Some(PriorPull::Completed { id, head, merge }) = pr else {
+            return Ok(None);
+        };
+        if self.report.security.is_some() {
+            self.remote.verify_advisory_pr(
+                *id,
+                self.source,
+                self.base,
+                self.bot,
+                "completed",
+                self.draft,
+            )?;
         }
-        if pr.is_none()
-            && let Some(guard) = guard.as_mut()
-            && !self.admit(guard, source, false)?
+        self.remote.verify_files(self.report, Some(merge))?;
+        Ok(Some(serde_json::json!({
+            "mode":"publish","result":"completed","pull_request_id":id,
+            "base":self.report.base_revision, "source_ref":self.source, "source_head":head,"merge_commit":merge
+        })))
+    }
+
+    fn run(
+        &self,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        mut guard: Option<&mut Guard<'_>>,
+    ) -> Result<serde_json::Value, Failure> {
+        let prior = self.history()?;
+        if let Some(done) = self.completed_receipt(prior.as_ref())? {
+            return Ok(done);
+        }
+        if prior.is_none()
+            && let Some(g) = guard.as_mut()
+            && !self.remote.admit(g, self.source, false)?
         {
-            return Ok(
-                serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"}),
-            );
+            return Ok(capacity_deferral());
         }
-        let state = self.observe(base, source, &report.base_revision)?;
-        if let (Some(PriorPull::Active(id)), Some(head)) = (&pr, &state.source_head) {
-            let identity = ActivePull {
-                id: *id,
-                source,
-                base,
-                bot,
-            };
-            if let Some(deferred) =
-                self.changed_candidate(&identity, head, state.active_pull_request, report, &marker)?
-            {
-                return Ok(deferred);
-            }
+        let state = self
+            .remote
+            .observe(self.base, self.source, &self.report.base_revision)?;
+        if let Some(deferred) = self.defer_changed(prior.as_ref(), &state)? {
+            return Ok(deferred);
         }
-        let initial_head = match state.source_head {
-            Some(head) if head != report.base_revision => head,
-            _ if pr.is_some() => return Err(Failure::new(5, "active PR lost its source branch")),
-            _ => self.reserve(source, &report.base_revision, bot)?,
+        let head = self.ensure_branch(state.source_head, prior.is_some(), changes)?;
+        self.reconcile(&head, guard)
+    }
+
+    fn defer_changed(
+        &self,
+        prior: Option<&PriorPull>,
+        state: &Observation,
+    ) -> Result<Option<serde_json::Value>, Failure> {
+        let (Some(PriorPull::Active(id)), Some(head)) = (prior, &state.source_head) else {
+            return Ok(None);
         };
-        let head = if initial_head != report.base_revision {
-            initial_head
+        let identity = ActivePull {
+            id: *id,
+            source: self.source,
+            base: self.base,
+            bot: self.bot,
+        };
+        self.remote.changed_candidate(
+            &identity,
+            head,
+            state.active_pull_request,
+            self.report,
+            &self.marker,
+        )
+    }
+
+    fn ensure_branch(
+        &self,
+        source_head: Option<String>,
+        exists: bool,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<String, Failure> {
+        let revision = &self.report.base_revision;
+        let initial = match source_head {
+            Some(head) if head != *revision => head,
+            _ if exists => return Err(Failure::new(5, "active PR lost its source branch")),
+            _ => self.remote.reserve(self.source, revision, self.bot)?,
+        };
+        let head = if initial != *revision {
+            initial
         } else {
-            self.push_update(source, base, &report.base_revision, &marker, changes)?
+            self.remote
+                .push_update(self.source, self.base, revision, &self.marker, changes)?
         };
-        self.verify_tip(source, &head, &marker, bot, &report.base_revision)?;
-        let checked = self.observe(base, source, &report.base_revision)?;
+        self.remote
+            .verify_tip(self.source, &head, &self.marker, self.bot, revision)?;
+        let checked = self.remote.observe(self.base, self.source, revision)?;
         if checked.source_head.as_deref() != Some(&head) {
             return Err(Failure::new(
                 5,
                 "Azure source changed before PR publication",
             ));
         }
-        let before_create = history()?;
-        if let Some(done) = before_create.as_ref().and_then(receipt) {
-            return done;
+        Ok(head)
+    }
+
+    fn reconcile(
+        &self,
+        head: &str,
+        mut guard: Option<&mut Guard<'_>>,
+    ) -> Result<serde_json::Value, Failure> {
+        let before = self.history()?;
+        if let Some(done) = self.completed_receipt(before.as_ref())? {
+            return Ok(done);
         }
-        let (id, outcome) = if let Some(PriorPull::Active(id)) = before_create {
-            (id, "unchanged")
+        if let Some(PriorPull::Active(id)) = before {
+            return self.confirm_active(head, id, "unchanged");
+        }
+        if let Some(g) = guard.as_mut() {
+            if !self.remote.admit(g, self.source, true)? {
+                return Ok(capacity_deferral());
+            }
+            self.check_reserved_refs(g, head)?;
+        }
+        self.create(head, guard)
+    }
+
+    fn check_reserved_refs(&self, guard: &mut Guard<'_>, head: &str) -> Result<(), Failure> {
+        let current_base = self.remote.head(self.base)?;
+        let current_source = self.remote.head(self.source)?;
+        if current_base.as_deref() != Some(&self.report.base_revision)
+            || current_source.as_deref() != Some(head)
+        {
+            if guard.ledger.slots.get(self.source) != Some(&None) {
+                return Err(Failure::new(5, "coordination pending slot changed"));
+            }
+            guard.ledger.slots.remove(self.source);
+            self.remote.persist_guard(guard)?;
+            return Err(Failure::new(
+                5,
+                "Azure base or source changed before PR creation",
+            ));
+        }
+        Ok(())
+    }
+
+    fn create(
+        &self,
+        head: &str,
+        guard: Option<&mut Guard<'_>>,
+    ) -> Result<serde_json::Value, Failure> {
+        let creation = self.remote.post("pullrequests", self.draft);
+        // Keep ambiguous coordinated writes frozen. Without the ledger, observe
+        // history after a lost response instead of sending a second request.
+        let creation = if guard.is_some() {
+            Ok(creation?)
         } else {
-            if let Some(guard) = guard.as_mut()
-                && !self.admit(guard, source, true)?
-            {
-                return Ok(
-                    serde_json::json!({"mode":"publish", "result":"deferred", "reason":"max_active_prs"}),
-                );
-            }
-            if let Some(guard) = guard.as_mut() {
-                let current_base = self.head(base)?;
-                let current_source = self.head(source)?;
-                if current_base.as_deref() != Some(&report.base_revision)
-                    || current_source.as_deref() != Some(&head)
-                {
-                    if guard.ledger.slots.get(source) != Some(&None) {
-                        return Err(Failure::new(5, "coordination pending slot changed"));
-                    }
-                    guard.ledger.slots.remove(source);
-                    self.persist_guard(guard)?;
-                    return Err(Failure::new(
-                        5,
-                        "Azure base or source changed before PR creation",
-                    ));
-                }
-            }
-            let creation = self.post("pullrequests", draft);
-            let creation = if guard.is_some() {
-                Ok(creation?)
-            } else {
-                creation
-            };
-            let after_create = history()?;
-            if let Some(done) = after_create.as_ref().and_then(receipt) {
-                let done = done?;
-                if let Some(guard) = guard.as_mut() {
-                    let id = done["pull_request_id"]
-                        .as_u64()
-                        .ok_or_else(|| Failure::new(5, "invalid completed PR receipt"))?;
-                    if creation
-                        .as_ref()
-                        .ok()
-                        .and_then(|response| response["pullRequestId"].as_u64())
-                        != Some(id)
-                        || guard.ledger.slots.get(source) != Some(&None)
-                    {
-                        return Err(Failure::new(
-                            5,
-                            "completed PR differs from pending creation",
-                        ));
-                    }
-                    guard.ledger.slots.insert(source.to_owned(), Some(id));
-                    self.persist_guard(guard)?;
-                }
-                return Ok(done);
-            }
-            let Some(PriorPull::Active(id)) = after_create else {
-                return Err(creation.err().unwrap_or_else(|| {
-                    Failure::new(5, "Azure PR creation unconfirmed; rerun to reconcile")
-                }));
-            };
-            let result = match creation {
-                Ok(response) if response["pullRequestId"].as_u64() == Some(id) => "created",
-                Ok(_) => return Err(Failure::new(5, "Azure PR identity changed during creation")),
-                Err(_) => "unchanged",
-            };
-            (id, result)
+            creation
         };
-        let confirmed = self.observe(base, source, &report.base_revision)?;
+        let after = self.history()?;
+        if let Some(done) = self.completed_receipt(after.as_ref())? {
+            if let Some(g) = guard {
+                self.record_completed(g, &done, creation.as_ref().ok())?;
+            }
+            return Ok(done);
+        }
+        let (id, outcome) = creation_outcome(after, creation)?;
+        self.confirm_active(head, id, outcome)
+    }
+
+    fn record_completed(
+        &self,
+        guard: &mut Guard<'_>,
+        done: &serde_json::Value,
+        creation: Option<&serde_json::Value>,
+    ) -> Result<(), Failure> {
+        let id = done["pull_request_id"]
+            .as_u64()
+            .ok_or_else(|| Failure::new(5, "invalid completed PR receipt"))?;
+        if creation.and_then(|response| response["pullRequestId"].as_u64()) != Some(id)
+            || guard.ledger.slots.get(self.source) != Some(&None)
+        {
+            return Err(Failure::new(
+                5,
+                "completed PR differs from pending creation",
+            ));
+        }
+        guard.ledger.slots.insert(self.source.to_owned(), Some(id));
+        self.remote.persist_guard(guard)
+    }
+
+    fn confirm_active(
+        &self,
+        head: &str,
+        id: u64,
+        outcome: &str,
+    ) -> Result<serde_json::Value, Failure> {
+        let confirmed = self
+            .remote
+            .observe(self.base, self.source, &self.report.base_revision)?;
         if confirmed.active_pull_request != Some(id)
-            || confirmed.source_head.as_deref() != Some(&head)
+            || confirmed.source_head.as_deref() != Some(head)
         {
             return Err(Failure::new(
                 5,
                 "Azure PR state changed during reconciliation",
             ));
         }
-        if report.security.is_some() {
-            self.verify_advisory_pr(id, source, base, bot, "active", draft)?;
+        if self.report.security.is_some() {
+            self.remote.verify_advisory_pr(
+                id,
+                self.source,
+                self.base,
+                self.bot,
+                "active",
+                self.draft,
+            )?;
         }
         Ok(
-            serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":report.base_revision,"source_ref":source,"source_head":head}),
+            serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":self.report.base_revision,"source_ref":self.source,"source_head":head}),
         )
+    }
+}
+
+fn capacity_deferral() -> serde_json::Value {
+    serde_json::json!({"mode":"publish","result":"deferred","reason":"max_active_prs"})
+}
+
+fn record_unique<T>(slot: &mut Option<T>, value: T) -> Result<(), Failure> {
+    if slot.is_some() {
+        return Err(Failure::new(5, "ambiguous Azure PR history"));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn creation_outcome(
+    after: Option<PriorPull>,
+    creation: Result<serde_json::Value, Failure>,
+) -> Result<(u64, &'static str), Failure> {
+    let Some(PriorPull::Active(id)) = after else {
+        return Err(creation.err().unwrap_or_else(|| {
+            Failure::new(5, "Azure PR creation unconfirmed; rerun to reconcile")
+        }));
+    };
+    let outcome = match creation {
+        Ok(response) if response["pullRequestId"].as_u64() == Some(id) => "created",
+        Ok(_) => return Err(Failure::new(5, "Azure PR identity changed during creation")),
+        Err(_) => "unchanged",
+    };
+    Ok((id, outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_creation_requires_an_observed_active_pr() {
+        let lost = || Err(Failure::new(5, "lost response"));
+        assert!(creation_outcome(None, lost()).is_err());
+        assert_eq!(
+            creation_outcome(Some(PriorPull::Active(3)), lost()).ok(),
+            Some((3, "unchanged"))
+        );
+        let created = || Ok(serde_json::json!({"pullRequestId":3}));
+        assert!(creation_outcome(Some(PriorPull::Active(4)), created()).is_err());
+        assert_eq!(
+            creation_outcome(Some(PriorPull::Active(3)), created()).ok(),
+            Some((3, "created"))
+        );
+    }
+
+    #[test]
+    fn latest_iteration_requires_a_unique_matching_head() {
+        let iteration = |id, head: &str| Iteration {
+            id,
+            source_ref_commit: Some(Commit {
+                commit_id: head.to_owned(),
+            }),
+        };
+        let latest = |iterations: &[Iteration]| latest_iteration(iterations, "abc").ok();
+        assert_eq!(
+            latest(&[iteration(1, "old"), iteration(2, "ABC")]),
+            Some(Some(2))
+        );
+        assert_eq!(
+            latest(&[iteration(1, "abc"), iteration(2, "new")]),
+            Some(None)
+        );
+        assert_eq!(
+            latest(&[iteration(2, "abc"), iteration(2, "abc")]),
+            Some(None)
+        );
+        assert_eq!(latest(&[iteration(0, "abc")]), Some(None));
+    }
+
+    #[test]
+    fn ledger_slots_bind_positive_ids_to_bot_refs() {
+        let mut ledger = Ledger::default();
+        let name = format!("refs/heads/upkeep/{}", "a".repeat(32));
+        ledger.slots.insert(name.clone(), None);
+        assert!(valid_slots(&ledger));
+        ledger.slots.insert(name.clone(), Some(0));
+        assert!(!valid_slots(&ledger));
+        ledger.slots.insert(name, Some(8));
+        assert!(valid_slots(&ledger));
+        ledger.slots.insert("refs/heads/main".into(), Some(9));
+        assert!(!valid_slots(&ledger));
     }
 }

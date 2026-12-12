@@ -61,11 +61,7 @@ impl LockedPublication {
         if metadata.name != self.name
             || publication.dist.tarball != self.resolved
             || publication.dist.integrity != self.integrity
-            || publication.dependencies != self.dependencies
-            || !publication.optional_dependencies.is_empty()
-            || !publication.peer_dependencies.is_empty()
-            || publication.bundle_dependencies.is_some()
-            || publication.bundled_dependencies.is_some()
+            || !publication.matches_dependencies(&self.dependencies)
         {
             return Err(ProvenanceError);
         }
@@ -91,6 +87,17 @@ struct Publication {
     bundle_dependencies: Option<serde_json::Value>,
     bundled_dependencies: Option<serde_json::Value>,
 }
+
+impl Publication {
+    fn matches_dependencies(&self, dependencies: &BTreeMap<String, String>) -> bool {
+        &self.dependencies == dependencies
+            && self.optional_dependencies.is_empty()
+            && self.peer_dependencies.is_empty()
+            && self.bundle_dependencies.is_none()
+            && self.bundled_dependencies.is_none()
+    }
+}
+
 #[derive(Deserialize)]
 struct Distribution {
     tarball: String,
@@ -145,42 +152,165 @@ struct LockEntry {
     in_bundle: Option<bool>,
 }
 
-fn package_name(path: &str) -> Result<&str, ProvenanceError> {
+fn package_segment(part: &str) -> Result<&str, ProvenanceError> {
     let valid = |s: &str| {
         !s.is_empty()
             && !s.starts_with('.')
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
     };
+    let length = if let Some(scoped) = part.strip_prefix('@') {
+        let (scope, package_and_tail) = scoped.split_once('/').ok_or(ProvenanceError)?;
+        let package = package_and_tail.split('/').next().ok_or(ProvenanceError)?;
+        if !valid(scope) || !valid(package) {
+            return Err(ProvenanceError);
+        }
+        1 + scope.len() + 1 + package.len()
+    } else {
+        let name = part.split('/').next().ok_or(ProvenanceError)?;
+        if !valid(name) {
+            return Err(ProvenanceError);
+        }
+        name.len()
+    };
+    let name = &part[..length];
+    if name.len() > 214 {
+        return Err(ProvenanceError);
+    }
+    Ok(name)
+}
+
+fn package_name(path: &str) -> Result<&str, ProvenanceError> {
     let mut remaining = path;
     loop {
         let part = remaining
             .strip_prefix("node_modules/")
             .ok_or(ProvenanceError)?;
-        let length = if let Some(scoped) = part.strip_prefix('@') {
-            let (scope, package_and_tail) = scoped.split_once('/').ok_or(ProvenanceError)?;
-            let package = package_and_tail.split('/').next().ok_or(ProvenanceError)?;
-            if !valid(scope) || !valid(package) {
-                return Err(ProvenanceError);
-            }
-            1 + scope.len() + 1 + package.len()
-        } else {
-            let name = part.split('/').next().ok_or(ProvenanceError)?;
-            if !valid(name) {
-                return Err(ProvenanceError);
-            }
-            name.len()
-        };
-        let name = &part[..length];
-        if name.len() > 214 {
+        let name = package_segment(part)?;
+        let tail = &part[name.len()..];
+        if tail.is_empty() {
+            return Ok(name);
+        }
+        remaining = tail.strip_prefix('/').ok_or(ProvenanceError)?;
+    }
+}
+
+fn verify_tarball_url(resolved: &str) -> Result<(), ProvenanceError> {
+    let url = url::Url::parse(resolved).map_err(|_| ProvenanceError)?;
+    if !(url.scheme() == "https"
+        || url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ProvenanceError);
+    }
+    Ok(())
+}
+
+fn verify_integrity(integrity: &str) -> Result<(), ProvenanceError> {
+    let Some(hash) = integrity.strip_prefix("sha512-") else {
+        return Err(ProvenanceError);
+    };
+    if hash.len() != 88
+        || !hash.ends_with("==")
+        || !hash.as_bytes()[..86]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(b))
+    {
+        return Err(ProvenanceError);
+    }
+    Ok(())
+}
+
+impl LockEntry {
+    fn into_publication(self, path: String) -> Result<LockedPublication, ProvenanceError> {
+        let name = package_name(&path)?;
+        let unsupported_flags = [
+            self.link,
+            self.optional,
+            self.dev_optional,
+            self.peer,
+            self.extraneous,
+            self.bundled,
+            self.in_bundle,
+        ];
+        if unsupported_flags.contains(&Some(true))
+            || !self.optional_dependencies.is_empty()
+            || !self.peer_dependencies.is_empty()
+            || self.name.as_deref().is_some_and(|n| n != name)
+        {
             return Err(ProvenanceError);
         }
-        match part.get(length..) {
-            Some("") => return Ok(name),
-            Some(tail) => remaining = tail.strip_prefix('/').ok_or(ProvenanceError)?,
-            None => return Err(ProvenanceError),
+        let version = self.version.ok_or(ProvenanceError)?;
+        node_semver::Version::parse(&version).map_err(|_| ProvenanceError)?;
+        let resolved = self.resolved.ok_or(ProvenanceError)?;
+        verify_tarball_url(&resolved)?;
+        let integrity = self.integrity.ok_or(ProvenanceError)?;
+        verify_integrity(&integrity)?;
+        Ok(LockedPublication {
+            name: name.to_owned(),
+            path,
+            version,
+            resolved,
+            integrity,
+            dependencies: self.dependencies,
+            dev: self.dev.unwrap_or(false),
+        })
+    }
+}
+
+impl LegacyEntry {
+    fn matches(&self, record: &LockedPublication) -> bool {
+        self.version == record.version
+            && self.resolved == record.resolved
+            && self.integrity == record.integrity
+            && self.requires == record.dependencies
+            && self.dev.unwrap_or(false) == record.dev
+            && ![
+                self.link,
+                self.optional,
+                self.dev_optional,
+                self.peer,
+                self.extraneous,
+                self.bundled,
+                self.in_bundle,
+            ]
+            .contains(&Some(true))
+    }
+}
+
+// npm v2 duplicates the package graph. Require a one-to-one match between the
+// legacy tree and the path-indexed entries, including nested installations.
+fn verify_legacy(
+    records: &[LockedPublication],
+    dependencies: Option<&BTreeMap<String, LegacyEntry>>,
+) -> Result<(), ProvenanceError> {
+    let paths: BTreeMap<&str, &LockedPublication> =
+        records.iter().map(|r| (r.path.as_str(), r)).collect();
+    let mut pending: Vec<(String, &LegacyEntry)> = dependencies
+        .into_iter()
+        .flat_map(|deps| {
+            deps.iter()
+                .map(|(name, entry)| (format!("node_modules/{name}"), entry))
+        })
+        .collect();
+    let mut visited = BTreeSet::new();
+    while let Some((path, entry)) = pending.pop() {
+        let record = paths.get(path.as_str()).ok_or(ProvenanceError)?;
+        if !visited.insert(path.clone()) || !entry.matches(record) {
+            return Err(ProvenanceError);
+        }
+        for (name, child) in &entry.dependencies {
+            pending.push((format!("{path}/node_modules/{name}"), child));
         }
     }
+    if visited.len() != records.len() {
+        return Err(ProvenanceError);
+    }
+    Ok(())
 }
 
 /// Extract all registry installations from a bounded npm v2/v3 lockfile.
@@ -200,120 +330,39 @@ pub fn locked_publications(lock: &[u8]) -> Result<Vec<LockedPublication>, Proven
         if path.is_empty() {
             continue;
         }
-        let name = package_name(&path)?;
-        if entry.link.unwrap_or(false)
-            || entry.optional.unwrap_or(false)
-            || entry.dev_optional.unwrap_or(false)
-            || entry.peer.unwrap_or(false)
-            || entry.extraneous.unwrap_or(false)
-            || entry.bundled.unwrap_or(false)
-            || entry.in_bundle.unwrap_or(false)
-            || !entry.optional_dependencies.is_empty()
-            || !entry.peer_dependencies.is_empty()
-            || entry.name.as_deref().is_some_and(|n| n != name)
-        {
-            return Err(ProvenanceError);
-        }
-        let version = entry.version.ok_or(ProvenanceError)?;
-        node_semver::Version::parse(&version).map_err(|_| ProvenanceError)?;
-        let resolved = entry.resolved.ok_or(ProvenanceError)?;
-        let url = url::Url::parse(&resolved).map_err(|_| ProvenanceError)?;
-        if !(url.scheme() == "https"
-            || url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(ProvenanceError);
-        }
-        let integrity = entry.integrity.ok_or(ProvenanceError)?;
-        let Some(hash) = integrity.strip_prefix("sha512-") else {
-            return Err(ProvenanceError);
-        };
-        if hash.len() != 88
-            || !hash.ends_with("==")
-            || !hash.as_bytes()[..86]
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(b))
-        {
-            return Err(ProvenanceError);
-        }
-        result.push(LockedPublication {
-            path: path.clone(),
-            name: name.to_owned(),
-            version,
-            resolved,
-            integrity,
-            dependencies: entry.dependencies,
-            dev: entry.dev.unwrap_or(false),
-        });
+        result.push(entry.into_publication(path)?);
     }
     if lock.lockfile_version == 2 {
-        let paths: BTreeMap<&str, &LockedPublication> =
-            result.iter().map(|r| (r.path.as_str(), r)).collect();
-        let mut pending: Vec<(String, &LegacyEntry)> = lock
-            .dependencies
-            .as_ref()
-            .into_iter()
-            .flat_map(|deps| {
-                deps.iter()
-                    .map(|(name, entry)| (format!("node_modules/{name}"), entry))
-            })
-            .collect();
-        let mut visited = BTreeSet::new();
-        while let Some((path, entry)) = pending.pop() {
-            let record = paths.get(path.as_str()).ok_or(ProvenanceError)?;
-            if !visited.insert(path.clone())
-                || entry.version != record.version
-                || entry.resolved != record.resolved
-                || entry.integrity != record.integrity
-                || entry.requires != record.dependencies
-                || entry.dev.unwrap_or(false) != record.dev
-                || entry.optional.unwrap_or(false)
-                || entry.extraneous.unwrap_or(false)
-                || entry.dev_optional.unwrap_or(false)
-                || entry.peer.unwrap_or(false)
-                || entry.bundled.unwrap_or(false)
-                || entry.link.unwrap_or(false)
-                || entry.in_bundle.unwrap_or(false)
-            {
-                return Err(ProvenanceError);
-            }
-            for (name, child) in &entry.dependencies {
-                pending.push((format!("{path}/node_modules/{name}"), child));
-            }
-        }
-        if visited.len() != result.len() {
-            return Err(ProvenanceError);
-        }
+        verify_legacy(&result, lock.dependencies.as_ref())?;
     }
     Ok(result)
 }
 
-/// Verify root declarations, ordinary dependency edges and reachability.
-///
-/// Optional, peer, bundled, alias and non-registry dependencies are unsupported.
-pub fn verify_dependency_graph(
-    records: &[LockedPublication],
-    manifest: &[u8],
-    lock: &[u8],
-) -> Result<(), ProvenanceError> {
-    #[derive(Default, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Root {
-        #[serde(default)]
-        dependencies: BTreeMap<String, String>,
-        #[serde(default)]
-        dev_dependencies: BTreeMap<String, String>,
-        #[serde(default)]
-        optional_dependencies: BTreeMap<String, String>,
-        #[serde(default)]
-        peer_dependencies: BTreeMap<String, String>,
-        bundle_dependencies: Option<serde_json::Value>,
-        bundled_dependencies: Option<serde_json::Value>,
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Root {
+    #[serde(default)]
+    dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    dev_dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    optional_dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    peer_dependencies: BTreeMap<String, String>,
+    bundle_dependencies: Option<serde_json::Value>,
+    bundled_dependencies: Option<serde_json::Value>,
+}
+
+impl Root {
+    fn has_unsupported_edges(&self) -> bool {
+        !self.optional_dependencies.is_empty()
+            || !self.peer_dependencies.is_empty()
+            || self.bundle_dependencies.is_some()
+            || self.bundled_dependencies.is_some()
     }
+}
+
+fn verified_root(manifest: &[u8], lock: &[u8]) -> Result<Root, ProvenanceError> {
     if manifest.len() > 1024 * 1024 || lock.len() > 1024 * 1024 {
         return Err(ProvenanceError);
     }
@@ -328,17 +377,50 @@ pub fn verify_dependency_graph(
     .map_err(|_| ProvenanceError)?;
     if manifest.dependencies != root.dependencies
         || manifest.dev_dependencies != root.dev_dependencies
-        || !manifest.optional_dependencies.is_empty()
-        || !manifest.peer_dependencies.is_empty()
-        || !root.optional_dependencies.is_empty()
-        || !root.peer_dependencies.is_empty()
-        || manifest.bundle_dependencies.is_some()
-        || manifest.bundled_dependencies.is_some()
-        || root.bundle_dependencies.is_some()
-        || root.bundled_dependencies.is_some()
+        || manifest.has_unsupported_edges()
+        || root.has_unsupported_edges()
     {
         return Err(ProvenanceError);
     }
+    Ok(root)
+}
+
+// npm resolves the nearest installed copy. Stop at that version even when
+// only a higher ancestor would satisfy the requested range.
+fn resolve_dependency<'a>(
+    paths: &BTreeMap<&str, &'a LockedPublication>,
+    mut parent: Option<&str>,
+    name: &str,
+    requirement: &str,
+) -> Result<&'a LockedPublication, ProvenanceError> {
+    let root = format!("node_modules/{name}");
+    if package_name(&root)? != name {
+        return Err(ProvenanceError);
+    }
+    while let Some(base) = parent {
+        let candidate = format!("{base}/{root}");
+        if let Some(record) = paths.get(candidate.as_str()) {
+            check_requirement(record, requirement)?;
+            return Ok(record);
+        }
+        parent = base
+            .rsplit_once("/node_modules/")
+            .map(|(ancestor, _)| ancestor);
+    }
+    let record = paths.get(root.as_str()).ok_or(ProvenanceError)?;
+    check_requirement(record, requirement)?;
+    Ok(record)
+}
+
+/// Verify root declarations, ordinary dependency edges and reachability.
+///
+/// Optional, peer, bundled, alias and non-registry dependencies are unsupported.
+pub fn verify_dependency_graph(
+    records: &[LockedPublication],
+    manifest: &[u8],
+    lock: &[u8],
+) -> Result<(), ProvenanceError> {
+    let root = verified_root(manifest, lock)?;
     let paths: BTreeMap<&str, &LockedPublication> =
         records.iter().map(|r| (r.path.as_str(), r)).collect();
     let mut pending = Vec::new();
@@ -350,12 +432,7 @@ pub fn verify_dependency_graph(
         .map(|(n, r)| (n, r, false))
         .chain(root.dev_dependencies.iter().map(|(n, r)| (n, r, true)))
     {
-        let path = format!("node_modules/{name}");
-        if package_name(&path)? != name {
-            return Err(ProvenanceError);
-        }
-        let record = *paths.get(path.as_str()).ok_or(ProvenanceError)?;
-        check_requirement(record, requirement)?;
+        let record = resolve_dependency(&paths, None, name, requirement)?;
         pending.push((record, dev));
     }
     while let Some((record, dev)) = pending.pop() {
@@ -368,27 +445,18 @@ pub fn verify_dependency_graph(
             continue;
         }
         for (name, requirement) in &record.dependencies {
-            if package_name(&format!("node_modules/{name}"))? != name {
-                return Err(ProvenanceError);
-            }
-            let mut base = record.path.as_str();
-            let resolved = loop {
-                let candidate = format!("{base}/node_modules/{name}");
-                if let Some(found) = paths.get(candidate.as_str()) {
-                    break *found;
-                }
-                match base.rsplit_once("/node_modules/") {
-                    Some((parent, _)) => base = parent,
-                    None => {
-                        let root = format!("node_modules/{name}");
-                        break *paths.get(root.as_str()).ok_or(ProvenanceError)?;
-                    }
-                }
-            };
-            check_requirement(resolved, requirement)?;
+            let resolved = resolve_dependency(&paths, Some(&record.path), name, requirement)?;
             pending.push((resolved, dev));
         }
     }
+    verify_reachability(records, &production, &development)
+}
+
+fn verify_reachability(
+    records: &[LockedPublication],
+    production: &BTreeSet<&str>,
+    development: &BTreeSet<&str>,
+) -> Result<(), ProvenanceError> {
     for record in records {
         let in_production = production.contains(record.path.as_str());
         let in_development = development.contains(record.path.as_str());

@@ -123,6 +123,92 @@ fn npm_patterns() -> Option<&'static NpmPatterns> {
         .as_ref()
 }
 
+// The npm x-range and hyphen patterns both capture major, minor and patch
+// consecutively. A missing component or a wildcard requires npm expansion.
+fn full_numeric_version(captures: &regex::Captures<'_>, major: usize) -> bool {
+    (major..major + 3).all(|n| {
+        captures
+            .get(n)
+            .is_some_and(|m| m.as_str().bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn ambiguous_left_endpoint(left: &str) -> bool {
+    let base = left.split(['-', '+']).next().unwrap_or_default();
+    let mut parts = base.split('.');
+    // The first search consumes through the wildcard, leaving only later components.
+    parts.any(|part| matches!(part, "x" | "X" | "*"))
+        && parts.any(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl NpmPatterns {
+    fn hyphen_range(&self, captures: &regex::Captures<'_>) -> Option<(String, bool)> {
+        let left = captures.get(1)?.as_str();
+        let lower = format!(">={left}");
+        let full_lower = full_numeric_version(captures, 2);
+        // Full hyphen endpoints survive npm expansion verbatim except for a
+        // prerelease on the right. The final comparator grammar is stricter.
+        if full_lower && !self.comparator.is_match(&lower) {
+            return None;
+        }
+        let right = captures.get(7)?.as_str();
+        if full_numeric_version(captures, 8)
+            && captures.get(11).is_none()
+            && !self.comparator.is_match(&format!("<={right}"))
+        {
+            return None;
+        }
+        let left = left.trim_start_matches(['v', '=', ' ']);
+        if ambiguous_left_endpoint(left) {
+            return None;
+        }
+        let right = right.trim_start_matches(['v', '=', ' ']);
+        Some((
+            format!("{left} - {right}"),
+            full_lower && retained_zero_lower(&lower),
+        ))
+    }
+
+    fn comparators(&self, branch: &str) -> Option<(String, bool)> {
+        let branch = self.comparator_trim.replace_all(branch, "${1}${2}${3}");
+        let branch = self.tilde_trim.replace_all(&branch, "${1}~");
+        let branch = self.caret_trim.replace_all(&branch, "${1}^");
+        let mut comparators = Vec::new();
+        let mut keep_zero = false;
+        for token in branch.split(' ').filter(|token| !token.is_empty()) {
+            // Validate every token before removing the npm version prefix.
+            if !self.tilde.is_match(token) && !self.caret.is_match(token) {
+                let captures = self.xrange.captures(token)?;
+                if full_numeric_version(&captures, 2) {
+                    if !self.comparator.is_match(token) {
+                        return None;
+                    }
+                    keep_zero |= retained_zero_lower(token);
+                }
+            }
+            let operator = ["~>", ">=", "<=", "~", "^", ">", "<", "="]
+                .into_iter()
+                .find(|operator| token.starts_with(operator))
+                .unwrap_or("");
+            let version = token[operator.len()..].trim_start_matches(['v', '=']);
+            comparators.push(format!("{operator}{version}"));
+        }
+        Some((comparators.join(" "), keep_zero))
+    }
+
+    fn alternative(&self, branch: &str) -> Option<NpmAlternative> {
+        let branch = npm_strip_build(branch.trim_matches(' '));
+        let (normalized, retained_zero_lower) = match self.hyphen.captures(&branch) {
+            Some(captures) => self.hyphen_range(&captures)?,
+            None => self.comparators(&branch)?,
+        };
+        Some(NpmAlternative {
+            range: js_semver::Range::parse(&normalized).ok()?,
+            retained_zero_lower,
+        })
+    }
+}
+
 impl NpmRange {
     fn parse(input: &str) -> Option<Self> {
         if input.len() > 256 {
@@ -134,113 +220,9 @@ impl NpmRange {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        let mut alternatives = Vec::new();
-        for branch in normalized.split("||") {
-            let branch = npm_strip_build(branch.trim_matches(' '));
-            if let Some(captures) = patterns.hyphen.captures(&branch) {
-                // Full hyphen endpoints survive npm expansion verbatim except
-                // for a prerelease on the right. The final comparator parser is
-                // stricter than the original partial-version pattern.
-                let numeric = |n: usize| {
-                    captures
-                        .get(n)
-                        .is_some_and(|m| m.as_str().bytes().all(|b| b.is_ascii_digit()))
-                };
-                if numeric(2)
-                    && numeric(3)
-                    && numeric(4)
-                    && !patterns
-                        .comparator
-                        .is_match(&format!(">={}", captures.get(1)?.as_str()))
-                {
-                    return None;
-                }
-                if numeric(8)
-                    && numeric(9)
-                    && numeric(10)
-                    && captures.get(11).is_none()
-                    && !patterns
-                        .comparator
-                        .is_match(&format!("<={}", captures.get(7)?.as_str()))
-                {
-                    return None;
-                }
-                let left = captures
-                    .get(1)?
-                    .as_str()
-                    .trim_start_matches(['v', '=', ' ']);
-                let base = left.split(['-', '+']).next()?;
-                let mut wildcard = false;
-                for part in base.split('.') {
-                    if matches!(part, "x" | "X" | "*") {
-                        wildcard = true;
-                    } else if wildcard
-                        && !part.is_empty()
-                        && part.bytes().all(|b| b.is_ascii_digit())
-                    {
-                        return None;
-                    }
-                }
-                let right = captures
-                    .get(7)?
-                    .as_str()
-                    .trim_start_matches(['v', '=', ' ']);
-                let keep_zero = numeric(2)
-                    && numeric(3)
-                    && numeric(4)
-                    && retained_zero_lower(&format!(">={}", captures.get(1)?.as_str()));
-                alternatives.push((format!("{left} - {right}"), keep_zero));
-                continue;
-            }
-            let branch = patterns
-                .comparator_trim
-                .replace_all(&branch, "${1}${2}${3}");
-            let branch = patterns.tilde_trim.replace_all(&branch, "${1}~");
-            let branch = patterns.caret_trim.replace_all(&branch, "${1}^");
-            // The evaluator accepts extra operator prefixes. Require npm's
-            // anchored grammar for every comparator before passing it onward.
-            let mut comparators = Vec::new();
-            let mut keep_zero = false;
-            for token in branch.split(' ').filter(|token| !token.is_empty()) {
-                if !patterns.tilde.is_match(token) && !patterns.caret.is_match(token) {
-                    let captures = patterns.xrange.captures(token)?;
-                    // A full numeric x-range is not expanded by npm and must
-                    // pass the stricter final Comparator grammar unchanged.
-                    let numeric = |n: usize| {
-                        captures
-                            .get(n)
-                            .is_some_and(|m| m.as_str().bytes().all(|b| b.is_ascii_digit()))
-                    };
-                    if numeric(2)
-                        && numeric(3)
-                        && numeric(4)
-                        && !patterns.comparator.is_match(token)
-                    {
-                        return None;
-                    }
-                    if numeric(2) && numeric(3) && numeric(4) {
-                        keep_zero |= retained_zero_lower(token);
-                    }
-                }
-                // npm accepts any v/= version prefix; remove it after grammar
-                // validation so the evaluator sees an equivalent partial version.
-                let operator = ["~>", ">=", "<=", "~", "^", ">", "<", "="]
-                    .into_iter()
-                    .find(|operator| token.starts_with(operator))
-                    .unwrap_or("");
-                let version = token[operator.len()..].trim_start_matches(['v', '=']);
-                comparators.push(format!("{operator}{version}"));
-            }
-            alternatives.push((comparators.join(" "), keep_zero));
-        }
-        let mut ranges = alternatives
-            .iter()
-            .map(|(branch, keep_zero)| {
-                Some(NpmAlternative {
-                    range: js_semver::Range::parse(branch).ok()?,
-                    retained_zero_lower: *keep_zero,
-                })
-            })
+        let mut ranges = normalized
+            .split("||")
+            .map(|branch| patterns.alternative(branch))
             .collect::<Option<Vec<_>>>()?;
         // npm collapses an OR with an unconstrained branch to that branch,
         // including its default exclusion of prerelease versions.
@@ -331,92 +313,130 @@ fn npm_name(s: &str) -> bool {
         }
 }
 
+fn valid_identifier(id: &str, max_len: usize) -> bool {
+    !id.is_empty()
+        && id.len() <= max_len
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+fn valid_manifest(path: &str, filename: &str) -> bool {
+    path.len() <= 512
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.rsplit('/').next() == Some(filename)
+        && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
+}
+
+impl Constraint {
+    fn parse(
+        ecosystem: &str,
+        block: Option<String>,
+        pin: Option<String>,
+        defer: Option<String>,
+    ) -> Result<Self, ConfigError> {
+        match (ecosystem, block, pin, defer) {
+            ("python", Some(s), None, None) if !s.trim().is_empty() => s
+                .parse()
+                .map(Self::PythonRange)
+                .map_err(|_| ConfigError::Exception),
+            ("python", None, Some(s), None) => s
+                .parse()
+                .map(Self::PythonPin)
+                .map_err(|_| ConfigError::Exception),
+            ("npm", Some(s), None, None) if !s.trim().is_empty() => NpmRange::parse(&s)
+                .map(Self::NpmRange)
+                .ok_or(ConfigError::Exception),
+            ("npm", None, Some(s), None) => {
+                node_semver::Version::parse(&s).map_err(|_| ConfigError::Exception)?;
+                Ok(Self::NpmPin(s))
+            }
+            (_, None, None, Some(id)) if valid_identifier(&id, 128) => Ok(Self::Defer(id)),
+            _ => Err(ConfigError::Exception),
+        }
+    }
+}
+
+impl RawRule {
+    fn validate_metadata(&self, id: &str) -> Result<(), ConfigError> {
+        if !valid_identifier(id, 80)
+            || self.reason.trim().is_empty()
+            || self.reason.len() > 512
+            || self.reason.chars().any(char::is_control)
+        {
+            return Err(ConfigError::Exception);
+        }
+        let filename = match self.ecosystem.as_str() {
+            "python" => "pyproject.toml",
+            "npm" => "package.json",
+            _ => return Err(ConfigError::Exception),
+        };
+        if let Some(path) = &self.manifest
+            && !valid_manifest(path, filename)
+        {
+            return Err(ConfigError::Exception);
+        }
+        Ok(())
+    }
+
+    fn validate(self, id: String) -> Result<PackageException, ConfigError> {
+        self.validate_metadata(&id)?;
+        let package = match self.ecosystem.as_str() {
+            "python" => self
+                .package
+                .parse::<pep508_rs::PackageName>()
+                .map_err(|_| ConfigError::Exception)?
+                .to_string(),
+            "npm" if npm_name(&self.package) => self.package,
+            _ => return Err(ConfigError::Exception),
+        };
+        let constraint = Constraint::parse(&self.ecosystem, self.block, self.pin, self.defer)?;
+        let expires = self
+            .expires
+            .map(|s| s.parse::<Timestamp>())
+            .transpose()
+            .map_err(|_| ConfigError::Exception)?;
+        Ok(PackageException {
+            id,
+            reason: self.reason,
+            expires,
+            ecosystem: self.ecosystem,
+            package,
+            manifest: self.manifest,
+            constraint,
+        })
+    }
+}
+
 pub(crate) fn validate(
     raw: BTreeMap<String, RawRule>,
 ) -> Result<Vec<PackageException>, ConfigError> {
-    let invalid = || ConfigError::Exception;
     raw.into_iter()
-        .map(|(id, r)| {
-            if id.is_empty()
-                || id.len() > 80
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                || r.reason.trim().is_empty()
-                || r.reason.len() > 512
-                || r.reason.chars().any(char::is_control)
-            {
-                return Err(invalid());
-            }
-            let filename = match r.ecosystem.as_str() {
-                "python" => "pyproject.toml",
-                "npm" => "package.json",
-                _ => return Err(invalid()),
-            };
-            if let Some(m) = &r.manifest
-                && (m.len() > 512
-                    || m.contains(['\\', ':'])
-                    || m.chars().any(char::is_control)
-                    || m.rsplit('/').next() != Some(filename)
-                    || m.split('/').any(|s| matches!(s, "" | "." | "..")))
-            {
-                return Err(invalid());
-            }
-            let package = match r.ecosystem.as_str() {
-                "python" => r
-                    .package
-                    .parse::<pep508_rs::PackageName>()
-                    .map_err(|_| invalid())?
-                    .to_string(),
-                "npm" if npm_name(&r.package) => r.package,
-                _ => return Err(invalid()),
-            };
-            let constraint = match (r.ecosystem.as_str(), r.block, r.pin, r.defer) {
-                ("python", Some(s), None, None) if !s.trim().is_empty() => {
-                    Constraint::PythonRange(s.parse().map_err(|_| invalid())?)
-                }
-                ("python", None, Some(s), None) => {
-                    Constraint::PythonPin(s.parse().map_err(|_| invalid())?)
-                }
-                ("npm", Some(s), None, None) if !s.trim().is_empty() => {
-                    Constraint::NpmRange(NpmRange::parse(&s).ok_or_else(invalid)?)
-                }
-                ("npm", None, Some(s), None) => {
-                    node_semver::Version::parse(&s).map_err(|_| invalid())?;
-                    Constraint::NpmPin(s)
-                }
-                (_, None, None, Some(id))
-                    if !id.is_empty()
-                        && id.len() <= 128
-                        && id
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) =>
-                {
-                    Constraint::Defer(id)
-                }
-                _ => return Err(invalid()),
-            };
-            let expires = r
-                .expires
-                .map(|s| s.parse::<Timestamp>())
-                .transpose()
-                .map_err(|_| invalid())?;
-            Ok(PackageException {
-                id,
-                reason: r.reason,
-                expires,
-                ecosystem: r.ecosystem,
-                package,
-                manifest: r.manifest,
-                constraint,
-            })
-        })
+        .map(|(id, rule)| rule.validate(id))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use crate::Config;
+    #[test]
+    fn exception_and_advisory_ids_have_distinct_bounds() {
+        let config = |id: &str, advisory: &str, manifest: &str| {
+            Config::parse(&format!(
+                "version: 1\nexceptions:\n  '{id}':\n    ecosystem: npm\n    package: '@org/lib'\n    manifest: '{manifest}'\n    reason: Pending upgrade\n    defer: '{advisory}'"
+            ))
+        };
+        let id = "a".repeat(80);
+        let advisory = "b".repeat(128);
+        let manifest = "apps/ui/package.json";
+        assert!(config(&id, &advisory, manifest).is_ok());
+        assert!(config(&format!("{id}x"), &advisory, manifest).is_err());
+        assert!(config(&id, &format!("{advisory}x"), manifest).is_err());
+        assert!(config(&id, &advisory, "apps/ui/pyproject.toml").is_err());
+        assert!(config(&id, &advisory, "apps/../package.json").is_err());
+    }
+
     #[test]
     fn validates_constraints_and_preserves_python_semantics()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -452,6 +472,19 @@ mod tests {
 #[allow(clippy::unwrap_used)]
 mod npm_range_tests {
     use super::NpmRange;
+    #[test]
+    fn a_wildcard_union_still_checks_every_branch() {
+        for invalid in ["1.x.3 - 2", "1.2.3 - ==2.3.4", ">=vv1.2.3"] {
+            assert!(
+                NpmRange::parse(&format!("* || {invalid}")).is_none(),
+                "{invalid}"
+            );
+        }
+        let range = NpmRange::parse("v0.0.0 - 1.0.0 || >=2.0.0-beta.1 <2.0.0").unwrap();
+        assert!(range.matches("2.0.0-beta.2"));
+        assert!(!range.matches("0.0.0-alpha"));
+    }
+
     #[test]
     fn npm_ranges_match_comparators_unions_hyphens_and_prereleases() {
         for (range, version, expected) in [
