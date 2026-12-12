@@ -1,39 +1,45 @@
 {
   "schema": 1,
-  "producer": "374cd9c43636af7a4529e57a9915da025d96cf49",
+  "producer": "3424699763853243c2f6ebed667087692a603629",
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "b0328335f325d2ffc7c7258a2e5d1cda0e9c5a57",
-  "source": "483e980fee2124646a9852ac131d10d00805cc69",
-  "previousVersion": "0.3.0",
+  "baseline": "5e47b9d27b17e4c0b37535421e1e144e85c914b4",
+  "source": "540b1de1112060395ee1e21496c3a170fb077aa1",
+  "previousVersion": "0.4.0",
   "changes": [
     {
-      "number": 89,
-      "title": "ci(release): pin Rolling Release v0.10.1",
+      "number": 92,
+      "title": "chore(ci): pin reusable workflows to sha",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 90,
-      "title": "feat(azure): support scheduled advisory preparation",
+      "number": 96,
+      "title": "fix(deps): update serde_json to 1.0.157",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 104,
+      "title": "ci(release): classify protected pushes with Rolling Release v0.10.2",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.4.0",
+  "version": "0.4.1",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "9ebcbabbf5c0fee8bc1d91607d2093bb66f4a5b572eab3d8c6450b435dae518d"
+      "sha256": "a84f50f9e5f076c0051d675644a8ce90d738a7834d5fd45722fd0c7b95b6af1b"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "2835a59e3ddcb410d6ea568da946940a9acdc0589a6d185d985e27de9421a1d7"
+      "sha256": "d237174294e0134f1188b57c5bae4af39b8c644a4038f8a38872a700e3628b85"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "77209c10c976d756f2d291add34f51722b45025f02a45f01ad4180390824a528"
+      "sha256": "6fde70735bf40f65a0fab777f270d35a9871eb4dd8b6a78117b4ae05543f6f1c"
     }
   ]
 }
