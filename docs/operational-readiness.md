@@ -27,6 +27,12 @@ A project-scoped build service ran [integration candidate 44b9eb4](https://githu
 
 Azure fixture runs 38 and 39 used the same revision with publication disabled. Caching the release executable by exact revision, OS image and architecture reduced job time from 206.27 to 21.89 seconds. Both binaries had identical SHA-256 digests. Dedicated runner policies should restrict cache writers and verify the restored executable against a trusted digest before exposing provider credentials.
 
+## Hosted monitoring and review evidence
+
+The [v0.5.1 image](https://github.com/lhajoosten/upkeep-bot/actions/runs/48959052058) was published at `ghcr.io/lhajoosten/upkeep-bot@sha256:ef1710ace2cd60d3883d3a7370948bd7a4d52d2579933133ee3c7b87502cc205`. Azure run 49 tried this digest anonymously and received an authorization error. A second job downloaded the monitoring artifact and confirmed the failure at the pull stage. Run 50 built the Dockerfile at the same release revision (7aa673f) on a hosted agent. A separate job verified the source, target, report-only mode and `updates_available` result for a semver fixture. Authenticated GHCR access from Azure and cross-repository template resolution remain unverified. See [private pulls](monitoring.md#private-container-pulls).
+
+Run 47 exercised the missing-token Foundry fallback with two groups of 30 npm updates. Both full renderings matched the default output byte for byte. Run 48 used [release matching](pr-context.md#match-public-npm-releases-offline) with a snapshot of 1,346 release records from 47 public repositories. Azure draft readback matched all 16 frontend and 17 backend links in the plan. Both replays preserved the draft IDs and source heads. Neither job invoked a model.
+
 ## Reproducing the workload checks
 
 Run the [offline npm sweep](npm-scale.md) and the Python equivalent on Linux after a locked release build.
