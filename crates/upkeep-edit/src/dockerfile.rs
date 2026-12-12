@@ -174,14 +174,29 @@ fn package<'a>(
         verify_install(&lines[index + 1..], name)?;
         return Ok(arg.value);
     }
-    let args = lines
+    literal_pin(lines, name, from)
+}
+
+fn literal_pin<'a>(
+    lines: &[Instruction<'a>],
+    name: &str,
+    from: &str,
+) -> Result<&'a str, EditError> {
+    let mut matched = None;
+    for run in lines
         .iter()
         .skip_while(|i| !i.is("FROM"))
-        .filter(|i| i.is("RUN"))
-        .filter_map(|i| install(i.value))
-        .flatten();
-    let token = unique(args.filter(|v| v.split('=').next() == Some(name)))?;
-    (token == from).then_some(token).ok_or(EditError::Stale)
+        .filter(|i| i.is("RUN") && i.value.contains(name))
+    {
+        // A shell expression may hide a second pin. Do not silently skip it.
+        let args = install(run.value).ok_or(EditError::Invalid)?;
+        for token in args.filter(|v| v.split('=').next() == Some(name)) {
+            if token != from || matched.replace(token).is_some() {
+                return Err(EditError::Stale);
+            }
+        }
+    }
+    matched.ok_or(EditError::Stale)
 }
 
 fn install(command: &str) -> Option<impl Iterator<Item = &str>> {

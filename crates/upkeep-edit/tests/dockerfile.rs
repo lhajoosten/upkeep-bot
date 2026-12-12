@@ -112,3 +112,16 @@ fn edits_simple_installs_and_rejects_shell_fragments() -> Result<(), EditError> 
     }
     Ok(())
 }
+
+#[test]
+fn rejects_partial_edits_when_another_install_is_ambiguous() {
+    for command in [
+        "apk add zlib=1 && echo done",
+        "apt-get install 'zlib=1'",
+        "apt-get -y install zlib=1",
+        "apk add zlib=1; echo done",
+    ] {
+        let source = format!("FROM base\nRUN apk add zlib=1\nRUN {command}\n");
+        assert!(update_dockerfile(&source, "zlib=1", "zlib=2").is_err());
+    }
+}
