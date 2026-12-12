@@ -1,0 +1,422 @@
+//! Prepare a single workspace pin. The resolver can export only pnpm-lock.yaml.
+use super::{Edit, changed_owner, load, select};
+use crate::{
+    Failure, delivery_files, digest,
+    plan::revision,
+    pr_context::{self, FileEvidence, Member, Prepared},
+    prepare, resolver,
+};
+use cap_std::{ambient_authority, fs::Dir};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+use upkeep_core::{Dependency, Ecosystem, planning::npm_update};
+use upkeep_managers::{PnpmDependency, PnpmInventory};
+
+const LOCK: &str = "pnpm-lock.yaml";
+const WORKSPACE: &str = "pnpm-workspace.yaml";
+
+#[derive(clap::Args)]
+pub(crate) struct Prepare {
+    #[command(flatten)]
+    edit: Edit,
+    /// Unmodified output of pnpm-inventory for the reviewed workspace.
+    #[arg(long)]
+    inventory: PathBuf,
+    /// Full reviewed Git commit ID.
+    #[arg(long)]
+    base: String,
+    /// Local immutable Linux Docker image ID containing pnpm 12.29.0.
+    #[arg(long)]
+    resolver_image: String,
+    /// External seed directory with store/ and cache/ from pnpm store add.
+    #[arg(long)]
+    resolver_cache: PathBuf,
+    /// New patch file outside the repository. The preparation report goes to stdout.
+    #[arg(long)]
+    output: PathBuf,
+}
+
+fn fail(message: &str) -> Failure {
+    Failure::new(5, message)
+}
+
+pub(crate) fn prepare_workspace(args: Prepare) -> Result<(), Failure> {
+    let checkout = args
+        .edit
+        .path
+        .canonicalize()
+        .map_err(|_| fail("cannot access workspace"))?;
+    let (parent, output, cache) =
+        prepare::preparation_paths(&args.output, &args.resolver_cache, &checkout)?;
+    let before = args.reviewed(&checkout)?;
+    let temp = tempfile::tempdir().map_err(|_| fail("cannot stage pnpm workspace"))?;
+    let mut report = resolve(&args, &before, &checkout, &cache, temp.path())?;
+    if args.reviewed(&checkout)?.input_sha256 != before.input_sha256 {
+        return Err(fail("workspace changed during preparation"));
+    }
+    let patch = prepare::publish_patch(temp.path(), &parent, &output)?;
+    report.patch_sha256 = crate::digest_bytes(&patch);
+    serde_json::to_writer_pretty(io::stdout().lock(), &report)
+        .map_err(|_| fail("cannot write pnpm preparation evidence"))
+}
+
+impl Prepare {
+    fn reviewed(&self, checkout: &Path) -> Result<PnpmInventory, Failure> {
+        if revision(checkout).as_deref() != Some(&self.base) {
+            return Err(fail("pnpm preparation requires the reviewed Git revision"));
+        }
+        let inventory = load(checkout)?;
+        let bytes = serde_json::to_vec_pretty(&inventory)
+            .map_err(|_| fail("cannot serialize inventory"))?;
+        if inventory.input_sha256.len() > 512
+            || bytes != pr_context::read(&self.inventory, 32 * 1024 * 1024)?
+        {
+            return Err(fail(
+                "expected a matching pnpm inventory with at most 512 inputs",
+            ));
+        }
+        reject_hooks(checkout, &inventory)?;
+        Ok(inventory)
+    }
+
+    fn report(
+        &self,
+        before: &PnpmInventory,
+        owner: &str,
+        dep: &PnpmDependency,
+    ) -> Result<Prepared, Failure> {
+        let files = before
+            .input_sha256
+            .iter()
+            .map(|(path, hash)| {
+                (
+                    PathBuf::from(path),
+                    FileEvidence {
+                        before: hash.clone(),
+                        after: hash.clone(),
+                        content: None,
+                    },
+                )
+            })
+            .collect();
+        let declaration = Dependency {
+            manifest: owner.into(),
+            ecosystem: Ecosystem::Npm,
+            name: dep.name.clone(),
+            requirement: self.edit.from.clone(),
+            constraint: Some(self.edit.from.clone()),
+            group: dep
+                .catalog
+                .as_ref()
+                .map_or_else(|| dep.group.clone(), |name| format!("catalog:{name}")),
+        };
+        let member = Member {
+            declaration,
+            category: category(&self.edit)?,
+            baseline: self.edit.from.clone(),
+            target: self.edit.to.clone(),
+            release_notes: None,
+            lockfile: LOCK.into(),
+            lockfile_only: false,
+        };
+        Ok(Prepared {
+            files,
+            updates: vec![member],
+            schema_version: 1,
+            base_revision: self.base.clone(),
+            resolver_image: self.resolver_image.clone(),
+            patch_sha256: String::new(),
+            update_group: None,
+            security: None,
+        })
+    }
+}
+
+fn category(edit: &Edit) -> Result<String, Failure> {
+    let parse = |s: &str| node_semver::Version::parse(s).map_err(|_| fail("invalid npm version"));
+    let kind = npm_update(&parse(&edit.from)?, &parse(&edit.to)?)
+        .ok_or_else(|| fail("target must advance the npm version"))?;
+    Ok(format!("{kind:?}").to_ascii_lowercase())
+}
+
+fn reject_hooks(checkout: &Path, inventory: &PnpmInventory) -> Result<(), Failure> {
+    let dir = Dir::open_ambient_dir(checkout, ambient_authority())
+        .map_err(|_| fail("cannot inspect workspace"))?;
+    let parents: BTreeSet<_> = inventory
+        .manifests
+        .iter()
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
+        .collect();
+    for parent in parents {
+        for hook in [
+            ".pnpmfile.cjs",
+            ".pnpmfile.mjs",
+            ".pnpmfile.js",
+            "pnpmfile.js",
+            ".npmrc",
+        ] {
+            match dir.symlink_metadata(parent.join(hook)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                _ => return Err(fail("unsupported pnpm hook or registry configuration")),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve(
+    args: &Prepare,
+    before: &PnpmInventory,
+    checkout: &Path,
+    cache: &Path,
+    scratch: &Path,
+) -> Result<Prepared, Failure> {
+    let dep = select(before, &args.edit)?;
+    let (owner, updated) = changed_owner(&args.edit, before, dep)?;
+    let mut report = args.report(before, owner, dep)?;
+    let work = scratch.join("b");
+    stage(&report, checkout, scratch)?;
+    fs::write(work.join(owner), &updated).map_err(|_| fail("cannot stage pnpm edit"))?;
+    let lock = work.join(LOCK);
+    resolver::pnpm(&work, cache, &args.resolver_image, &lock)?;
+    let after = load(&work)?;
+    check_resolution(before, &after, dep, &args.edit.to)?;
+    bind_changes(&mut report, &after, owner, &updated)?;
+    Ok(report)
+}
+
+fn stage(report: &Prepared, checkout: &Path, scratch: &Path) -> Result<(), Failure> {
+    let mut total = 0;
+    for path in report.files.keys() {
+        let data = delivery_files::base_blob(checkout, report, path, &mut total)?;
+        if path.ends_with("package.json") {
+            check_manifest(path, &data)?;
+        }
+        for side in ["a", "b"] {
+            let file = scratch.join(side).join(path);
+            let dir = file
+                .parent()
+                .ok_or_else(|| fail("invalid pnpm input path"))?;
+            fs::create_dir_all(dir)
+                .and_then(|()| fs::write(file, &data))
+                .map_err(|_| fail("cannot stage pnpm workspace inputs"))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_manifest(path: &Path, data: &[u8]) -> Result<(), Failure> {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(data).map_err(|_| fail("invalid pnpm manifest"))?;
+    let pin = manifest.get("packageManager");
+    let valid = if path == Path::new("package.json") {
+        pin.and_then(|v| v.as_str()) == Some("pnpm@12.29.0")
+    } else {
+        pin.is_none()
+    };
+    if !valid || manifest.get("devEngines").is_some() {
+        return Err(fail(
+            "require a single root packageManager pin to pnpm@12.29.0 and no devEngines",
+        ));
+    }
+    Ok(())
+}
+
+fn check_resolution(
+    before: &PnpmInventory,
+    after: &PnpmInventory,
+    selected: &PnpmDependency,
+    target: &str,
+) -> Result<(), Failure> {
+    if before.manifests != after.manifests || before.dependencies.len() != after.dependencies.len()
+    {
+        return Err(fail("pnpm importer set changed"));
+    }
+    for (original, resolved) in before.dependencies.iter().zip(&after.dependencies) {
+        let mut expected = original.clone();
+        let shared = selected.catalog.is_some()
+            && original.catalog == selected.catalog
+            && original.name == selected.name;
+        if original == selected || shared {
+            expected.version = target.into();
+            expected.constraint = target.into();
+            if !shared {
+                expected.requirement = target.into();
+            }
+        }
+        if expected != *resolved {
+            return Err(fail("unexpected pnpm importer resolution"));
+        }
+    }
+    Ok(())
+}
+
+fn bind_changes(
+    report: &mut Prepared,
+    after: &PnpmInventory,
+    owner: &str,
+    updated: &str,
+) -> Result<(), Failure> {
+    if after.input_sha256.get(owner) != Some(&digest(updated)) {
+        return Err(fail("resolver changed the prepared owner"));
+    }
+    for (name, hash) in &after.input_sha256 {
+        let file = report
+            .files
+            .get_mut(Path::new(name))
+            .ok_or_else(|| fail("unexpected pnpm input"))?;
+        file.after.clone_from(hash);
+    }
+    let [member] = &report.updates[..] else {
+        return Err(fail("expected a single pnpm update"));
+    };
+    delivery_paths(report, member)?;
+    Ok(())
+}
+
+/// Require Git verification for every importer, with changes only to the owner and shared lock.
+pub(crate) fn delivery_paths(
+    report: &Prepared,
+    member: &Member,
+) -> Result<BTreeSet<PathBuf>, Failure> {
+    let owner = &member.declaration.manifest;
+    let paths: BTreeSet<_> = report.files.keys().cloned().collect();
+    if member.declaration.ecosystem != Ecosystem::Npm
+        || member.lockfile_only
+        || report.update_group.is_some()
+        || !resolver::valid_image_id(&report.resolver_image)
+        || !valid_owner(member)
+        || !paths.contains(owner)
+        || paths.len() > 512
+        || ![LOCK, WORKSPACE, "package.json"]
+            .iter()
+            .all(|p| paths.contains(Path::new(p)))
+    {
+        return Err(fail("invalid pnpm preparation evidence"));
+    }
+    validate_edits(report, owner)?;
+    Ok(paths)
+}
+
+fn valid_owner(member: &Member) -> bool {
+    let owner = &member.declaration.manifest;
+    if member.declaration.group.starts_with("catalog:") {
+        owner == Path::new(WORKSPACE)
+    } else {
+        owner.ends_with("package.json")
+    }
+}
+
+fn validate_edits(report: &Prepared, owner: &Path) -> Result<(), Failure> {
+    for (path, file) in &report.files {
+        let changed = path == owner || path == Path::new(LOCK);
+        if file.content.is_some()
+            || changed != (file.before != file.after)
+            || !(path == Path::new(LOCK)
+                || path == Path::new(WORKSPACE)
+                || path.ends_with("package.json"))
+        {
+            return Err(fail("unexpected pnpm file or edit"));
+        }
+    }
+    Ok(())
+}
+
+/// Re-read the patched workspace including unchanged importers before Azure delivery.
+pub(crate) fn verify_delivery(
+    work: &Path,
+    report: &Prepared,
+    member: &Member,
+) -> Result<(), Failure> {
+    let inventory = load(work)?;
+    if inventory.input_sha256.len() != report.files.len()
+        || inventory.input_sha256.iter().any(|(path, hash)| {
+            report
+                .files
+                .get(Path::new(path))
+                .is_none_or(|file| file.after != *hash)
+        })
+    {
+        return Err(fail("pnpm importer evidence differs from the patch"));
+    }
+    let update = &member.declaration;
+    let matches = inventory.dependencies.iter().any(|dep| {
+        let same_owner = match &dep.catalog {
+            Some(name) => update.group == format!("catalog:{name}"),
+            None => update.group == dep.group && update.manifest == Path::new(&dep.manifest),
+        };
+        same_owner
+            && dep.name == update.name
+            && dep.workspace.is_none()
+            && dep.constraint == member.target
+            && dep.version == member.target
+    });
+    if !matches {
+        return Err(fail("pnpm target differs from the patch"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_drift_in_one_shared_consumer_or_an_unrelated_importer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/pnpm");
+        let before = upkeep_managers::pnpm_inventory(&path)?;
+        let mut after = upkeep_managers::pnpm_inventory(&path)?;
+        let selected = before
+            .dependencies
+            .iter()
+            .find(|dep| dep.name == "semver")
+            .ok_or("missing shared pin")?;
+        for dep in after
+            .dependencies
+            .iter_mut()
+            .filter(|dep| dep.name == "semver")
+        {
+            dep.version = "7.7.2".into();
+            dep.constraint = "7.7.2".into();
+        }
+        let verified =
+            |inventory: &PnpmInventory| check_resolution(&before, inventory, selected, "7.7.2");
+        assert!(verified(&after).is_ok());
+        let index = after
+            .dependencies
+            .iter()
+            .position(|dep| dep.name == "semver" && dep.manifest != selected.manifest)
+            .ok_or("missing consumer")?;
+        after.dependencies[index].version = "7.7.1".into();
+        assert!(verified(&after).is_err());
+        after.dependencies[index].version = "7.7.2".into();
+        let other = after
+            .dependencies
+            .iter_mut()
+            .find(|dep| dep.name == "ms")
+            .ok_or("missing direct pin")?;
+        other.version = "2.1.3".into();
+        assert!(verified(&after).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn require_one_approved_root_toolchain() {
+        let root = Path::new("package.json");
+        let pin = br#"{"packageManager":"pnpm@12.29.0"}"#;
+        assert!(check_manifest(root, pin).is_ok());
+        assert!(check_manifest(root, br#"{"packageManager":"pnpm@latest"}"#).is_err());
+        assert!(
+            check_manifest(
+                root,
+                br#"{"packageManager":"pnpm@12.29.0","devEngines":{}}"#
+            )
+            .is_err()
+        );
+        assert!(check_manifest(Path::new("apps/web/package.json"), pin).is_err());
+    }
+}

@@ -10,6 +10,10 @@ fn release(tag: &str) -> Value {
 }
 
 fn notes(metadata: Value, releases: Vec<Value>, private: bool) -> Value {
+    replay(metadata, json!(releases), private)
+}
+
+fn replay(metadata: Value, snapshot: Value, private: bool) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(
@@ -27,7 +31,7 @@ fn notes(metadata: Value, releases: Vec<Value>, private: bool) -> Value {
     } else {
         "npm"
     };
-    fs::write(root.join("snapshot"), json!(releases).to_string()).unwrap();
+    fs::write(root.join("snapshot"), snapshot.to_string()).unwrap();
     let catalog = json!({(feed):{"widget":{"name":"widget","versions":{"1.0.1":metadata},"time":{"1.0.1":"2020-01-01T00:00:00Z"}}}});
     let result = cargo_bin_cmd!("upkeep")
         .current_dir(root)
@@ -96,4 +100,120 @@ fn untrusted_and_mismatched_metadata_cannot_supply_a_link() {
             Value::Null
         );
     }
+}
+
+#[test]
+fn scoped_offline_cache_replays_only_named_sources_and_exact_member_headings() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("evidence.json");
+    let sha = "b".repeat(40);
+    let source = "acme/widget/packages/widget/CHANGELOG.md";
+    let recorded = json!({
+        "schema_version":1, "unavailable":[], "rate_limited":false,
+        "sources":{
+            "other/upstream":{"commit":null,"entries":["v1.0.1"],"rejected":0},
+            (source):{"commit":sha,"entries":["widget@1.0.1"],"rejected":0}
+        }
+    });
+    fs::write(&cache, recorded.to_string()).unwrap();
+    let result = cargo_bin_cmd!("upkeep")
+        .args([
+            "collect-releases",
+            "--changelog",
+            source,
+            "--offline",
+            "--cache",
+        ])
+        .arg(&cache)
+        .assert()
+        .success();
+    let snapshot: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(snapshot["sources"].as_object().unwrap().len(), 1);
+    let meta = json!({"repository":{"url":"git+https://github.com/acme/widget.git","directory":"packages/widget"}});
+    assert_eq!(
+        replay(meta.clone(), snapshot.clone(), false),
+        format!("https://github.com/acme/widget/blob/{sha}/packages/widget/CHANGELOG.md")
+    );
+    assert_eq!(replay(meta.clone(), snapshot.clone(), true), Value::Null);
+    let mut plain = snapshot.clone();
+    plain["sources"][source]["entries"] = json!(["v1.0.1"]);
+    assert_eq!(replay(meta.clone(), plain, false), Value::Null);
+    let mut wrong = meta.clone();
+    wrong["repository"]["directory"] = json!("packages/other");
+    assert_eq!(replay(wrong, snapshot.clone(), false), Value::Null);
+    let mut ambiguous = snapshot;
+    ambiguous["sources"]["acme/widget"] =
+        json!({"commit":null,"entries":["v1.0.1","1.0.1"],"rejected":0});
+    ambiguous["sources"]["acme/widget/CHANGELOG.md"] =
+        json!({"commit":sha,"entries":["1.0.1"],"rejected":0});
+    assert_eq!(
+        replay(
+            json!({"repository":"https://github.com/acme/widget"}),
+            ambiguous,
+            false
+        ),
+        Value::Null
+    );
+}
+
+#[test]
+fn missing_cache_entries_are_partial_and_unsafe_input_is_not_reflected() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("evidence.json");
+    fs::write(
+        &cache,
+        json!({"schema_version":1,"sources":{},"unavailable":[],"rate_limited":false}).to_string(),
+    )
+    .unwrap();
+    let result = cargo_bin_cmd!("upkeep")
+        .args([
+            "collect-releases",
+            "--repository",
+            "owner/missing",
+            "--offline",
+            "--cache",
+        ])
+        .arg(&cache)
+        .assert()
+        .code(4);
+    let snapshot: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(snapshot["unavailable"], json!(["owner/missing"]));
+    let invalid = cargo_bin_cmd!("upkeep")
+        .args([
+            "collect-releases",
+            "--repository",
+            "https://secret@github.com/owner/repo",
+        ])
+        .assert()
+        .code(4);
+    assert!(invalid.get_output().stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&invalid.get_output().stderr).contains("secret"));
+}
+
+#[test]
+fn legacy_recordings_import_offline_without_following_external_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("legacy.json");
+    let mut other = release("1.0.2");
+    other["html_url"] = json!("https://secret@github.com/acme/widget/releases/tag/1.0.2");
+    fs::write(&cache, json!([release("v1.0.1"), other]).to_string()).unwrap();
+    let result = cargo_bin_cmd!("upkeep")
+        .args([
+            "collect-releases",
+            "--repository",
+            "acme/widget",
+            "--offline",
+            "--cache",
+        ])
+        .arg(&cache)
+        .assert()
+        .success();
+    let snapshot: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        snapshot["sources"]["acme/widget"]["entries"],
+        json!(["v1.0.1"])
+    );
+    assert!(!snapshot.to_string().contains("secret"));
+    let meta = json!({"repository":"https://github.com/acme/widget"});
+    assert_eq!(replay(meta, snapshot, false), release("v1.0.1")["html_url"]);
 }

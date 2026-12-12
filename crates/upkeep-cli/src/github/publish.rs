@@ -1,5 +1,6 @@
 //! Create-only publication. Occupied refs require independently verifiable PR provenance.
 use super::{Failure, Remote, Target, sha};
+use crate::branch_handoff::{self, Handoff};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -96,6 +97,7 @@ fn parse_tree(result: &Value) -> Result<Tree, Failure> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create(
+    options: &branch_handoff::Args,
     target: &Target,
     port: Option<u16>,
     source: &str,
@@ -115,13 +117,25 @@ pub(super) fn create(
         body,
     };
     let (base_tree, expected, edits) = draft.prepare(&remote, changes)?;
-    let reconcile = || draft.reconcile(&remote, &expected);
-    if let Some(id) = reconcile()? {
+    let handoff = options.prepare((
+        "github-v1",
+        port.is_some(),
+        target,
+        target.app_id,
+        source,
+        base,
+        title,
+        body,
+    ))?;
+    if let Some(id) = draft.reconcile(&remote, &expected, handoff.head())? {
         return Ok(json!({"outcome":"existing", "pull_request":id}));
+    }
+    if let Some(head) = handoff.head() {
+        return draft.resume(&remote, head, &expected, &handoff);
     }
     let tree_id = create_tree(&remote, &base_tree, edits, &expected)?;
     let commit_id = create_commit(&remote, title, base, &tree_id)?;
-    draft.publish(&remote, &commit_id, &expected)
+    draft.publish(&remote, &commit_id, &expected, &handoff)
 }
 
 fn authorize_runner(target: &Target) -> Result<(), Failure> {
@@ -276,15 +290,14 @@ impl Draft<'_> {
         Ok((base_tree, expected, edits))
     }
 
-    fn publish(&self, remote: &Remote, commit_id: &str, expected: &Tree) -> Result<Value, Failure> {
-        let Self {
-            source,
-            target,
-            title,
-            body,
-            ..
-        } = *self;
-        let reconcile = || self.reconcile(remote, expected);
+    fn publish(
+        &self,
+        remote: &Remote,
+        commit_id: &str,
+        expected: &Tree,
+        handoff: &Handoff,
+    ) -> Result<Value, Failure> {
+        let source = self.source;
         self.check_base(remote)?;
         if remote
             .post(
@@ -293,7 +306,7 @@ impl Draft<'_> {
             )
             .is_err()
         {
-            return match reconcile()? {
+            return match self.reconcile(remote, expected, None)? {
                 Some(id) => Ok(json!({"outcome":"reconciled", "pull_request":id})),
                 None => Err(Failure::new(
                     5,
@@ -305,12 +318,38 @@ impl Draft<'_> {
             return Err(Failure::new(5, "GitHub source moved during creation"));
         }
         self.check_base(remote)?;
+        if let Some(result) = handoff.record(commit_id)? {
+            return Ok(result);
+        }
+        self.submit(remote, expected)
+    }
+
+    fn resume(
+        &self,
+        remote: &Remote,
+        head: &str,
+        expected: &Tree,
+        handoff: &Handoff,
+    ) -> Result<Value, Failure> {
+        self.verify_content(remote, head, expected)?;
+        handoff.claim()?;
+        self.submit(remote, expected)
+    }
+
+    fn submit(&self, remote: &Remote, expected: &Tree) -> Result<Value, Failure> {
+        let Self {
+            source,
+            target,
+            title,
+            body,
+            ..
+        } = *self;
         let posted = remote.post(
             "/pulls",
             &json!({"head":source,"base":target.branch,"title":title,"body":body,"draft":true}),
         );
         // Even a successful response must be corroborated with an independently fetched PR.
-        match reconcile()? {
+        match self.reconcile(remote, expected, None)? {
             Some(id) => Ok(
                 json!({"outcome": if posted.is_ok() { "created" } else { "reconciled" }, "pull_request":id}),
             ),
@@ -379,21 +418,24 @@ impl Draft<'_> {
         Ok(())
     }
 
-    fn reconcile(&self, remote: &Remote, expected: &Tree) -> Result<Option<u64>, Failure> {
+    fn reconcile(
+        &self,
+        remote: &Remote,
+        expected: &Tree,
+        resume: Option<&str>,
+    ) -> Result<Option<u64>, Failure> {
         let Self { target, source, .. } = *self;
         let pair = format!("{}:{source}", target.owner);
         let head = remote.reference(source)?;
         let pulls: Vec<Value> = remote.required(
             "/pulls",
-            &[
-                ("state", "all"),
-                ("head", &pair),
-                ("base", &target.branch),
-                ("per_page", "100"),
-            ],
+            &[("state", "all"), ("head", &pair), ("per_page", "100")],
         )?;
+        if resume.is_some() && resume != head.as_deref() {
+            return Err(Failure::new(5, "GitHub source differs from staged head"));
+        }
         if pulls.is_empty() {
-            return if head.is_none() {
+            return if head.is_none() || resume.is_some() {
                 Ok(None)
             } else {
                 Err(Failure::new(

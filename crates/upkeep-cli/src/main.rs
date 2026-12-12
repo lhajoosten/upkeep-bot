@@ -1,6 +1,7 @@
 //! CLI composition, diagnostics, output formatting, and process exit status.
 mod advisories;
 mod azure;
+mod branch_handoff;
 mod delivery_files;
 mod feeds;
 mod foundry;
@@ -12,7 +13,9 @@ mod plan;
 mod pnpm;
 mod pr_context;
 mod prepare;
+mod release_evidence;
 mod resolver;
+mod tls;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::{
     fs,
@@ -50,6 +53,8 @@ enum Command {
     },
     /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
     PnpmEdit(pnpm::Edit),
+    /// Prepare a verified pnpm lockfile and owner patch using an offline resolver.
+    PnpmPrepare(pnpm::Prepare),
     /// Read a Dockerfile on stdin and write one explicit pin change to stdout.
     DockerfileEdit {
         /// Exact existing image reference or package override.
@@ -97,6 +102,8 @@ enum DeliveryCommand {
 
 #[derive(Subcommand)]
 enum LocalCommand {
+    /// Collect public GitHub releases and changelog headings from approved sources.
+    CollectReleases(release_evidence::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
     /// Produce a reviewable JSON update plan for a discovered repository.
@@ -176,6 +183,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::PnpmInventory { path } => pnpm::inventory(&path),
         Command::PnpmEdit(args) => pnpm::edit(args),
+        Command::PnpmPrepare(args) => pnpm::prepare_workspace(args),
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
@@ -230,6 +238,7 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
 
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
+        LocalCommand::CollectReleases(args) => release_evidence::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),
         LocalCommand::Monitor(args) => monitor::run(args, config),
         LocalCommand::Plan(args) => plan::run(args, config),
