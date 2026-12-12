@@ -26,7 +26,7 @@ pub struct PnpmInventory {
 }
 
 /// One declaration matched to a pnpm importer.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct PnpmDependency {
     /// Relative path to the declaring package.json.
     pub manifest: String,

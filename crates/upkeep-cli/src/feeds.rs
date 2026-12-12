@@ -4,13 +4,20 @@ use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
 };
+
+/// Only digests leave the host-side registry client.
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct PythonEvidence {
+    pub(super) route_sha256: String,
+    pub(super) metadata_sha256: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +75,28 @@ impl Feeds {
                 .ok_or_else(|| Failure::new(4, "feed alias is not approved for npm"))?
                 .endpoint
         };
+        Self::validated_endpoint(endpoint)
+    }
+    pub(super) fn python_route(&self, alias: &str) -> Result<(String, String), Failure> {
+        let feed = self
+            .feeds
+            .get(alias)
+            .filter(|f| f.ecosystem == "python" && f.protocol.as_deref() == Some("simple-json"))
+            .ok_or_else(|| {
+                Failure::new(5, "private Python preparation requires a Simple JSON route")
+            })?;
+        let endpoint = Self::validated_endpoint(&feed.endpoint)?;
+        if endpoint != feed.endpoint.trim_end_matches('/') {
+            return Err(Failure::new(
+                5,
+                "private Python resolver requires a canonical index URL",
+            ));
+        }
+        let identity = serde_json::to_vec(&(alias, &endpoint, &feed.authorization_env))
+            .map_err(|_| Failure::new(5, "invalid Python route"))?;
+        Ok((endpoint, super::digest_bytes(&identity)))
+    }
+    fn validated_endpoint(endpoint: &str) -> Result<String, Failure> {
         let parsed =
             url::Url::parse(endpoint).map_err(|_| Failure::new(4, "invalid feed endpoint"))?;
         let loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"));

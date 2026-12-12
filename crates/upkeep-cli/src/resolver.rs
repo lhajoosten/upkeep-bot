@@ -136,6 +136,7 @@ pub(super) fn resolve(
     image: &str,
     ecosystem: Ecosystem,
     npm_config: Option<&Path>,
+    python_index: Option<&str>,
 ) -> Result<(), Failure> {
     let mut create = isolated(work, image, false)?;
     if let Some(config) = npm_config {
@@ -157,6 +158,12 @@ pub(super) fn resolve(
     match ecosystem {
         Ecosystem::Npm => {
             create.arg("mkdir -p /tmp/cache && cp -R /seed/. /tmp/cache/ && exec npm install --offline --ignore-scripts --no-audit --no-fund --package-lock-only --cache /tmp/cache --no-update-notifier");
+        }
+        Ecosystem::Python if python_index.is_some() => {
+            // The approved index is a positional argument, never shell syntax. Clear
+            // image defaults so secondary indexes cannot influence offline lookups.
+            create.arg(r#"mkdir -p /tmp/cache && cp -R /seed/. /tmp/cache/ && exec env -i HOME=/tmp PATH="$PATH" uv lock --offline --no-build --no-config --no-python-downloads --cache-dir /tmp/cache --default-index "$1""#)
+                .arg("upkeep-uv").args(python_index);
         }
         Ecosystem::Python => {
             create.arg("mkdir -p /tmp/cache && cp -R /seed/. /tmp/cache/ && exec uv lock --offline --no-build --no-config --no-python-downloads --cache-dir /tmp/cache");
@@ -319,6 +326,26 @@ fn stage_scanner_inputs(
         fs::write(destination, data).map_err(|_| fail("cannot stage scanner input"))?;
     }
     Ok(())
+}
+
+/// Only the regenerated lock may leave the disposable filesystem.
+pub(super) fn pnpm(work: &Path, cache: &Path, image: &str, lock: &Path) -> Result<(), Failure> {
+    let mut create = isolated(work, image, true)?;
+    create.args([
+        "--mount",
+        &mount(cache, "/seed", true)?,
+        "--mount",
+        &mount(lock, "/result.lock", false)?,
+        "--entrypoint",
+        "/bin/sh",
+        image,
+        "-ec",
+        include_str!("pnpm/resolve.sh"),
+    ]);
+    execute(
+        create,
+        "isolated pnpm resolution failed; check the pinned image and offline seed",
+    )
 }
 
 #[cfg(test)]
