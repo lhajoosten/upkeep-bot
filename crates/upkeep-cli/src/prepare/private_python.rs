@@ -1,69 +1,151 @@
 //! Fail closed unless the complete uv graph can be tied to a single approved index.
-use super::{Change, Failure, fail};
+use super::{Change, Entry, Failure, fail};
 use crate::feeds::Feeds;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Index {
     pub(super) endpoint: String,
     pub(super) cache: PathBuf,
-    package: String,
-    files: Vec<Value>,
+    pub(super) before: Graph,
+    pub(super) after: Graph,
+}
+
+#[derive(Default)]
+pub(super) struct Graph {
+    packages: BTreeMap<String, Value>,
+}
+
+#[derive(PartialEq)]
+struct Pin<'a> {
+    version: &'a str,
+    metadata: &'a str,
+}
+
+// Validate all aliases before the first metadata request. An unchanged direct
+// dependency still participates in resolution and requires its own live evidence.
+fn planned_pins<'a>(
+    entries: &'a [Entry],
+    manifest: &Path,
+    config: &upkeep_config::Config,
+    alias: &str,
+    identity: &str,
+) -> Result<BTreeMap<&'a str, Pin<'a>>, Failure> {
+    let mut pins = BTreeMap::new();
+    for entry in entries
+        .iter()
+        .filter(|e| e.declaration.manifest == manifest)
+    {
+        let dep = &entry.declaration;
+        let evidence = entry
+            .python_evidence
+            .as_ref()
+            .ok_or_else(|| fail("plan lacks trusted Python feed evidence"))?;
+        if config.feed("python", &dep.name).ok() != Some(alias)
+            || entry.feed.as_deref() != Some(alias)
+            || evidence.route_sha256 != identity
+        {
+            return Err(fail(
+                "Python feed route changed or project uses multiple indexes",
+            ));
+        }
+        let version = dep
+            .requirement
+            .strip_prefix(&dep.name)
+            .and_then(|s| s.strip_prefix("=="))
+            .ok_or_else(|| fail("private Python requires plain exact pins"))?;
+        let pin = Pin {
+            version,
+            metadata: &evidence.metadata_sha256,
+        };
+        if pins
+            .get(dep.name.as_str())
+            .is_some_and(|prior| prior != &pin)
+        {
+            return Err(fail("ambiguous private Python publication evidence"));
+        }
+        pins.insert(dep.name.as_str(), pin);
+    }
+    if pins.is_empty() || pins.len() > 64 {
+        return Err(fail(
+            "private Python requires 1 to 64 direct pins per project",
+        ));
+    }
+    Ok(pins)
 }
 
 impl Index {
     pub(super) fn new(
         changes: &[Change],
+        entries: &[Entry],
         config: &upkeep_config::Config,
         policy: &Feeds,
         cache_root: &Path,
     ) -> Result<Self, Failure> {
-        let [change] = changes else {
-            return Err(fail("private Python requires one exact pin per project"));
-        };
-        let package = &change.dep.name;
+        let first = changes
+            .first()
+            .ok_or_else(|| fail("missing Python selection"))?;
         let alias = config
-            .feed("python", package)
+            .feed("python", &first.dep.name)
             .map_err(|_| fail("invalid Python route"))?;
-        let evidence = change
-            .python_evidence
-            .ok_or_else(|| fail("plan lacks trusted Python feed evidence"))?;
         let (endpoint, identity) = policy.python_route(alias)?;
-        if change.feed != Some(alias) || evidence.route_sha256 != identity {
-            return Err(fail("Python feed route changed since planning"));
-        }
+        let pins = planned_pins(entries, &first.dep.manifest, config, alias, &identity)?;
         let cache = cache_root.join(identity);
         if !cache.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             return Err(fail("missing isolated Python feed cache"));
         }
+        let mut before = Graph::default();
+        let mut after = Graph::default();
+        let mut remaining = 32 * 1024 * 1024;
+        for (name, pin) in pins {
+            let target = changes
+                .iter()
+                .find(|c| c.dep.name == name)
+                .map_or(pin.version, |change| change.target);
+            let project = Project::fetch(policy, alias, name, pin.metadata, &mut remaining)?;
+            before.insert(&endpoint, name, pin.version, &project)?;
+            after.insert(&endpoint, name, target, &project)?;
+        }
+        Ok(Self {
+            endpoint,
+            cache,
+            before,
+            after,
+        })
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Project {
+    files: Vec<Value>,
+}
+
+impl Project {
+    fn fetch(
+        policy: &Feeds,
+        alias: &str,
+        package: &str,
+        metadata: &str,
+        remaining: &mut usize,
+    ) -> Result<Self, Failure> {
         let body = policy
             .fetch(alias, "python", package)
             .map_err(|_| fail("approved Python feed lookup failed"))?;
-        if crate::digest_bytes(&body) != evidence.metadata_sha256 {
+        *remaining = remaining
+            .checked_sub(body.len())
+            .ok_or_else(|| fail("private Python project metadata exceeds 32 MiB"))?;
+        if crate::digest_bytes(&body) != metadata {
             return Err(fail("Python feed metadata changed since planning"));
         }
         upkeep_registry::pypi::parse_simple_releases(package, &body, false)
             .map_err(|_| fail("invalid Python publication metadata"))?;
-        #[derive(serde::Deserialize)]
-        struct Project {
-            files: Vec<Value>,
-        }
-        let project: Project = serde_json::from_slice(&body)
-            .map_err(|_| fail("invalid Python publication metadata"))?;
-        Ok(Self {
-            endpoint,
-            cache,
-            package: package.clone(),
-            files: project.files,
-        })
+        serde_json::from_slice(&body).map_err(|_| fail("invalid Python publication metadata"))
     }
 
-    fn wheel(&self, version: &str) -> Result<Value, Failure> {
-        let filename = format!(
-            "{}-{version}-py3-none-any.whl",
-            self.package.replace('-', "_")
-        );
-        let url = format!("{}/{}/{filename}", self.endpoint, self.package);
+    fn wheel(&self, endpoint: &str, package: &str, version: &str) -> Result<Value, Failure> {
+        let filename = format!("{}-{version}-py3-none-any.whl", package.replace('-', "_"));
+        let url = format!("{endpoint}/{package}/{filename}");
         let mut matches = self
             .files
             .iter()
@@ -88,33 +170,62 @@ impl Index {
         }
         Ok(wheel)
     }
+}
 
-    pub(super) fn verify(&self, manifest: &str, lock: &str, version: &str) -> Result<(), Failure> {
-        let project = exact_project(manifest, &self.package, version)?;
+impl Graph {
+    fn insert(
+        &mut self,
+        endpoint: &str,
+        name: &str,
+        version: &str,
+        project: &Project,
+    ) -> Result<(), Failure> {
+        let wheel = project.wheel(endpoint, name, version)?;
+        self.packages.insert(
+            name.to_owned(),
+            json!({
+                "name":name, "version":version, "source":{"registry":endpoint}, "wheels":[wheel]
+            }),
+        );
+        Ok(())
+    }
+
+    pub(super) fn verify(&self, manifest: &str, lock: &str) -> Result<(), Failure> {
+        let mut dependencies = Vec::new();
+        let mut requirements = Vec::new();
+        let mut pins = Vec::new();
+        for (name, package) in &self.packages {
+            let version = package["version"]
+                .as_str()
+                .ok_or_else(|| fail("missing Python version"))?;
+            dependencies.push(json!({"name":name}));
+            requirements.push(json!({"name":name,"specifier":format!("=={version}")}));
+            pins.push(format!("{name}=={version}"));
+        }
+        // For prefix names such as foo and foo-bar, name order differs from
+        // sorting the full "name==version" requirement strings.
+        pins.sort();
+        let project = exact_project(manifest, pins)?;
         let root = json!({
             "name":project["name"], "version":project["version"], "source":{"virtual":"."},
-            "dependencies":[{"name":self.package}],
-            "metadata":{"requires-dist":[{"name":self.package,"specifier":format!("=={version}")}]}
+            "dependencies":dependencies, "metadata":{"requires-dist":requirements}
         });
-        let publication = json!({
-            "name":self.package,"version":version,"source":{"registry":self.endpoint},
-            "wheels":[self.wheel(version)?]
+        let mut packages: Vec<_> = self.packages.values().cloned().collect();
+        packages.push(root);
+        packages.sort_by(package_order);
+        let expected = json!({
+            "version":1,"revision":5,"requires-python":project["requires-python"],
+            "package":packages
         });
         // Compare the entire graph, including edge metadata. Unknown source forms,
         // extra packages and hidden resolver settings must never be ignored.
-        let expected = json!({
-            "version":1,"revision":5,"requires-python":project["requires-python"],
-            "package":[root, publication]
-        });
         let invalid = || fail("private uv lock differs from the approved index or supported graph");
         let mut actual: Value = toml::from_str(lock).map_err(|_| invalid())?;
-        let packages = actual
+        actual
             .get_mut("package")
             .and_then(Value::as_array_mut)
-            .ok_or_else(invalid)?;
-        if packages.len() == 2 && packages[1]["source"]["virtual"] == "." {
-            packages.swap(0, 1);
-        }
+            .ok_or_else(invalid)?
+            .sort_by(package_order);
         if actual != expected {
             return Err(invalid());
         }
@@ -122,12 +233,21 @@ impl Index {
     }
 }
 
-fn exact_project(manifest: &str, package: &str, version: &str) -> Result<Value, Failure> {
-    let invalid =
-        || fail("private Python supports only a virtual project with one plain exact pin");
-    let parsed: Value = toml::from_str(manifest).map_err(|_| invalid())?;
-    let project = &parsed["project"];
-    let mut expected = json!({"dependencies":[format!("{package}=={version}")]});
+fn package_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    a["name"].as_str().cmp(&b["name"].as_str())
+}
+
+fn exact_project(manifest: &str, pins: Vec<String>) -> Result<Value, Failure> {
+    let invalid = || fail("private Python requires a virtual project with plain exact pins");
+    let mut parsed: Value = toml::from_str(manifest).map_err(|_| invalid())?;
+    // uv orders root edges by name regardless of the declaration order.
+    let project = parsed.get_mut("project").ok_or_else(invalid)?;
+    project
+        .get_mut("dependencies")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(invalid)?
+        .sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    let mut expected = json!({"dependencies":pins});
     for key in ["name", "version", "requires-python"] {
         expected[key] = Value::String(project[key].as_str().ok_or_else(invalid)?.to_owned());
     }
@@ -139,7 +259,7 @@ fn exact_project(manifest: &str, package: &str, version: &str) -> Result<Value, 
 
 #[cfg(test)]
 mod tests {
-    use super::{Index, json};
+    use super::{Graph, Project, json};
 
     const MANIFEST: &str = r#"[project]
 name = "app"
@@ -167,11 +287,8 @@ dependencies = [{ name = "widget" }]
 requires-dist = [{ name = "widget", specifier = "==1.0.1" }]
 "#;
 
-    fn approved() -> Index {
-        Index {
-            endpoint: "https://feed.test/simple".into(),
-            cache: Default::default(),
-            package: "widget".into(),
+    fn approved() -> Project {
+        Project {
             files: vec![json!({
                 "filename":"widget-1.0.1-py3-none-any.whl",
                 "url":"https://feed.test/simple/widget/widget-1.0.1-py3-none-any.whl",
@@ -180,10 +297,106 @@ requires-dist = [{ name = "widget", specifier = "==1.0.1" }]
         }
     }
 
+    fn verify(project: &Project, manifest: &str, lock: &str) -> Result<(), super::Failure> {
+        let mut graph = Graph::default();
+        graph.insert("https://feed.test/simple", "widget", "1.0.1", project)?;
+        graph.verify(manifest, lock)
+    }
+
+    #[test]
+    fn preflights_all_planned_routes_and_counts_distinct_packages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config =
+            upkeep_config::Config::parse("version: 1\nfeeds:\n  python:\n    default: internal\n")?;
+        let entry = |name: &str, digest: &str| {
+            serde_json::from_value::<super::Entry>(json!({
+                "declaration": {
+                    "manifest": "pyproject.toml", "group":"project", "name":name,
+                    "ecosystem":"python", "requirement":format!("{name}==1.0.0"), "constraint":"==1.0.0"
+                },
+                "action":"update_candidate", "matched_groups":[], "feed":"internal",
+                "python_evidence":{"route_sha256":"index","metadata_sha256":digest}
+            }))
+        };
+        let verify = |entries: &[super::Entry]| {
+            super::planned_pins(
+                entries,
+                std::path::Path::new("pyproject.toml"),
+                &config,
+                "internal",
+                "index",
+            )
+            .map(|pins| pins.len())
+        };
+        let mut entries = (0..64)
+            .map(|id| entry(&format!("pkg-{id}"), "one"))
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.push(entry("pkg-0", "one")?);
+        assert!(matches!(verify(&entries), Ok(64)));
+        entries.push(entry("pkg-0", "stale")?);
+        assert!(verify(&entries).is_err());
+        entries.pop();
+        entries.push(entry("pkg-64", "one")?);
+        assert!(verify(&entries).is_err());
+        entries.pop();
+        entries[63].feed = Some("public".to_owned());
+        assert!(verify(&entries).is_err());
+        entries[63] = entry("pkg-63", "one")?;
+        entries[63].python_evidence = None;
+        assert!(verify(&entries).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_unchanged_siblings_in_unsorted_projects() -> Result<(), &'static str> {
+        let endpoint = "https://feed.test/simple";
+        let mut graph = Graph::default();
+        graph
+            .insert(endpoint, "widget", "1.0.1", &approved())
+            .map_err(|_| "widget")?;
+        let mut sibling = approved();
+        sibling.files[0]["filename"] = json!("widget_extra-1.0.1-py3-none-any.whl");
+        sibling.files[0]["url"] =
+            json!("https://feed.test/simple/widget-extra/widget_extra-1.0.1-py3-none-any.whl");
+        graph
+            .insert(endpoint, "widget-extra", "1.0.1", &sibling)
+            .map_err(|_| "sibling")?;
+        let manifest = MANIFEST.replace(
+            r#""widget==1.0.1""#,
+            r#""widget-extra==1.0.1", "widget==1.0.1""#,
+        );
+        let lock = LOCK
+            .replace(
+                r#"[{ name = "widget" }]"#,
+                r#"[{ name = "widget" }, { name = "widget-extra" }]"#,
+            )
+            .replace(
+                r#"specifier = "==1.0.1" }]"#,
+                r#"specifier = "==1.0.1" }, { name = "widget-extra", specifier = "==1.0.1" }]"#,
+            );
+        let lock = format!(
+            r#"{lock}
+[[package]]
+name = "widget-extra"
+version = "1.0.1"
+source = {{ registry = "{endpoint}" }}
+wheels = [{{ url = "{endpoint}/widget-extra/widget_extra-1.0.1-py3-none-any.whl", hash = "sha256:{}" }}]
+"#,
+            "a".repeat(64)
+        );
+        assert!(graph.verify(&manifest, &lock).is_ok());
+        assert!(graph.verify(MANIFEST, &lock).is_err());
+        let stale = lock.replace("widget-extra/widget_extra-", "other/widget_extra-");
+        assert!(graph.verify(&manifest, &stale).is_err());
+        let changed = manifest.replace("widget-extra==1.0.1", "widget-extra==1.0.2");
+        assert!(graph.verify(&changed, &lock).is_err());
+        Ok(())
+    }
+
     #[test]
     fn checks_entire_lock_including_source_and_edges() {
         let index = approved();
-        assert!(index.verify(MANIFEST, LOCK, "1.0.1").is_ok());
+        assert!(verify(&index, MANIFEST, LOCK).is_ok());
         for lock in [
             LOCK.replacen("feed.test", "pypi.org", 1),
             LOCK.replace("simple/widget/", "simple/other/"),
@@ -192,17 +405,17 @@ requires-dist = [{ name = "widget", specifier = "==1.0.1" }]
             LOCK.replace("==1.0.1", ">=1.0.0"),
             format!("{LOCK}\n[[package]]\nname='unexpected'\n"),
         ] {
-            assert!(index.verify(MANIFEST, &lock, "1.0.1").is_err());
+            assert!(verify(&index, MANIFEST, &lock).is_err());
         }
     }
 
     #[test]
     fn rejects_other_index_settings_and_ambiguous_or_unapproved_files() {
         let extra = format!("{MANIFEST}\n[[tool.uv.index]]\nurl='https://pypi.org/simple'\n");
-        assert!(approved().verify(&extra, LOCK, "1.0.1").is_err());
+        assert!(verify(&approved(), &extra, LOCK).is_err());
         let mut index = approved();
         index.files.push(index.files[0].clone());
-        assert!(index.verify(MANIFEST, LOCK, "1.0.1").is_err());
+        assert!(verify(&index, MANIFEST, LOCK).is_err());
         for (field, value) in [
             ("yanked", json!(true)),
             ("hashes", json!({})),
@@ -213,7 +426,7 @@ requires-dist = [{ name = "widget", specifier = "==1.0.1" }]
         ] {
             let mut index = approved();
             index.files[0][field] = value;
-            assert!(index.verify(MANIFEST, LOCK, "1.0.1").is_err());
+            assert!(verify(&index, MANIFEST, LOCK).is_err());
         }
     }
 }

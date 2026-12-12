@@ -344,6 +344,7 @@ pub(super) fn preparation_paths(
 }
 
 struct Routes<'a> {
+    entries: &'a [Entry],
     npm: Option<NpmProvenance<'a>>,
     config: &'a upkeep_config::Config,
     policy: &'a super::feeds::Feeds,
@@ -360,6 +361,7 @@ impl Routes<'_> {
         let index = if python && self.config.has_private_feeds("python") {
             Some(private_python::Index::new(
                 entries,
+                self.entries,
                 self.config,
                 self.policy,
                 cache,
@@ -376,7 +378,7 @@ impl Routes<'_> {
 
 fn verify_routes<'a>(
     projects: &Projects<'_>,
-    plan: &Report,
+    plan: &'a Report,
     routing_config: &'a upkeep_config::Config,
     policy: &'a super::feeds::Feeds,
 ) -> Result<Routes<'a>, Failure> {
@@ -405,6 +407,7 @@ fn verify_routes<'a>(
         None
     };
     Ok(Routes {
+        entries: &plan.entries,
         npm: npm_provenance,
         config: routing_config,
         policy,
@@ -604,7 +607,6 @@ struct Change<'a> {
     dep: &'a Dependency,
     feed: Option<&'a str>,
     npm_evidence: Option<&'a NpmEvidence>,
-    python_evidence: Option<&'a super::feeds::PythonEvidence>,
     category: &'a str,
     notes: Option<&'a str>,
     target: &'a str,
@@ -731,7 +733,6 @@ fn select<'a>(args: &Args, entries: &'a [Entry]) -> Result<Projects<'a>, Failure
                 dep,
                 feed: e.feed.as_deref(),
                 npm_evidence: e.npm_evidence.as_ref(),
-                python_evidence: e.python_evidence.as_ref(),
                 category: e
                     .category
                     .as_deref()
@@ -922,7 +923,7 @@ fn prepare_project(
     let edited = edit_manifest(&original, &initial, direct, ecosystem)?;
     let dir = project.resolve_changes(&edited, direct, resolver_inputs, routes)?;
     verify_inventory(&initial, &inventory(work)?, direct, ecosystem)?;
-    let final_lock = verified_lock(&dir, lockname, routes, &edited, changes[0].target)?;
+    let final_lock = verified_lock(&dir, lockname, routes, &edited)?;
     transitive::verify(seed, &final_lock)?;
     stage_patch(
         scratch,
@@ -938,14 +939,13 @@ fn verified_lock(
     lockname: &str,
     routes: &ProjectRoutes,
     edited: &str,
-    target: &str,
 ) -> Result<String, Failure> {
     let final_lock = read(dir, Path::new(lockname))?;
     if let Some(provenance) = routes.npm {
         provenance.verify_lock(edited, &final_lock)?;
     }
     if let Some(index) = &routes.python {
-        index.verify(edited, &final_lock, target)?;
+        index.after.verify(edited, &final_lock)?;
     }
     Ok(final_lock)
 }
@@ -983,7 +983,7 @@ fn verified_inputs(
     let original = sealed(manifest)?;
     let original_lock = sealed(&lockfile)?;
     if let Some(index) = &routes.python {
-        index.verify(&original, &original_lock, changes[0].baseline)?;
+        index.before.verify(&original, &original_lock)?;
     }
     if let Some(provenance) = routes.npm {
         provenance.verify_lock(&original, &original_lock)?;
@@ -1242,7 +1242,6 @@ mod tests {
             dep: &dep,
             feed: None,
             npm_evidence: None,
-            python_evidence: None,
             baseline: "1.0.0",
             target: "1.0.1",
             category: "patch",

@@ -1,6 +1,6 @@
 //! An operator-selected replacement of a single, already active draft.
 //! No PR creation, title/description write or change to the active-PR ledger.
-use super::{ActivePull, Failure, Remote};
+use super::{ActivePull, Failure, Remote, groups};
 use crate::azure::{Changes, Delivery, Retained, digest_bytes, pr_context};
 use serde_json::{Value, json};
 
@@ -35,6 +35,15 @@ impl Remote {
             "{}:{id}:{expected}:{}:{}",
             new.source, new.report.base_revision, new.report.patch_sha256
         );
+        let key = if self.refreshable_groups {
+            format!(
+                "append:{key}:{}:{}",
+                self.marker(&old.report)?,
+                self.marker(&new.report)?
+            )
+        } else {
+            key
+        };
         let staging = format!("refs/heads/upkeep/staging/{}", digest_bytes(key.as_bytes()));
         Refresh {
             remote: self,
@@ -54,21 +63,47 @@ impl Refresh<'_> {
             .head(self.identity.source)?
             .ok_or_else(|| Failure::new(5, "missing Azure draft source"))?;
         if current != self.expected {
-            // A response or process may have been lost after the CAS. Only
-            // accept the immutable staged commit for this specific transition.
-            if self.remote.head(&self.staging)?.as_deref() != Some(&current) {
-                return Err(Failure::new(5, "Azure draft differs from expected head"));
-            }
-            return self.finish(&current, "unchanged");
+            return self.recover(&current, old);
         }
-        self.verify(&old.report, &old.changes, self.expected)?;
+        let receipt = self.verify(&old.report, &old.changes, self.expected)?;
         self.remote.verify_files(&self.new.report, None)?;
-        let replacement = self.stage()?;
+        let replacement = if self.remote.refreshable_groups {
+            self.append(old, &receipt)?
+        } else {
+            self.stage()?
+        };
+        self.promote(&replacement)
+    }
+
+    fn recover(&self, current: &str, old: &Retained) -> Result<Value, Failure> {
+        // A response or process may have been lost after the CAS. Only
+        // accept the immutable staged commit for this specific transition.
+        if self.remote.head(&self.staging)?.as_deref() != Some(current) {
+            return Err(Failure::new(5, "Azure draft differs from expected head"));
+        }
+        if self.remote.refreshable_groups {
+            let prior: Value = self
+                .remote
+                .get(&format!("commits/{}", self.expected), &[])?;
+            if prior["commitId"] != self.expected
+                || groups::parse(&prior)?.1 != self.remote.marker(&old.report)?
+            {
+                return Err(Failure::new(5, "unexpected retained Azure group commit"));
+            }
+            self.remote
+                .verify_active_files(&old.report, self.expected, &prior, &old.changes)?;
+            let delta = self.remote.transition(old, &self.new.changes)?;
+            self.verify_stage(current, &delta)?;
+        }
+        self.finish(current, "unchanged")
+    }
+
+    fn promote(&self, replacement: &str) -> Result<Value, Failure> {
         self.check_ready(self.expected)?;
         let request = json!([{"name":self.identity.source, "oldObjectId":self.expected,
                              "newObjectId":replacement}]);
         let result = self.remote.post("refs", &request);
-        if self.remote.head(self.identity.source)?.as_deref() != Some(&replacement) {
+        if self.remote.head(self.identity.source)?.as_deref() != Some(replacement) {
             return Err(result.err().unwrap_or_else(|| {
                 Failure::new(
                     5,
@@ -76,7 +111,7 @@ impl Refresh<'_> {
                 )
             }));
         }
-        self.finish(&replacement, "refreshed")
+        self.finish(replacement, "refreshed")
     }
 
     fn verify(
@@ -133,7 +168,42 @@ impl Refresh<'_> {
         Ok(())
     }
 
-    // A replacement must have the prepared base as its sole parent, including
+    fn append(&self, old: &Retained, receipt: &Value) -> Result<String, Failure> {
+        if receipt["source_depth"]
+            .as_u64()
+            .is_none_or(|n| n >= groups::MAX_COMMITS as u64)
+        {
+            return Err(Failure::new(
+                5,
+                "group history limit reached; review the existing proposal",
+            ));
+        }
+        let delta = self.remote.transition(old, &self.new.changes)?;
+        self.check_ready(self.expected)?;
+        let mut head = self
+            .remote
+            .reserve(&self.staging, self.expected, self.identity.bot)?;
+        if head == self.expected {
+            self.check_ready(self.expected)?;
+            let marker = self.remote.marker(&self.new.report)?;
+            head = self
+                .remote
+                .push_edits(&self.staging, self.expected, &marker, &delta)?;
+        }
+        self.verify_stage(&head, &delta)?;
+        Ok(head)
+    }
+
+    fn verify_stage(&self, head: &str, delta: &Changes) -> Result<(), Failure> {
+        let staged = ActivePull {
+            source: &self.staging,
+            ..self.identity
+        };
+        self.remote
+            .staged_group(&staged, head, self.expected, self.new, delta)
+    }
+
+    // A legacy replacement must have the prepared base as its sole parent, including
     // when an old group member disappears. Stage and verify the whole tree
     // before conditionally moving the draft ref, never edit the old tip in place.
     fn stage(&self) -> Result<String, Failure> {
