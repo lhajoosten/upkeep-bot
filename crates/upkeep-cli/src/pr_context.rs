@@ -84,6 +84,9 @@ pub(super) struct Args {
     /// Optional repository JSON template containing title and body strings.
     #[arg(long)]
     pub(super) template: Option<PathBuf>,
+    /// Offline patch-bound question from suggest-pr.
+    #[arg(long)]
+    pub(super) review_note: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +200,9 @@ pub(super) fn render(
     {
         body = compact_group(&report, limit)?;
     }
+    if let Some(path) = &args.review_note {
+        super::foundry::append(path, &report.patch_sha256, &mut body, utf16_limit)?;
+    }
     Ok((report, title, body))
 }
 
@@ -208,7 +214,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     writeln!(stdout).map_err(|_| Failure::new(1, "cannot write PR preview"))
 }
 
-fn verified_report(args: &Args) -> Result<Prepared, Failure> {
+pub(super) fn verified_report(args: &Args) -> Result<Prepared, Failure> {
     let report: Prepared = serde_json::from_slice(&read(&args.report, 32 * 1024 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid preparation report"))?;
     let patch = read(&args.patch, 32 * 1024 * 1024)?;

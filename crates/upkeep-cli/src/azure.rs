@@ -384,6 +384,7 @@ pub(super) fn preflight(
                 report,
                 patch,
                 template: None,
+                review_note: None,
             },
         },
         Operation::OfflinePreview,
@@ -558,6 +559,7 @@ impl RunCandidate {
             report: report_path,
             patch: patch_path,
             template: None,
+            review_note: None,
         })
     }
 }
