@@ -11,6 +11,8 @@ The [stable image job](https://github.com/lhajoosten/upkeep-bot/actions/runs/461
 - [#96](https://github.com/lhajoosten/upkeep-bot/pull/96) raised serde_json to 1.0.157. [#109](https://github.com/lhajoosten/upkeep-bot/pull/109) replaced four yanked resolutions and retained transitive advisory checks under cargo-deny 0.22.3.
 - The [v0.4.1 publication](https://github.com/lhajoosten/upkeep-bot/actions/runs/48936737872) built, smoke-tested and scanned c79139c. Its publication record identifies `ghcr.io/lhajoosten/upkeep-bot@sha256:4f1d4dd3975c789f4265ec5460df404ce8d804133608ca838eb294a944645c38` for both the version and latest at publication time. Grype reported zero matches. An independent anonymous pull was unauthorized.
 - [#105](https://github.com/lhajoosten/upkeep-bot/pull/105) made Lint Gate execution mandatory. Complexity findings are advisory. [#107](https://github.com/lhajoosten/upkeep-bot/pull/107) added throttling replays and bounded Azure read retries.
+- The [v0.4.2 release](https://github.com/lhajoosten/upkeep-bot/releases/tag/v0.4.2) points to ec9e918. The [container workflow](https://github.com/lhajoosten/upkeep-bot/actions/runs/48938909129) passed its Grype gate, signed the provenance and SPDX inventory, then verified both attestations and exercised the digest on a fresh runner before promotion. Use the [verification commands](container-evidence.md) before deployment.
+- In an isolated npm fixture, the v0.4.2 CLI prepared a semver update from 7.7.1 to 7.7.2 using a recorded catalog. The patched lockfile installed successfully offline with scripts disabled. Azure draft preview passed locally. Hosted repository access remains unverified ([#23](https://github.com/lhajoosten/upkeep-bot/issues/23)).
 
 ## Measuring exercised code
 
@@ -50,3 +52,12 @@ cargo llvm-cov report
 ## CI baseline
 
 For Rust CI runs 47659289757, 46183670076, 46183449249, 46183373798 and 46183169711 the median elapsed time was 139 seconds and the median sum of successful job durations was 396 runner-seconds. The separate scanner took 61 seconds on the first run. Its Rust job took 183 seconds including 84 seconds for release compilation. The container job took 133 seconds. Cache hit rates were unavailable. Compare like-for-like job sets and record cache hits before attributing savings to [#100](https://github.com/lhajoosten/upkeep-bot/issues/100).
+
+[Cold PR](https://github.com/lhajoosten/upkeep-bot/actions/runs/48937801479) and [warm main](https://github.com/lhajoosten/upkeep-bot/actions/runs/48938513463) observations after [#110](https://github.com/lhajoosten/upkeep-bot/pull/110) include the required complexity scanner. Times are seconds. Runner totals sum successful jobs without billing multipliers.
+
+| Cache hits | Elapsed | Runner total | Windows | macOS | Rust | Container | Complexity | Quality |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 of 3 | 131 | 506 | 118 | 105 | 108 | 105 | 66 | 4 |
+| 3 of 3 | 120 | 366 | 56 | 35 | 78 | 112 | 83 | 2 |
+
+The warm portable jobs saved 132 runner-seconds in this sample. The container job dominated elapsed time on the warm run. Different revisions, trigger types and runner conditions limit attribution. Compare additional runs before changing the container cache or build strategy.
