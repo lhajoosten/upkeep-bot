@@ -242,53 +242,18 @@ pub(super) fn scan_inventory(
     config: Option<std::path::PathBuf>,
 ) -> Result<(), Failure> {
     use cap_std::{ambient_authority, fs::Dir};
-    use std::{fs, path::Component};
+
     let fail = |message| Failure::new(5, message);
     let checkout = args
         .path
         .canonicalize()
         .map_err(|_| fail("cannot access checkout"))?;
-    let parent = args
-        .output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .canonicalize()
-        .map_err(|_| fail("report parent must exist"))?;
-    if parent.starts_with(&checkout) || args.output.exists() {
-        return Err(fail("choose a new report outside the checkout"));
-    }
-    let output = parent.join(
-        args.output
-            .file_name()
-            .ok_or_else(|| fail("expected report filename"))?,
-    );
+    let (parent, output) = scanner_output(&args, &checkout)?;
     let (_, inventory) = super::local_inventory(&checkout, config.as_deref())?;
     let root = Dir::open_ambient_dir(&checkout, ambient_authority())
         .map_err(|_| fail("cannot open checkout"))?;
     let staged = tempfile::tempdir().map_err(|_| fail("cannot stage scanner inputs"))?;
-    let mut total = 0usize;
-    for (path, hash) in &inventory.input_sha256 {
-        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
-            return Err(fail("invalid scanner input path"));
-        }
-        let data = super::prepare::read(&root, path)?;
-        total += data.len();
-        if total > 64 * 1024 * 1024 {
-            return Err(fail("scanner inputs exceed 64 MiB"));
-        }
-        if super::digest(&data) != *hash {
-            return Err(fail("scanner input changed"));
-        }
-        let destination = staged.path().join(path);
-        fs::create_dir_all(
-            destination
-                .parent()
-                .ok_or_else(|| fail("invalid scanner input path"))?,
-        )
-        .map_err(|_| fail("cannot stage scanner input"))?;
-        fs::write(destination, data).map_err(|_| fail("cannot stage scanner input"))?;
-    }
+    stage_scanner_inputs(&root, &inventory, staged.path())?;
     let report = tempfile::NamedTempFile::new_in(&parent)
         .map_err(|_| fail("cannot stage scanner report"))?;
     scan(staged.path(), &args.scanner_image, report.path())?;
@@ -299,4 +264,92 @@ pub(super) fn scan_inventory(
         .persist_noclobber(output)
         .map_err(|_| fail("cannot publish scanner report"))?;
     Ok(())
+}
+
+fn scanner_output(
+    args: &ScanArgs,
+    checkout: &Path,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), Failure> {
+    let fail = |message| Failure::new(5, message);
+    let parent = args
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(|_| fail("report parent must exist"))?;
+    if parent.starts_with(checkout) || args.output.exists() {
+        return Err(fail("choose a new report outside the checkout"));
+    }
+    let output = parent.join(
+        args.output
+            .file_name()
+            .ok_or_else(|| fail("expected report filename"))?,
+    );
+    Ok((parent, output))
+}
+
+fn stage_scanner_inputs(
+    root: &cap_std::fs::Dir,
+    inventory: &upkeep_core::Inventory,
+    staged: &Path,
+) -> Result<(), Failure> {
+    use std::{fs, path::Component};
+    let fail = |message| Failure::new(5, message);
+    let mut total = 0usize;
+    for (path, hash) in &inventory.input_sha256 {
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(fail("invalid scanner input path"));
+        }
+        let data = super::prepare::read(root, path)?;
+        total += data.len();
+        if total > 64 * 1024 * 1024 {
+            return Err(fail("scanner inputs exceed 64 MiB"));
+        }
+        if super::digest(&data) != *hash {
+            return Err(fail("scanner input changed"));
+        }
+        let destination = staged.join(path);
+        fs::create_dir_all(
+            destination
+                .parent()
+                .ok_or_else(|| fail("invalid scanner input path"))?,
+        )
+        .map_err(|_| fail("cannot stage scanner input"))?;
+        fs::write(destination, data).map_err(|_| fail("cannot stage scanner input"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cap_std::{ambient_authority, fs::Dir};
+    use std::fs;
+
+    #[test]
+    fn scanner_stages_only_unchanged_inventory_inputs() -> std::io::Result<()> {
+        let checkout = tempfile::tempdir()?;
+        let staged = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(checkout.path(), ambient_authority())?;
+        let manifest = Path::new("pkg/package.json");
+        root.create_dir("pkg")?;
+        root.write(manifest, b"{}")?;
+        root.write("unrelated", b"unrelated")?;
+        let mut inventory = upkeep_core::Inventory::default();
+        inventory
+            .input_sha256
+            .insert(manifest.into(), crate::digest("old"));
+        assert!(
+            matches!(stage_scanner_inputs(&root,&inventory,staged.path()),Err(error) if error.message=="scanner input changed")
+        );
+        assert!(!staged.path().join(manifest).exists());
+        inventory
+            .input_sha256
+            .insert(manifest.into(), crate::digest("{}"));
+        assert!(stage_scanner_inputs(&root, &inventory, staged.path()).is_ok());
+        assert_eq!(fs::read(staged.path().join(manifest))?, b"{}");
+        assert!(!staged.path().join("unrelated").exists());
+        Ok(())
+    }
 }
