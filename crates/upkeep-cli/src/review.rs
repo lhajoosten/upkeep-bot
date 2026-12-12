@@ -108,6 +108,26 @@ impl Review {
 }
 
 impl Candidate {
+    pub fn workflow(
+        target: impl Serialize,
+        repository_url: &str,
+        current: &str,
+        proposed: &str,
+        prior: Option<&Path>,
+    ) -> Result<Self, Failure> {
+        // Competing upgrades from the same pin contend on a create-only ref.
+        // Moving the base or changing the release cannot bypass dismissal.
+        let tool = repository_url.to_ascii_lowercase();
+        let key = digest(("workflow", &tool, current.to_ascii_lowercase()))?;
+        let scope = digest(("github-workflow", target, tool))?;
+        Ok(Self {
+            source: format!("upkeep/{}", &key[..32]),
+            prior: prior.map(|path| Review::read(path, &scope)).transpose()?,
+            scope,
+            targets: digest(proposed.to_ascii_lowercase())?,
+        })
+    }
+
     pub fn new(
         target: &impl Serialize,
         report: &pr_context::Prepared,

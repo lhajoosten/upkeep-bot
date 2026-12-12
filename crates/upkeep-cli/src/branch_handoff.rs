@@ -67,6 +67,32 @@ fn fingerprint(
 }
 
 impl Args {
+    pub(super) fn require_external(&self, root: &Path) -> Result<(), Failure> {
+        let directory = if let Some(path) = &self.stage_branch {
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+        } else if let Some(path) = &self.resume_branch {
+            path
+        } else {
+            return Ok(());
+        };
+        let invalid = || {
+            Failure::new(
+                5,
+                "pin receipts require a protected path outside the checkout",
+            )
+        };
+        if directory
+            .canonicalize()
+            .map_err(|_| invalid())?
+            .starts_with(root.canonicalize().map_err(|_| invalid())?)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(super) fn check(&self, publish: bool) -> Result<(), Failure> {
         let requested = self.stage_branch.is_some() || self.resume_branch.is_some();
         if requested && !cfg!(unix) {

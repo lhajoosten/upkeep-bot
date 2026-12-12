@@ -106,6 +106,7 @@ pub(super) fn create(
     changes: &BTreeMap<PathBuf, String>,
     title: &str,
     body: &str,
+    pin_input: Option<(&str, &str)>,
 ) -> Result<Value, Failure> {
     let source = candidate.source.as_str();
     authorize_runner(target)?;
@@ -118,6 +119,7 @@ pub(super) fn create(
         base,
         title,
         body,
+        pin_input,
     };
     let (base_tree, expected, edits) = draft.prepare(&remote, changes)?;
     if let Some(result) = draft.prior_decision(&remote, &expected)? {
@@ -143,6 +145,7 @@ impl Draft<'_> {
             title,
             body,
             base,
+            ..
         } = *self;
         let handoff = options.prepare(
             candidate.prior.as_ref(),
@@ -364,6 +367,7 @@ struct Draft<'a> {
     base: &'a str,
     title: &'a str,
     body: &'a str,
+    pin_input: Option<(&'a str, &'a str)>,
 }
 
 impl Draft<'_> {
@@ -375,6 +379,16 @@ impl Draft<'_> {
         self.check_base(remote)?;
         let base_tree = base_tree(remote, self.base)?;
         let mut expected = remote.tree(&base_tree)?;
+        if let Some((path, original)) = self.pin_input
+            && expected
+                .get(path)
+                .is_none_or(|(_, _, id)| id != &git_blob(original))
+        {
+            return Err(Failure::new(
+                5,
+                "reviewed workflow differs from GitHub base blob",
+            ));
+        }
         let edits = prepare_edits(&mut expected, changes)?;
         Ok((base_tree, expected, edits))
     }
@@ -460,6 +474,17 @@ impl Draft<'_> {
     }
 
     fn check_base(&self, remote: &Remote) -> Result<(), Failure> {
+        if self.pin_input.is_some() {
+            let repo: Value = remote.required("", &[])?;
+            if repo["id"] != self.target.repository_id
+                || repo["default_branch"] != self.target.branch
+            {
+                return Err(Failure::new(
+                    5,
+                    "GitHub default branch differs from pin target",
+                ));
+            }
+        }
         if remote.reference(&self.target.branch)?.as_deref() != Some(self.base) {
             return Err(Failure::new(
                 5,

@@ -1,4 +1,4 @@
-# Preview one CI dependency pin
+# Preview and publish one CI dependency pin
 
 Run `upkeep workflow-pins` in a consumer checkout. It inventories remote reusable workflows referenced by GitHub job-level `uses` in top-level `.github/workflows/*.yml` and `*.yaml` files. Step actions and shell commands are outside this inventory. Repeat `--azure` for each Azure pipeline file to include.
 
@@ -92,4 +92,44 @@ upkeep workflow-pins --path . --repository org/consumer \
 
 For Azure templates include the same `--azure` options as discovery. Upkeep requires an exact match to the checkout HEAD, file digest, current commit and one upstream reference in the selected file. It checks the provider-specific release fields and requires a newer stable semantic version. The runner is responsible for authenticating the evidence and ensuring the checkout matches the intended remote repository and branch. This offline command cannot independently validate signatures, provider claims or remote state.
 
-The preview contains one zero-based byte offset, the exact old and new strings, and the SHA-256 of the resulting YAML. It replaces only the full commit and an optional matching adjacent `# v1.2.3` annotation. A stale version annotation stops planning. Other comments, quotes and line endings remain intact. The report excludes unrelated YAML text. No file is written, workflow executed or PR created. Delivery, maintenance of existing PRs and multiple-reference upgrades remain outside this command.
+The preview contains one zero-based byte offset, the exact old and new strings, and the SHA-256 of the resulting YAML. It replaces only the full commit and an optional matching adjacent `# v1.2.3` annotation. A stale version annotation stops planning. Other comments, quotes and line endings remain intact. The report excludes unrelated YAML text. Without `--publish-github`, the command writes no files, executes no workflows and makes no network requests.
+
+## Authorize a GitHub draft
+
+This opt-in path supports a GitHub consumer repository containing a reusable workflow or an explicitly selected Azure pipeline. The upstream release may come from either supported source host. For a same-organization Azure resource, the runner must verify that the pipeline runs in the approved Azure organization. Publishing to Azure Repos and updating several pins together remain unsupported.
+
+Review the offline preview and the upstream repository tree before granting the writer access. In a separate runner-controlled directory outside the checkout, create a regular authorization file of at most 64 KiB. Replace both hashes below with the exact `preview.evidence_sha256` and `preview.result_sha256` from the reviewed run. Even a formatting change to the evidence file requires new authorization.
+
+```json
+{
+  "target": {
+    "owner": "org",
+    "repository": "consumer",
+    "repository_id": 7,
+    "app_id": 13,
+    "bot_id": 11,
+    "branch": "main",
+    "rollout": { "mode": "publish" }
+  },
+  "evidence_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "result_sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+}
+```
+
+Omit `rollout` or switch its mode to `report_only` to pause. Package-specific group or ecosystem scopes exclude workflow pins. The report then contains `observation.outcome` set to `deferred` with a reason, without contacting GitHub. GitHub capacity limits remain unsupported.
+
+Use a protected runner with the [GitHub App installation settings](github-delivery.md) for the consumer repository. Set `UPKEEP_GITHUB_REPOSITORY_ID`, `UPKEEP_GITHUB_TARGET_REF`, `UPKEEP_GITHUB_APP_ID` and `UPKEEP_GITHUB_BOT_ID` independently from trusted runner settings. Inject a single-repository installation token as `UPKEEP_GITHUB_TOKEN` with Contents and Pull requests write permissions. Changes under `.github/workflows` also require Workflows write permission. Keep the token out of the checkout and untrusted jobs. Evaluate branch-triggered jobs and secrets before publishing. Creating a branch or draft may start consumer CI.
+
+```sh
+upkeep workflow-pins --path . --repository org/consumer \
+  --evidence /trusted/pin-evidence.json \
+  --publish-github /trusted/pin-authorization.json
+```
+
+Repeat any `--azure` arguments from the preview. The writer recomputes the edit and verifies both digests, repository identity, token scope, current default branch, base commit and original remote Git blob before writing. It verifies the complete resulting tree and single-parent commit. It never pushes to the default branch, changes an existing ref or merges a PR. The draft includes the release link, old and new commits, approved tree and review digests.
+
+The branch key uses the source repository URL and current pinned commit within the consumer. Competing proposed upgrades from that same pin share a create-only ref even if the base changes. The writer checks all PR states for that ref. An identical active draft returns `existing`. A lost creation response can return `reconciled` after verification. An intentional closure, human edit, occupied branch, stale input or ambiguous state stops delivery. Inspect the branch and PR before retrying. Different starting pins have separate identities. Automatic refresh and replacement of a dismissed proposal are unsupported.
+
+Store the successful JSON output outside the checkout in a protected runner directory. On subsequent runs pass `--prior-publication /trusted/previous.json` for the same tool and consumer. This lets the writer check the recorded PR number and exact source head even after a ref disappears. A dismissed draft can then return `deferred` with reason `closed_review` instead of a conflict. Preserve the previous record if a run fails or has no `observation.review`.
+
+For resumable publication on Unix, first append `--stage-branch /trusted/fresh-receipt.json`. After a `staged` outcome, repeat with `--resume-branch /trusted/fresh-receipt.json` instead. Keep the receipt and its adjacent claim file together in a protected directory outside the checkout. The writer verifies the exact staged head before claiming the receipt for one PR submission. An orphaned branch without a durable receipt requires manual investigation. GitHub cannot atomically combine ref checks and PR submission. Always review the final diff and run consumer checks. Use `--replay-port` only with a trusted loopback test fixture. It sends file contents without credentials.
