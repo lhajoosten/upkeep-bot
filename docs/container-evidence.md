@@ -7,7 +7,7 @@ Use the [release run](https://github.com/lhajoosten/upkeep-bot/actions/workflows
 - `ghcr.io/lhajoosten/upkeep-bot:edge` tracks verified pushes to protected `main`. Its immutable counterpart is `sha-<full 40-character commit>`. The CLI version may stay unchanged across several commits.
 - `ghcr.io/lhajoosten/upkeep-bot:latest` tracks the highest verified stable version, with a matching `vMAJOR.MINOR.PATCH` tag. Changing `edge` never updates `latest`.
 
-Set `RELEASE_TAG` to the version tag or full `sha-…` tag from the publication summary. Set `DIGEST` to its full `sha256:…` manifest digest. From a checkout of that exact source revision, with a recent GitHub CLI, access to the repository and Docker authenticated to GHCR, run the following in Bash.
+Set `RELEASE_TAG` to the version tag or full `sha-…` tag from the publication summary. Set `DIGEST` to its full `sha256:…` manifest digest and `PRODUCER_REF` to `producerRef` from the receipt. From a checkout of that exact source revision, with a recent GitHub CLI, access to the repository and Docker authenticated to GHCR, run the following in Bash.
 
 ```bash
 set -eu
@@ -21,15 +21,29 @@ case "$RELEASE_TAG" in
 esac
 test "$(git rev-parse HEAD)" = "$revision"
 reference="ghcr.io/$repo@$DIGEST"
-for type in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
-  gh attestation verify "oci://$reference" --repo "$repo" \
-    --signer-workflow "$repo/.github/workflows/container-release.yml" \
-    --source-ref "$source_ref" --source-digest "$revision" --predicate-type "$type"
-done
-docker pull --platform linux/amd64 "$reference"
 version=$(PYTHONPATH=scripts python3 -B -c 'from container_release import cli_version; print(cli_version())')
+RELEASE_SHA="$revision" VERSION="$version" bash scripts/verify-container-attestations.sh "$reference" "$PRODUCER_REF" "$source_ref"
+docker pull --platform linux/amd64 "$reference"
 bash scripts/check-container.sh "$reference" "$version"
 ```
+
+## Matching a build across channels
+
+A retry uses its existing immutable tag first. When the destination is absent, a release can use the other channel's immutable tag for the same commit, CLI version, repository and Linux/amd64 platform. Rolling runs only consider a stable Git tag pointing at the exact revision. An absent counterpart or a legacy counterpart without an `io.upkeep.build-ref` label requires a new build. Conflicts or unverifiable signatures stop the run.
+
+The label selects a signing ref. The workflow verifies both SLSA and SPDX signatures against that exact ref, workflow, digest and commit before pulling a retained image. It compares the shipped Cargo.lock byte for byte with the checkout, repeats the smoke test, runs Grype and regenerates the SPDX inventory. For a different destination, the workflow signs a separate channel acceptance statement. A fresh runner checks that signature against the destination ref as well as both original signatures before pulling and testing the digest. The publisher checks the producer's immutable tag again. Each channel still applies its own eligibility and alias checks.
+
+### Measuring reuse
+
+For commit `11613a3`, [stable](https://github.com/lhajoosten/upkeep-bot/actions/runs/48961200957) and [rolling](https://github.com/lhajoosten/upkeep-bot/actions/runs/48961322745) each built a different digest. Times below are seconds from the Actions API. Queue time ends at eligibility start. Elapsed time spans run creation through final job completion. Runner time sums job durations.
+
+| Before reuse | Builds | Build time | Queue | Elapsed | Runner time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stable | 1 | 120 | 130 | 397 | 259 |
+| Rolling, first attempt | 1 | 102 | 318 | 564 | 235 |
+| Rolling, including publication retry | 1 | 102 | 318 | 669 | 250 |
+
+The first rolling promotion failed after independent verification. Retrying just promotion succeeded. The original annotation did not identify a cause. On the first paired release after rollout, compare both receipts and their `producerRef` values, check for one skipped build step, then repeat the timing measurements using the workflow run and per-attempt jobs API. Hosted savings remain unmeasured.
 
 ## Promotion and recovery
 
