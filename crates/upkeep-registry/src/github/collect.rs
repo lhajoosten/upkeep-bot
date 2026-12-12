@@ -14,7 +14,7 @@ type Response = ureq::http::Response<ureq::Body>;
 #[derive(Debug, Error)]
 pub enum CollectError {
     /// Invalid or unbounded source selection.
-    #[error("supply 1–64 approved GitHub owner/repository names or CHANGELOG.md paths")]
+    #[error("supply 1–64 approved GitHub owner/repository names or supported changelog paths")]
     Source,
     /// Invalid prior collection.
     #[error("invalid release evidence cache")]
@@ -197,6 +197,7 @@ fn releases(repo: &str, releases: Vec<Release>) -> Option<Evidence> {
     let mut evidence = Evidence {
         commit: None,
         entries: Vec::new(),
+        lines: Vec::new(),
         rejected: 0,
     };
     for release in releases {
@@ -217,22 +218,22 @@ fn changelog(repo: &str, commit: String, text: &str) -> Option<Evidence> {
     let mut evidence = Evidence {
         commit: Some(commit),
         entries: Vec::new(),
+        lines: Vec::new(),
         rejected: 0,
     };
     let mut fence = None;
     let mut comment = false;
-    for line in text.lines() {
+    let mut lines = text.lines().enumerate().peekable();
+    while let Some((index, line)) = lines.next() {
         if hidden(line, &mut fence, &mut comment) {
             continue;
         }
-        let Some((level, title)) = line.split_once(' ') else {
+        let Some(title) = heading_text(line, lines.peek().map(|(_, next)| *next)) else {
             continue;
         };
-        if !matches!(level, "#" | "##" | "###") {
-            continue;
-        }
         if let Some(tag) = heading(repo, title.trim()) {
             evidence.entries.push(tag.into());
+            evidence.lines.push(u32::try_from(index + 1).ok()?);
             if evidence.entries.len() > 512 {
                 return None;
             }
@@ -243,7 +244,21 @@ fn changelog(repo: &str, commit: String, text: &str) -> Option<Evidence> {
     Some(evidence)
 }
 
-// Exclude illustrative examples and hidden headings. Only column-zero ATX headings qualify.
+fn heading_text<'a>(line: &'a str, next: Option<&str>) -> Option<&'a str> {
+    if let Some(("#" | "##" | "###", title)) = line.split_once(' ') {
+        return Some(title);
+    }
+    // Many HISTORY.md files use Setext dates, e.g. 1.2.3 / 2024-01-02.
+    let rule = next?.trim_end();
+    let marker = rule.as_bytes().first()?;
+    (line.trim_start() == line
+        && rule.len() >= 3
+        && matches!(marker, b'=' | b'-')
+        && rule.bytes().all(|b| b == *marker))
+    .then_some(line)
+}
+
+// Exclude illustrative examples and hidden headings.
 fn hidden(line: &str, fence: &mut Option<(char, usize)>, comment: &mut bool) -> bool {
     let trimmed = line.trim();
     if let Some((marker, count)) = *fence {
@@ -266,32 +281,43 @@ fn hidden(line: &str, fence: &mut Option<(char, usize)>, comment: &mut bool) -> 
     false
 }
 
-// Release Please headings use a compare link and parenthesized date. Validate
-// both ends against the approved repository and heading instead of following it.
-fn compare_heading<'a>(repo: &str, title: &'a str) -> Option<&'a str> {
+// Links in headings are evidence only. Require a canonical target in the
+// approved repository and never follow or forward the supplied URL.
+fn linked_heading<'a>(repo: &str, title: &'a str) -> Option<&'a str> {
     let (label, rest) = title.strip_prefix('[')?.split_once("](")?;
-    let (url, date) = rest.strip_suffix(')')?.split_once(") (")?;
-    let (from, to) = url
-        .strip_prefix(&format!("https://github.com/{repo}/compare/v"))?
-        .split_once("...v")?;
-    if date.len() != 10 || date.parse::<jiff::civil::Date>().is_err() {
+    let version = label.strip_prefix('v').unwrap_or(label);
+    if !super::stable(version) {
         return None;
     }
-    (super::stable(from) && super::stable(to) && label == to).then_some(label)
+    let path = rest
+        .strip_suffix(')')?
+        .strip_prefix(&format!("https://github.com/{repo}/"))?;
+    if path == format!("releases/tag/v{version}") {
+        return Some(label);
+    }
+    let (from, to) = path.strip_prefix("compare/v")?.split_once("...v")?;
+    (super::stable(from) && to == version).then_some(label)
+}
+
+fn dated_title(title: &str) -> Option<&str> {
+    let (token, date) =
+        if let Some(parts) = title.split_once(" - ").or_else(|| title.split_once(" / ")) {
+            parts
+        } else if let Some((token, suffix)) = title.split_once(" (") {
+            (token, suffix.strip_suffix(')')?)
+        } else {
+            return Some(title);
+        };
+    let valid = (date.len() == 10 && date.parse::<jiff::civil::Date>().is_ok())
+        || jiff::civil::Date::strptime("%B %d, %Y", date).is_ok();
+    valid.then_some(token)
 }
 
 fn heading<'a>(repo: &str, title: &'a str) -> Option<&'a str> {
-    if title.contains("](") {
-        return compare_heading(repo, title);
+    let token = dated_title(title.strip_prefix("Version ").unwrap_or(title))?;
+    if token.contains("](") {
+        return linked_heading(repo, token);
     }
-    let token = if let Some((token, date)) = title.split_once(" - ") {
-        if date.len() != 10 || date.parse::<jiff::civil::Date>().is_err() {
-            return None;
-        }
-        token
-    } else {
-        title
-    };
     let tag = token
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
@@ -383,10 +409,20 @@ mod tests {
         assert_eq!(snapshot.sources[path].rejected, 3);
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         let index = Releases::parse(&bytes).unwrap();
-        let lookup = |version| index.lookup("https://github.com/org/a", "a", version, None);
+        let lookup = |version| {
+            index.lookup(
+                "https://github.com/org/a",
+                "a",
+                version,
+                None,
+                &mut Vec::new(),
+            )
+        };
         assert_eq!(
             lookup("1.0.1"),
-            Some(format!("https://github.com/org/a/blob/{sha}/CHANGELOG.md"))
+            Some(format!(
+                "https://github.com/org/a/blob/{sha}/CHANGELOG.md#L2"
+            ))
         );
         for version in ["1.0.0", "1.0.2", "1.0.3", "1.0.4", "1.0.5"] {
             assert_eq!(lookup(version), None);
@@ -405,6 +441,31 @@ mod tests {
             header.replace("2025-10-06", "2025-13-06"),
         ] {
             assert_eq!(heading("npm/node-semver", &invalid), None);
+        }
+    }
+
+    #[test]
+    fn exact_headings_in_public_changelogs_keep_their_source_lines() {
+        let text = "# History\n\n1.2.3 / 2024-01-02\n===============\n~~~md\n1.2.3\n---\n~~~\n## Version 1.2.4 - 2025-01-03\n### v5.0.3 (2025-06-11)\n### 8.0.1 (November 4, 2018)\n## 8.0.1 (November 31, 2018)";
+        let found = changelog("org/repo", "a".repeat(40), text).unwrap();
+        assert_eq!(found.entries, ["1.2.3", "1.2.4", "v5.0.3", "8.0.1"]);
+        assert_eq!(found.lines, [3, 9, 10, 11]);
+        assert_eq!(found.rejected, 1);
+    }
+
+    #[test]
+    fn linked_versions_require_the_approved_release_or_compare_target() {
+        let release = "[4.3.1](https://github.com/TehShrike/deepmerge/releases/tag/v4.3.1)";
+        let compare =
+            "[v1.2.8](https://github.com/minimistjs/minimist/compare/v1.2.7...v1.2.8) - 2023-02-09";
+        assert_eq!(heading("TehShrike/deepmerge", release), Some("4.3.1"));
+        assert_eq!(heading("minimistjs/minimist", compare), Some("v1.2.8"));
+        for invalid in [
+            release.replace("v4.3.1", "v4.3.2"),
+            release.replace("v4.3.1", "v4.3.1?x"),
+            release.replace("TehShrike", "elsewhere"),
+        ] {
+            assert_eq!(heading("TehShrike/deepmerge", &invalid), None);
         }
     }
 

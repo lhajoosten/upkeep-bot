@@ -19,6 +19,8 @@ pub struct NpmRelease {
     pub published_at: Option<String>,
     /// Explicit changelog URL or matching release from a trusted snapshot.
     pub release_notes: Option<String>,
+    /// Same-version public links from explicitly approved evidence, if enabled.
+    pub link_candidates: Vec<crate::github::Candidate>,
     /// Validated upstream repository URL from the release metadata.
     pub source: Option<String>,
 }
@@ -86,18 +88,29 @@ pub fn parse_with_releases(
         let raw = repository.and_then(|r| r.as_str().or_else(|| r.get("url")?.as_str()));
         let source = crate::source_link(raw);
         let directory = repository.and_then(|r| r.get("directory"));
+        let mut link_candidates = Vec::new();
         let release_notes = record
             .changelog
             .as_ref()
-            .and_then(|v| crate::source_link(v.as_str()))
+            .and_then(|v| {
+                let raw = v.as_str()?;
+                crate::source_link(Some(raw)).or_else(|| crate::review_link(raw))
+            })
             .or_else(|| {
                 // Check the original spelling, before URL parsing can normalize dot segments.
-                let repo = raw?.strip_prefix("git+").unwrap_or(raw?);
-                github.lookup(repo, package, &published_version, directory)
+                let repo = raw?;
+                github.lookup(
+                    repo,
+                    package,
+                    &published_version,
+                    directory,
+                    &mut link_candidates,
+                )
             });
         releases.push(NpmRelease {
             source,
             release_notes,
+            link_candidates,
             published_at: times.remove(&published_version),
             published_version,
             version,
