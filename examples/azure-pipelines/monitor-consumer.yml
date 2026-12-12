@@ -1,0 +1,140 @@
+# Install beside monitor.yml in the same protected Azure Repos repository.
+# The selected producer must be trusted. Its reports never authorize writes.
+trigger: none
+pr: none
+resources:
+  pipelines:
+    - pipeline: monitoring
+      source: upkeep-monitor
+      branch: refs/heads/main
+      trigger:
+        branches:
+          include: [refs/heads/main]
+
+pool:
+  vmImage: ubuntu-24.04
+
+steps:
+  - checkout: none
+  - download: monitoring
+    patterns: |
+      **/summary.json
+      **/runtime.json
+  - bash: |
+      set +x
+      set -euo pipefail
+      token=${BUILD_READ_TOKEN:?missing build read token}
+      unset BUILD_READ_TOKEN
+      [[ "$token" =~ ^[a-zA-Z0-9._~+/-]+=*$ ]]
+      [[ "$COLLECTION" =~ ^https://dev\.azure\.com/([a-zA-Z0-9][a-zA-Z0-9-]{0,49})/?$ ]]
+      org=${BASH_REMATCH[1]}
+      uuid='^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$'
+      [[ "$PROJECT_ID" =~ $uuid && "$REPOSITORY_ID" =~ $uuid ]]
+      [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ && "$PRODUCER_ID" =~ ^[1-9][0-9]*$ ]]
+      [[ "$SOURCE_BRANCH" == refs/heads/main && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+      root="https://dev.azure.com/$org/$PROJECT_ID/_apis/build/builds/$PRODUCER_RUN"
+      scratch=$(mktemp -d)
+      trap 'rm -rf -- "$scratch"' EXIT
+      fetch() {
+        local status
+        status=$(printf 'Authorization: Bearer %s\n' "$token" |
+          curl -q --proto '=https' --max-redirs 0 --connect-timeout 5 --max-time 20 \
+            --max-filesize 4194304 --silent --show-error --fail --header @- \
+            --output "$scratch/$1" --write-out '%{http_code}' "$root$2?api-version=7.1")
+        [[ "$status" == 200 ]]
+      }
+      fetch timeline /timeline
+      fetch build ""
+      unset token
+      jq -se --arg run "$PRODUCER_RUN" --arg pipeline "$PRODUCER_ID" \
+        --arg repo "${REPOSITORY_ID,,}" --arg sha "$SOURCE_SHA" '
+        length == 1 and (.[0] | .status == "completed" and .result == "succeeded"
+          and (.id | tostring) == $run and (.definition.id | tostring) == $pipeline
+          and (.repository.id | ascii_downcase) == $repo
+          and .sourceBranch == "refs/heads/main" and .sourceVersion == $sha)
+      ' "$scratch/build" >/dev/null
+      # This producer has one job. Azure records prior attempts separately.
+      attempt=$(jq -ser '
+        select(length == 1) | .[0].records | select(type == "array") |
+        map(select(.type == "Job")) | select(length == 1) | .[0] |
+        select(.identifier == "UpkeepMonitor.__default" and .name == "Monitor dependencies"
+          and .state == "completed" and .result == "succeeded") |
+        .attempt | select(type == "number" and floor == . and . > 0 and . < 1000000000)
+      ' "$scratch/timeline")
+      echo "##vso[task.setvariable variable=UpkeepMonitorAttempt;isReadOnly=true]$attempt"
+    displayName: Verify the producer build and job timeline
+    env:
+      BUILD_READ_TOKEN: $(System.AccessToken)
+      COLLECTION: $(System.CollectionUri)
+      PROJECT_ID: $(System.TeamProjectId)
+      PRODUCER_ID: $(resources.pipeline.monitoring.pipelineID)
+      PRODUCER_RUN: $(resources.pipeline.monitoring.runID)
+      SOURCE_BRANCH: $(Build.SourceBranch)
+      SOURCE_SHA: $(Build.SourceVersion)
+      REPOSITORY_ID: $(Build.Repository.ID)
+  - bash: |
+      set -euo pipefail
+      [[ "$SOURCE_BRANCH" == refs/heads/main && "$PRODUCER_BRANCH" == "$SOURCE_BRANCH" ]]
+      [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCER_SHA" == "$SOURCE_SHA" ]]
+      [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ ]]
+      [[ "$REPOSITORY_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
+      [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+      [[ -d "$DOWNLOAD" && ! -L "$DOWNLOAD" ]]
+      # A retry can leave multiple attempts in one run. Never fall back after failure.
+      shopt -s nullglob
+      attempt=0
+      for dir in "$DOWNLOAD"/upkeep-monitor-*; do
+        [[ -d "$dir" && ! -L "$dir" ]]
+        number=${dir##*-}
+        [[ "${dir##*/}" == "upkeep-monitor-$number" && "$number" =~ ^[1-9][0-9]{0,8}$ ]]
+        if (( number > attempt )); then attempt=$number; fi
+      done
+      [[ "$VERIFIED_ATTEMPT" =~ ^[1-9][0-9]{0,8}$ && "$attempt" == "$VERIFIED_ATTEMPT" ]]
+      cd "$DOWNLOAD/upkeep-monitor-$attempt"
+      for file in runtime.json summary.json; do
+        [[ -f "$file" && ! -L "$file" && $(stat -c %s "$file") -le 16777216 ]]
+      done
+      jq -se --arg repo "$REPOSITORY_ID" --arg sha "$SOURCE_SHA" \
+        --arg branch "$SOURCE_BRANCH" --arg image "$UPKEEP_IMAGE" '
+        length == 1 and (.[0] | .repository == $repo and .revision == $sha
+          and .branch == $branch and .image == $image)
+      ' runtime.json >/dev/null
+      jq -se --arg repo "$REPOSITORY_ID" --arg sha "$SOURCE_SHA" '
+        length == 1 and (.[0] |
+          .schema_version == 1 and .target == $repo and .mode == "report_only" and
+          .plan.schema_version == 1 and .plan.complete == true and
+          (.plan.base_revision == null or .plan.base_revision == $sha) and
+          (.plan.entries | type == "array" and all(.[];
+            (.action == "update_candidate" and (.policy == "report" or .policy == "propose" or .policy == "skip")) or
+            .action == "retain_pin" or .action == "not_installed" or
+            .action == "missing_baseline" or .action == "no_eligible_release")) and
+          ([.plan.entries[] | select(.action == "update_candidate")] as $updates |
+            .candidates == ($updates | length) and
+            .proposals == ([$updates[] | select(.policy == "propose")] | length) and
+            .status == (if .candidates > 0 then "updates_available" else "no_updates" end)))
+      ' summary.json >/dev/null
+      mkdir "$RECEIPT"
+      jq --arg run "$PRODUCER_RUN" --argjson attempt "$attempt" \
+        --arg runtime "$(sha256sum runtime.json | cut -d' ' -f1)" \
+        --arg summary "$(sha256sum summary.json | cut -d' ' -f1)" \
+        --slurpfile origin runtime.json '
+        {schema_version, mode, target, status, candidates, proposals,
+         producer_run:$run, producer_attempt:$attempt, revision:$origin[0].revision,
+         branch:$origin[0].branch, image:$origin[0].image,
+         runtime_sha256:$runtime, summary_sha256:$summary}
+      ' summary.json > "$RECEIPT/receipt.json"
+    displayName: Verify the selected monitoring attempt
+    env:
+      PRODUCER_RUN: $(resources.pipeline.monitoring.runID)
+      VERIFIED_ATTEMPT: $(UpkeepMonitorAttempt)
+      PRODUCER_BRANCH: $(resources.pipeline.monitoring.sourceBranch)
+      PRODUCER_SHA: $(resources.pipeline.monitoring.sourceCommit)
+      SOURCE_BRANCH: $(Build.SourceBranch)
+      SOURCE_SHA: $(Build.SourceVersion)
+      REPOSITORY_ID: $(Build.Repository.ID)
+      UPKEEP_IMAGE: $(UpkeepImage)
+      DOWNLOAD: $(Pipeline.Workspace)/monitoring
+      RECEIPT: $(Build.ArtifactStagingDirectory)/monitor-receipt-$(System.JobAttempt)
+  - publish: $(Build.ArtifactStagingDirectory)/monitor-receipt-$(System.JobAttempt)
+    artifact: monitor-receipt-$(System.JobAttempt)
+    condition: succeeded()

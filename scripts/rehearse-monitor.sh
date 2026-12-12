@@ -70,7 +70,12 @@ docker() {
                 if [[ "$arg" == "$UPKEEP_IMAGE" ]]; then arg=$LOCAL_IMAGE; fi
                 args+=("$arg")
             done
-            command docker "${args[@]}"
+            if [[ -n "${RECORDED_CATALOG:-}" ]]; then
+                command docker run --network=none -i "${args[@]:1}" --stdin \
+                    --as-of 2025-01-01T00:00:00Z < "$RECORDED_CATALOG"
+            else
+                command docker "${args[@]}"
+            fi
             ;;
         *) return 2 ;;
     esac
@@ -97,6 +102,11 @@ echo '{}' > "$CHECKOUT/package.json"
 commit_fixture
 check_run missing-lock 4 partial
 jq -e '.plan.inventory_diagnostics[0].code == "missing_lockfile"' "$REPORT_DIR/summary.json" >/dev/null
+echo '{"dependencies":{"widget":"1.0.0"}}' > "$CHECKOUT/package.json"
+echo '{"lockfileVersion":3,"packages":{"":{"dependencies":{"widget":"1.0.0"}},"node_modules/widget":{"version":"1.0.0"}}}' > "$CHECKOUT/package-lock.json"
+echo '{"npm":{"widget":{"name":"widget","versions":{"1.0.1":{}},"time":{"1.0.1":"2024-12-01T00:00:00Z"}}}}' > "$fixture/catalog.json"
+commit_fixture
+RECORDED_CATALOG="$fixture/catalog.json" check_run available 0 updates_available
 echo 'broken' > "$CHECKOUT/upkeep.yaml"
 commit_fixture
 check_run config 3 failed
@@ -106,4 +116,5 @@ jq -e '.stage == "checkout"' "$REPORT_DIR/summary.json" >/dev/null
 EXPECTED_ID=bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee
 check_run wrong-target 1 failed
 jq -e '.stage == "target"' "$REPORT_DIR/summary.json" >/dev/null
+bash scripts/check-azure-handoff.sh "$fixture"
 echo 'Monitoring pipeline template replay passed.'

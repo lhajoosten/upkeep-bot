@@ -64,7 +64,7 @@ image = "ghcr.io/lhajoosten/upkeep-bot@sha256:" + "a" * 64
 set -euo pipefail
 echo "$1" >> "$FIXTURE_LOG"
 if [[ "$1" == pull ]]; then exit 0; fi
-[[ "$1" == run ]]
+[[ "$1" == run && " $* " == *" --pull=never "* ]]
 args=()
 network_disabled=0
 token_forwarded=0
@@ -198,6 +198,15 @@ def run_entrypoint(operation="report_only"):
 
 
 write_candidate()
+for key, value in [("PRODUCER_RUN", "invalid"), ("PRODUCER_SHA", "0" * 40),
+                   ("PRODUCER_BRANCH", "refs/heads/other")]:
+    original = env[key]
+    env[key] = value
+    rejected = run_entrypoint()
+    assert rejected.returncode != 0
+    assert json.loads((out / "summary.json").read_text())["stage"] == "target"
+    assert not (root / "docker.log").exists()
+    env[key] = original
 p = run_entrypoint()
 assert p.returncode == 0, (p.stdout, p.stderr, (out / "diagnostics.log").read_text())
 assert (

@@ -14,6 +14,7 @@ trap finish EXIT
 [[ "$EXPECTED_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
 [[ "${EXPECTED_ID,,}" == "${REPOSITORY_ID,,}" ]]
 [[ "$SOURCE_BRANCH" == refs/heads/main && "$PRODUCER_BRANCH" == "$SOURCE_BRANCH" ]]
+[[ "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ ]]
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCER_SHA" == "$SOURCE_SHA" ]]
 [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
 stage=runtime
@@ -52,7 +53,7 @@ stage=run
 runner_uid="$(id -u)"
 [[ "$runner_uid" != 0 ]]
 # Keep owner-only prepared evidence readable without changing its permissions.
-args=(run --rm --user "$runner_uid:$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges --memory 768m --cpus 2 --pids-limit 64 --tmpfs /tmp:rw,noexec,nosuid,size=128m --mount "type=bind,src=$CHECKOUT,dst=/workspace,readonly" --mount "type=bind,src=$ARTIFACT,dst=/evidence,readonly")
+args=(run --rm --user "$runner_uid:$(id -g)" --pull=never --read-only --cap-drop ALL --security-opt no-new-privileges --memory 768m --cpus 2 --pids-limit 64 --tmpfs /tmp:rw,noexec,nosuid,size=128m --mount "type=bind,src=$CHECKOUT,dst=/workspace,readonly" --mount "type=bind,src=$ARTIFACT,dst=/evidence,readonly")
 command=(azure-run --run /evidence/run.json)
 if [[ "$OPERATION" == publish ]]; then
   : "${UPKEEP_AZURE_TOKEN:?token required for publication}"
