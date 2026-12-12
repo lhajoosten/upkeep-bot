@@ -81,6 +81,8 @@ enum DeliveryCommand {
     AzurePreview(azure::PreviewArgs),
     /// Publish a verified draft PR through Azure Repos with an explicit runner identity.
     AzurePublish(azure::Args),
+    /// Reconcile one active bot draft against retained and replacement preparation evidence.
+    AzureRefresh(azure::RefreshArgs),
     /// Deliver a fixed, budgeted set of prepared Azure candidates.
     AzureRun(azure::RunArgs),
     /// Prepare a bounded fixed Azure run from a trusted plan.
@@ -220,6 +222,7 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
             },
         ),
         DeliveryCommand::AzurePublish(args) => azure::run(args, azure::Operation::Publish),
+        DeliveryCommand::AzureRefresh(args) => azure::refresh(args),
         DeliveryCommand::AzureRun(args) => azure::run_once(args),
         DeliveryCommand::AzurePrepareRun(args) => prepare::prepare_run(args, config),
         DeliveryCommand::GithubPreview(args) => github::run(args, false),

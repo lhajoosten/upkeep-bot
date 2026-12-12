@@ -154,6 +154,8 @@ struct Entry<'a> {
     feed: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     npm_evidence: Option<NpmEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    python_evidence: Option<super::feeds::PythonEvidence>,
     resolution: Option<Resolution<'a>>,
     matched_groups: Vec<&'a str>,
     #[serde(flatten)]
@@ -183,7 +185,10 @@ fn catalog() -> Result<Catalog, Failure> {
 }
 
 enum Releases {
-    Python(Vec<pypi::PythonRelease>),
+    Python(
+        Vec<pypi::PythonRelease>,
+        Option<super::feeds::PythonEvidence>,
+    ),
     Npm(Vec<npm::NpmRelease>, Option<(String, Vec<u8>)>),
 }
 
@@ -247,7 +252,17 @@ fn releases(
                     release.source = None;
                 }
             }
-            Releases::Python(releases)
+            let evidence = if catalog.is_none() {
+                policy.python_route(feed).ok().map(|(_, route_sha256)| {
+                    super::feeds::PythonEvidence {
+                        route_sha256,
+                        metadata_sha256: super::digest_bytes(&body),
+                    }
+                })
+            } else {
+                None
+            };
+            Releases::Python(releases, evidence)
         })
         .map_err(|e| Failure::new(4, e.to_string())),
         Ecosystem::Npm => (if feed == "public" {
@@ -447,7 +462,7 @@ fn select(
                 },
             )
         }
-        Releases::Python(all) => {
+        Releases::Python(all, _) => {
             let pin = constraint
                 .strip_prefix("==")
                 .and_then(|s| s.parse::<PythonVersion>().ok());
@@ -724,6 +739,10 @@ impl<'a> Planner<'a> {
         entries.extend(decisions.into_iter().map(|decision| Entry {
             declaration,
             feed,
+            python_evidence: match releases_for_package.as_ref() {
+                Some(Ok(Releases::Python(_, evidence))) => evidence.clone(),
+                _ => None,
+            },
             npm_evidence: if config.has_private_feeds("npm") {
                 npm_evidence(name, releases_for_package.as_ref(), &decision)
             } else {
