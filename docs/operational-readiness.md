@@ -6,6 +6,12 @@ The CLI can discover, inventory and plan Python and npm updates offline with rec
 
 The [stable image job](https://github.com/lhajoosten/upkeep-bot/actions/runs/46183712255) reported success for v0.4.0. An anonymous pull check returned 401. Require an authenticated pull by digest and run `bash scripts/check-container.sh "$IMAGE" 0.4.0` from the matching checkout before relying on that artifact. Use the actual version for later images. Record the digest and keep the prior working digest for rollback. See [release operations](releasing.md) and [#97](https://github.com/lhajoosten/upkeep-bot/issues/97).
 
+## Verified changes since the baseline
+
+- [#96](https://github.com/lhajoosten/upkeep-bot/pull/96) raised serde_json to 1.0.157. [#109](https://github.com/lhajoosten/upkeep-bot/pull/109) replaced four yanked resolutions and retained transitive advisory checks under cargo-deny 0.22.3.
+- The [v0.4.1 publication](https://github.com/lhajoosten/upkeep-bot/actions/runs/48936737872) built, smoke-tested and scanned c79139c. Its publication record identifies `ghcr.io/lhajoosten/upkeep-bot@sha256:4f1d4dd3975c789f4265ec5460df404ce8d804133608ca838eb294a944645c38` for both the version and latest at publication time. Grype reported zero matches. An independent anonymous pull was unauthorized.
+- [#105](https://github.com/lhajoosten/upkeep-bot/pull/105) made Lint Gate execution mandatory. Complexity findings are advisory. [#107](https://github.com/lhajoosten/upkeep-bot/pull/107) added throttling replays and bounded Azure read retries.
+
 ## Measuring exercised code
 
 At ce1f4d8, cargo-llvm-cov 0.9.4 reported 69.36% line coverage from the Rust suite alone. Adding the five CI replays raised coverage to 84.07% (8,231 of 9,791 lines). The Azure remote module went from zero to 82.42%. Preserve both layers when reviewing delivery changes. These numbers measure executed lines, including failure paths. They cannot establish that a real provider accepted a request.
