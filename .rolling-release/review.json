@@ -4,30 +4,36 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "05bca0854b960e10cb737dc8de2dc8ae1994c660",
-  "source": "ce5f99f7de0b789eab3fcf11cf5daf4c504fef63",
-  "previousVersion": "0.5.0",
+  "baseline": "7aa673ffe04e7e5b5faece64cf54861430022d2a",
+  "source": "ad455f3bb9caa3dde2aa96d98fe7a37e4540dfe2",
+  "previousVersion": "0.5.1",
   "changes": [
     {
-      "number": 163,
-      "title": "fix(review): support trusted Foundry proxies and explain fallback",
+      "number": 165,
+      "title": "feat(plan): match public npm updates to recorded GitHub releases",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 167,
+      "title": "feat(azure): prioritize advisory remediations within fixed run budgets",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.5.1",
+  "version": "0.6.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "d3b653fbba8167ee894490b207731b7ab8503b7607381149c514175dd870f31f"
+      "sha256": "b390ef6a77c5071b4cab5987c90f1885b8b18fb20cd4c267563de9d271af42a3"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "92df3137801713b4f3ed284fee9f1549323e359b9b7c683d97017cf426bc56ea"
+      "sha256": "c72faa31586305610a9c4bfbb144b915a9e297a1c4edf74f46ccb2c3b2e61a14"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "c3a464a59cb78b1944254166279c1dce2c86c49ba6f0efab03f987ace5c88e1e"
+      "sha256": "bd9cd1815cdf0415212b1b8e1649e64dbdf95ea4a4a4290738d259e515a61a7d"
     }
   ]
 }

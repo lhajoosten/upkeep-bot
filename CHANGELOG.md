@@ -2,6 +2,15 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.6.0
+
+### ✨ Features
+
+- match public npm updates to recorded GitHub releases ([#165](https://github.com/lhajoosten/upkeep-bot/pull/165)) by [@lhajoosten](https://github.com/lhajoosten)
+- prioritize advisory remediations within fixed run budgets ([#167](https://github.com/lhajoosten/upkeep-bot/pull/167)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.5.1...v0.6.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.5.1...v0.6.0)
+
 ## v0.5.1
 
 ### 🐛 Fixes
