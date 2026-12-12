@@ -1,6 +1,9 @@
 //! GitLab inspection exercises verified evidence and the CLI HTTP boundary.
 #![allow(clippy::unwrap_used)]
+#[path = "fixtures/prior_review.rs"]
+mod prior_review;
 use assert_cmd::cargo::cargo_bin_cmd;
+use prior_review::State;
 use serde_json::{Value, json};
 use std::{fs, io::Write, net::TcpListener, process::Command, thread};
 
@@ -301,7 +304,7 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
     assert_eq!(output.status.code(), Some(1));
     let patch = output.stdout;
     fs::write(root.join("patch"), &patch).unwrap();
-    let report = json!({"schema_version":1,"base_revision":base,"patch_sha256":digest(&patch),"resolver_image":"fixture","update_group":null,
+    let report = json!({"schema_version":1,"base_revision":base,"patch_sha256":digest(&patch),"resolver_image":"fixture","update_group":"tools",
       "files":{"nested/package.json":{"before":digest(before_manifest.as_bytes()),"after":digest(after_manifest.as_bytes()),"content":after_manifest},
                "nested/package-lock.json":{"before":digest(before_lock.as_bytes()),"after":digest(after_lock.as_bytes()),"content":after_lock}},
       "updates":[{"declaration":{"ecosystem":"npm","manifest":"nested/package.json","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},"baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":null,"lockfile":"nested/package-lock.json","lockfile_only":false}]});
@@ -344,7 +347,7 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
         .unwrap()
         .to_owned();
     let legacy_key = format!(
-        r#"[{{"project_id":7,"project_path":"group/sub/project","bot_id":11,"branch":"feature/main"}},["package","npm","nested/package.json","dependencies","widget"],"{base}","{}"]"#,
+        r#"[{{"project_id":7,"project_path":"group/sub/project","bot_id":11,"branch":"feature/main"}},["group","tools"],"{base}","{}"]"#,
         digest(&patch)
     );
     assert_eq!(
@@ -368,6 +371,8 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
     let server_requests = requests.clone();
     let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server_closed = closed.clone();
+    let edited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_edited = edited.clone();
     let foreign_author = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server_foreign_author = foreign_author.clone();
     let hide = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -425,7 +430,7 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
             };
             let path = line.split_whitespace().nth(1).unwrap();
             let mut status = "200 OK";
-            let mr = || json!({"iid":42,"state":if server_closed.load(std::sync::atomic::Ordering::SeqCst) { "closed" } else { "opened" },"draft":true,"title":title,"description":description,"author":{"id":if server_foreign_author.load(std::sync::atomic::Ordering::SeqCst) { 12 } else { 11 }},"source_project_id":7,"target_project_id":7,"source_branch":server_source,"target_branch":"feature/main","sha":head().unwrap()});
+            let mr = || json!({"iid":42,"state":if server_closed.load(std::sync::atomic::Ordering::SeqCst) { "closed" } else { "opened" },"draft":true,"title":title,"description":if server_edited.load(std::sync::atomic::Ordering::SeqCst) {"changed"} else {description.as_str()},"author":{"id":if server_foreign_author.load(std::sync::atomic::Ordering::SeqCst) { 12 } else { 11 }},"source_project_id":7,"target_project_id":7,"source_branch":server_source,"target_branch":"feature/main","sha":head().unwrap()});
             let response = if path == "/api/v4/projects/7" {
                 json!({"id":7,"path_with_namespace":"group/sub/project"})
             } else if path == "/api/v4/user" {
@@ -510,7 +515,7 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
             "ecosystem_excluded",
         ),
         (
-            json!({"mode":"publish", "groups":["tools"]}),
+            json!({"mode":"publish", "groups":["other"]}),
             "group_excluded",
         ),
     ] {
@@ -643,6 +648,15 @@ fn publish_creates_and_reconciles_draft_through_public_cli() {
         bare_git(&["show", &format!("{}:nested/sibling.txt", head.trim())]),
         b"unchanged sibling\n"
     );
+    prior_review::exercise(root, &report, &first.stdout, |case| {
+        use std::sync::atomic::Ordering::SeqCst;
+        closed.store(matches!(case, State::Closed), SeqCst);
+        foreign_author.store(matches!(case, State::Foreign), SeqCst);
+        edited.store(matches!(case, State::Edited), SeqCst);
+        with_options(&["--prior-publication", "prior.json"])
+    });
+    edited.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 1);
     let again = run();
     assert!(
         again.status.success(),

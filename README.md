@@ -22,7 +22,7 @@ Look for `manifests`, `dependencies` and `diagnostics`. To see installed version
 
 The image runs as UID/GID 1000. On Linux, add `--user "$(id -u):$(id -g)"` before the image name if the checkout requires your user ID. For automation, [verify and pin an image digest](docs/container-evidence.md). The `latest` tag follows stable releases and `edge` follows verified main builds.
 
-Use [workflow-pins](docs/workflow-pins.md) for a separate offline inventory of GitHub reusable workflows and Azure pipeline template references, or to preview one verified commit update.
+Use [workflow-pins](docs/workflow-pins.md) for a separate offline inventory of GitHub reusable workflows and Azure pipeline template references, preview one verified commit update, or explicitly authorize a GitHub draft from that preview.
 
 ## Try a complete plan offline
 

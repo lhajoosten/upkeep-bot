@@ -1,6 +1,9 @@
 //! GitHub inspection exercises verified evidence and the CLI HTTP boundary.
 #![allow(clippy::unwrap_used)]
+#[path = "fixtures/prior_review.rs"]
+mod prior_review;
 use assert_cmd::cargo::cargo_bin_cmd;
+use prior_review::State;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -327,6 +330,12 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
             branch, source,
             "App configuration must not change candidate identity"
         );
+        report["update_group"] = json!("tools");
+        fs::write(root.join("report"), report.to_string()).unwrap();
+        let grouped: Value = serde_json::from_slice(&run(&[]).stdout).unwrap();
+        let branch = grouped["pull_request"]["head"].as_str().unwrap().to_owned();
+        assert_ne!(branch, source);
+        let published = grouped;
         let title = published["pull_request"]["title"].clone();
         let body = published["pull_request"]["body"].clone();
         let state = Arc::new(Mutex::new((
@@ -411,12 +420,18 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
                         entries.push(json!({"path":"unexpected-empty", "mode":"040000", "type":"tree", "sha":"a".repeat(40)}));
                     }
                     json!({"sha":if is_base { tree.clone() } else { "c".repeat(40) },"truncated":false,"tree":entries})
-                } else if line.starts_with("GET /repos/example/repo/pulls?") {
-                    assert!(line.contains("state=all"));
-                    if state.6 {
+                } else if line.starts_with("GET /repos/example/repo/pulls?")
+                    || line == "GET /repos/example/repo/pulls/42 HTTP/1.1"
+                {
+                    let review = json!({"number":42,"state":if state.6 {"closed"} else {"open"},"draft":true,"title":title,"body":if state.2 { json!("foreign advisory") } else { body.clone() },"user":{"id":if state.4 { 12 } else { 11 }},"head":{"ref":branch,"sha":"d".repeat(40),"repo":{"id":7}},"base":{"ref":"main","sha":base,"repo":{"id":7}}});
+                    if line.contains("/pulls/42 ") {
+                        assert!(state.1);
+                        review
+                    } else if state.6 {
                         json!([{"number":41,"state":"closed"}])
                     } else if state.1 {
-                        json!([{"number":42,"state":"open","draft":true,"title":title,"body":if state.2 { json!("foreign advisory") } else { body.clone() },"user":{"id":if state.4 { 12 } else { 11 }},"head":{"ref":branch,"sha":"d".repeat(40),"repo":{"id":7}},"base":{"ref":"main","sha":base,"repo":{"id":7}}}])
+                        assert!(line.contains("state=all"));
+                        json!([review])
                     } else {
                         json!([])
                     }
@@ -508,6 +523,16 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
             serde_json::from_slice::<Value>(&first.stdout).unwrap()["observation"]["outcome"],
             "reconciled"
         );
+        prior_review::exercise(root, &report, &first.stdout, |case| {
+            {
+                let mut state = state.lock().unwrap();
+                state.6 = matches!(case, State::Closed);
+                state.4 = matches!(case, State::Foreign);
+                state.2 = matches!(case, State::Edited);
+            }
+            with_options(&["--prior-publication", "prior.json"])
+        });
+        state.lock().unwrap().2 = false;
         let second = publish();
         assert!(
             second.status.success(),

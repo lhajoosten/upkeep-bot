@@ -15,6 +15,7 @@ mod pr_context;
 mod prepare;
 mod release_evidence;
 mod resolver;
+mod review;
 mod runtime;
 mod tls;
 mod workflow_pins;

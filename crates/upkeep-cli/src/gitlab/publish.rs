@@ -1,6 +1,7 @@
 //! GitLab create-only transport and draft merge request publication.
 use super::{Failure, Remote, Target, sha};
 use crate::branch_handoff::{self, Handoff};
+use crate::review::{Candidate, Review};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -362,17 +363,19 @@ pub(super) fn create(
     target: &Target,
     port: Option<u16>,
     replay: Option<&Path>,
-    source: &str,
+    candidate: &Candidate,
     base: &str,
     changes: &BTreeMap<PathBuf, String>,
     title: &str,
     body: &str,
 ) -> Result<Value, Failure> {
+    let source = candidate.source.as_str();
     authorize_runner(target)?;
     let remote = verified_remote(target, port)?;
     let git = Git::new(target, replay, remote.token.clone())?;
     let commit = git.candidate(target, base, changes, title)?;
     let draft = Draft {
+        candidate,
         target,
         base,
         source,
@@ -380,24 +383,115 @@ pub(super) fn create(
         body,
         commit: &commit,
     };
-    let handoff = options.prepare((
-        "gitlab-v1",
-        port.is_some(),
-        target,
-        source,
-        base,
-        title,
-        body,
-    ))?;
-    if let Some(id) = draft.reconcile(&remote, handoff.head())? {
-        return Ok(json!({"outcome":"existing", "merge_request":id}));
+    if let Some(result) = draft.prior_decision(&remote)? {
+        return Ok(result);
     }
-    if handoff.head().is_some() {
-        draft.check_branch(&remote)?;
-        handoff.claim()?;
-        return draft.submit(&remote);
+    draft.deliver(&remote, &git, options, port)
+}
+
+impl Draft<'_> {
+    fn deliver(
+        &self,
+        remote: &Remote,
+        git: &Git,
+        options: &branch_handoff::Args,
+        port: Option<u16>,
+    ) -> Result<Value, Failure> {
+        let Self {
+            source,
+            target,
+            candidate,
+            title,
+            body,
+            base,
+            ..
+        } = *self;
+        let handoff = options.prepare(
+            candidate.prior.as_ref(),
+            (
+                "gitlab-v1",
+                port.is_some(),
+                target,
+                source,
+                base,
+                title,
+                body,
+            ),
+        )?;
+        if let Some(id) = self.reconcile(remote, handoff.head())? {
+            return self.published("existing", id);
+        }
+        if handoff.head().is_some() {
+            self.check_branch(remote)?;
+            handoff.claim()?;
+            return self.submit(remote);
+        }
+        self.publish(remote, git, &handoff)
     }
-    draft.publish(&remote, &git, &handoff)
+
+    fn published(&self, outcome: &str, id: u64) -> Result<Value, Failure> {
+        self.candidate.published(
+            "merge_request",
+            outcome,
+            id,
+            self.commit,
+            self.title,
+            self.body,
+        )
+    }
+
+    fn prior_decision(&self, remote: &Remote) -> Result<Option<Value>, Failure> {
+        let Some(old) = &self.candidate.prior else {
+            return Ok(None);
+        };
+        self.check_base(remote)?;
+        let detail: Value = remote.required(&format!("/merge_requests/{}", old.id), &[])?;
+        old.check_text(&detail["title"], &detail["description"])?;
+        let active = self.check_prior(&detail, old)?;
+        if active
+            && old.source == self.source
+            && self.reconcile(remote, Some(&old.head))? != Some(old.id)
+        {
+            return Err(Failure::new(
+                5,
+                "prior GitLab merge request history changed",
+            ));
+        }
+        let head = remote.branch(&old.source)?.map(|b| b.commit.id);
+        self.candidate.decision(
+            old,
+            active,
+            head.as_deref(),
+            "merge_request",
+            self.title,
+            self.body,
+        )
+    }
+
+    fn check_prior(&self, m: &Value, old: &Review) -> Result<bool, Failure> {
+        if m["iid"] != old.id
+            || m["author"]["id"] != self.target.bot_id
+            || m["source_project_id"] != self.target.project_id
+            || m["target_project_id"] != self.target.project_id
+            || m["source_branch"] != old.source
+            || m["sha"] != old.head
+            || m["target_branch"] != self.target.branch
+        {
+            return Err(Failure::new(
+                5,
+                "prior GitLab merge request identity changed",
+            ));
+        }
+
+        match m["state"].as_str() {
+            Some("opened") if m["draft"] == true => Ok(true),
+            Some("closed" | "merged") => Ok(false),
+            _ => Err(Failure::new(
+                5,
+                "prior GitLab merge request state requires review",
+            )),
+        }
+    }
 }
 
 fn authorize_runner(target: &Target) -> Result<(), Failure> {
@@ -438,6 +532,7 @@ fn verified_remote(target: &Target, port: Option<u16>) -> Result<Remote, Failure
 }
 
 struct Draft<'a> {
+    candidate: &'a Candidate,
     target: &'a Target,
     base: &'a str,
     source: &'a str,
@@ -559,7 +654,7 @@ impl Draft<'_> {
         self.check_base(remote)?;
         if git.push_new(source, commit).is_err() {
             return match self.reconcile(remote, None)? {
-                Some(id) => Ok(json!({"outcome":"reconciled", "merge_request":id})),
+                Some(id) => self.published("reconciled", id),
                 None => Err(Failure::new(
                     5,
                     "GitLab source creation outcome is ambiguous",
@@ -591,10 +686,19 @@ impl Draft<'_> {
             body,
             ..
         } = *self;
+        // A maintainer can reactivate an older review during staging.
+        if let Some(result) = self.prior_decision(remote)? {
+            return Ok(result);
+        }
         let posted = remote.post_merge_request(&json!({"source_branch":source,"target_branch":target.branch,"title":title,"description":body}));
         match self.reconcile(remote, None)? {
-            Some(id) => Ok(
-                json!({"outcome":if posted.is_ok() { "created" } else { "reconciled" }, "merge_request":id}),
+            Some(id) => self.published(
+                if posted.is_ok() {
+                    "created"
+                } else {
+                    "reconciled"
+                },
+                id,
             ),
             None => Err(Failure::new(
                 5,

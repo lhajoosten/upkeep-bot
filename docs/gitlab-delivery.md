@@ -36,3 +36,5 @@ A network error can leave an orphaned source branch or an ambiguous merge reques
 `--replay-port` and `--replay-git` together use credential-free loopback HTTP and a local Git repository for tests; they are not production authorization mechanisms. No live GitLab writes are made during replay.
 
 For a recoverable handoff between branch creation and submission, use [two-step publication](branch-recovery.md) with a protected runner receipt.
+
+Use [prior publication evidence](branch-recovery.md#carry-a-previous-review-across-changed-candidates) with `--prior-publication` to defer changed candidates while a bot draft is open and honor closure of the same proposed versions after rebasing.

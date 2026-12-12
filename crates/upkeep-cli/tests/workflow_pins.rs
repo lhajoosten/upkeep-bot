@@ -368,3 +368,6 @@ fn azure_git_endpoints_block_approvals_for_an_identically_named_repository() {
         assert!(!report.to_string().contains("secret-connection"));
     }
 }
+
+#[path = "workflow_pins/delivery.rs"]
+mod delivery;

@@ -1,7 +1,9 @@
 //! GitHub delivery preview, inspection, and create-only publication.
+mod pins;
 mod publish;
-use super::{Failure, azure, delivery_files, digest_bytes, pr_context};
+use super::{Failure, azure, delivery_files, pr_context, review};
 use clap::Args as ClapArgs;
+pub(super) use pins::PinRequest;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Write},
@@ -74,8 +76,12 @@ fn read_target(args: &Args) -> Result<Target, Failure> {
         .target
         .clone()
         .unwrap_or_else(|| args.path.join(".upkeep/github.json"));
-    let mut target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
+    let target: Target = serde_json::from_slice(&pr_context::read(&target_path, 64 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid GitHub delivery target"))?;
+    validate_target(target)
+}
+
+fn validate_target(mut target: Target) -> Result<Target, Failure> {
     if !component(&target.owner)
         || !component(&target.repository)
         || target.repository_id == 0
@@ -96,29 +102,6 @@ fn read_target(args: &Args) -> Result<Target, Failure> {
     target.owner.make_ascii_lowercase();
     target.repository.make_ascii_lowercase();
     Ok(target)
-}
-
-fn source_branch(target: &Target, report: &pr_context::Prepared) -> Result<String, Failure> {
-    let identity = match (&report.update_group, &report.updates[..]) {
-        (Some(name), _) => serde_json::json!(["group", name]),
-        (None, [m]) => serde_json::json!([
-            "package",
-            m.declaration.ecosystem,
-            m.declaration.manifest,
-            m.declaration.group,
-            m.declaration.name
-        ]),
-        _ => return Err(Failure::new(5, "invalid update identity")),
-    };
-    // Include the candidate, so a subsequent update never changes an existing ref.
-    let key = serde_json::to_vec(&(
-        target,
-        &identity,
-        &report.base_revision,
-        &report.patch_sha256,
-    ))
-    .map_err(|_| Failure::new(5, "invalid target identity"))?;
-    Ok(format!("upkeep/{}", &digest_bytes(&key)[..32]))
 }
 
 fn verified_changes(
@@ -144,7 +127,13 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     let target = read_target(&args)?;
     let (report, title, body) = pr_context::render(&args.evidence, None)?;
     let changes = verified_changes(&args, &report)?;
-    let source = source_branch(&target, &report)?;
+    let candidate = review::Candidate::new(
+        &target,
+        &report,
+        ("github", target.app_id, args.replay_port.is_some()),
+        args.handoff.prior_publication.as_deref(),
+    )?;
+    let source = candidate.source.as_str();
     let deferral = target.rollout.deferral(
         report.update_group.as_deref(),
         report
@@ -160,21 +149,23 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             &args.handoff,
             &target,
             args.replay_port,
-            &source,
+            &candidate,
             &report.base_revision,
             &changes,
             &title,
             &body,
+            None,
         )?)
     } else if args.inspect {
         Some(Remote::new(&target, args.replay_port)?.observe(
             &target,
-            &source,
+            source,
             &report.base_revision,
         )?)
     } else {
         None
     };
+    let deferral = deferral.or_else(|| observation.as_ref().and_then(|row| row["reason"].as_str()));
     let output = serde_json::json!({"mode":if publish { "publish" } else { "dry_run" }, "publication":if deferral.is_some() { "deferred" } else { "eligible" }, "reason":deferral, "target":target, "expected_base":report.base_revision,
         "patch_sha256":report.patch_sha256, "files":changes.keys().collect::<Vec<_>>(),
         "pull_request_endpoint":format!("https://api.github.com/repos/{}/{}/pulls",target.owner,target.repository),
