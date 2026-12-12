@@ -16,10 +16,12 @@ class WorkflowPinAuditTests(unittest.TestCase):
         ]
         self.assertCountEqual(
             [use.workflow_path for use in provider],
-            ["release-cycle.yaml", "release-quality.yaml"],
+            ["release-cycle.yaml", "release-quality.yaml", "pr-title.yml"],
         )
         self.assertTrue(all(use.pinned for use in provider))
-        self.assertEqual(len({use.ref for use in provider}), 1)
+        # The read-only title check can advance without upgrading the release writer.
+        release_refs = {use.ref for use in provider if use.workflow_path != "pr-title.yml"}
+        self.assertEqual(len(release_refs), 1)
 
     def test_reports_reusable_workflow_refs_and_pin_state(self):
         fixture = (
