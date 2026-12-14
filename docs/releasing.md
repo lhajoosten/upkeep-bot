@@ -10,7 +10,7 @@ Keep both provider references on the same reviewed commit. Upgrade the trigger a
 
 The original stable release boundary was `v0.1.0` at `34a6d49ef01840de33da11c40cc91bc7656d971c`. The legacy bootstrap commits, old release landings and both commit-message repairs are ancestors of that tag. Rolling Release reads the [legacy snapshot](https://github.com/lhajoosten/upkeep-bot/blob/34a6d49ef01840de33da11c40cc91bc7656d971c/.release-log/inputs.json) from that historical commit. Keep the current `.rolling-release/review.json` in the repository for proposal verification. Leave `ROLLING_RELEASE_START_SHA` unset so the provider uses the latest stable tag.
 
-Configure `RELEASE_APP_ID`, the `RELEASE_APP_PRIVATE_KEY` secret and the `ROLLING_RELEASE_BOT` login. Restrict creation, updates and deletion of `release/next` to the release App. Writes require `ROLLING_RELEASE_V010_ENABLED=true` and are paused by `RELEASE_LOG_WRITE_ENABLED=false`.
+Configure `RELEASE_APP_ID`, the `ROLLING_RELEASE_PRIVATE_KEY` secret and the `ROLLING_RELEASE_BOT` login. Restrict creation, updates and deletion of `release/next` to the release App. Writes require `ROLLING_RELEASE_V010_ENABLED=true` and are paused by `RELEASE_LOG_WRITE_ENABLED=false`.
 
 To preview, dispatch **Rolling Release** without a retry number. It reads the default branch with the read-only runner token. Review the stable boundary, selected PRs, version and proposed file changes before enabling writes. A manual retry by PR number requires protected `main` and enabled writes. Merge each release proposal only after its version, changelog and Cargo changes have been reviewed.
 
