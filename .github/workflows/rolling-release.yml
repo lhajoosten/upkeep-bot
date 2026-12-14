@@ -39,4 +39,4 @@ jobs:
       image-enabled: 'false'
       app-id: ${{ vars.RELEASE_APP_ID }}
     secrets:
-      app-private-key: ${{ github.event_name == 'workflow_dispatch' && inputs.retry-pr == '' && 'unused-for-read-only-preview' || secrets.RELEASE_APP_PRIVATE_KEY }}
+      app-private-key: ${{ github.event_name == 'workflow_dispatch' && inputs.retry-pr == '' && 'unused-for-read-only-preview' || secrets.ROLLING_RELEASE_PRIVATE_KEY }}
