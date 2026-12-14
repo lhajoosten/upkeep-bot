@@ -28,7 +28,7 @@ jobs:
       contents: write
       pull-requests: write
       packages: write
-    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@3424699763853243c2f6ebed667087692a603629 # v0.10.2
+    uses: lhajoosten/rolling-release/.github/workflows/release-cycle.yaml@c596f6b0964957b0d01a9fd62cf9c3d1f802fba2 # v0.12.1
     with:
       retry-pr: ${{ inputs.retry-pr }}
       # Require deliberate activation after the paused pilot and ruleset review.
