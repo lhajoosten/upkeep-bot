@@ -1,75 +1,45 @@
 {
   "schema": 1,
-  "producer": "3424699763853243c2f6ebed667087692a603629",
+  "producer": "c596f6b0964957b0d01a9fd62cf9c3d1f802fba2",
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "495510a73438cafc2ca1ae97e3241705b58c1ecf",
-  "source": "5d6db6bf4074a4ea44004946aa3d86665d4ea5cf",
-  "previousVersion": "0.7.0",
+  "baseline": "044e9ea729b03831a057dea8a228ad7d23d8f79b",
+  "source": "0886b2502963ecb93fed9d37d14cb871179207d5",
+  "previousVersion": "0.8.0",
   "changes": [
     {
-      "number": 186,
-      "title": "docs: map v0.8 goals to verified Azure adoption limits",
+      "number": 203,
+      "title": "ci(titles): require scoped pull request titles",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 187,
-      "title": "test(advisories): verify lockfile-only transitive npm remediation",
+      "number": 204,
+      "title": "fix(ci): migrate bot secrets and publish lint checks",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 189,
-      "title": "chore: retire legacy root files and consolidate project guidance",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 190,
-      "title": "feat(azure): refresh verified grouped drafts by fast-forward",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 191,
-      "title": "feat(prepare): verify groups of private Python wheel pins",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 193,
-      "title": "feat(azure): verify monitoring handoffs and authenticate private pulls",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 194,
-      "title": "feat(delivery): guard changed proposals with verified prior reviews",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 195,
-      "title": "feat(workflows): publish one authorized CI pin as a GitHub draft",
+      "number": 205,
+      "title": "ci(release): pin Rolling Release workflows to v0.12.1",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.8.0",
+  "version": "0.8.1",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "45d9f323f21c814a80f2ad762e2a58d570a7183407bd173bf8128e4956ff9a6a"
+      "sha256": "a9dddc9bc6f0edca4ef1bb25ffa9ee1aa536435cf9042c1ace6ea13858e04498"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "f03a58dfd9f2f494b3819153ddd2409608f027163ef269bdeb1b170d051c13bd"
+      "sha256": "b7e5b535e19e8ca168006022bb91a460edbc7d8c3aa45eb20d1a42b538f64cd0"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "9b62f881545bcbc73ea6d9dd4e8c35e7a0605a3a2673ce7d6f4b04090bc10104"
+      "sha256": "71f969ffacd67c2300d81d1734a3723445637caaafcb5263c0ef0d9046f67c7e"
     }
   ]
 }

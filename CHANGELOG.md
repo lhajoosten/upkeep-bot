@@ -2,6 +2,19 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.8.1
+
+### 🐛 Fixes
+
+- migrate bot secrets and publish lint checks ([#204](https://github.com/lhajoosten/upkeep-bot/pull/204)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- require scoped pull request titles ([#203](https://github.com/lhajoosten/upkeep-bot/pull/203)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin Rolling Release workflows to v0.12.1 ([#205](https://github.com/lhajoosten/upkeep-bot/pull/205)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.8.0...v0.8.1](https://github.com/lhajoosten/upkeep-bot/compare/v0.8.0...v0.8.1)
+
 ## v0.8.0
 
 ### ✨ Features
