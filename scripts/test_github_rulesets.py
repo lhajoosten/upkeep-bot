@@ -39,7 +39,7 @@ class RulesetTests(unittest.TestCase):
     def test_preserves_other_rules_and_existing_approvals(self):
         original = copy.deepcopy([self.main, self.release])
         plan = changes([self.main, self.release], 33)
-        self.assertEqual([identifier for identifier, _ in plan], [10, None, None])
+        self.assertEqual([identifier for identifier, _ in plan], [10, None, None, None])
         updated = plan[0][1]
         self.assertEqual(updated["rules"][2]["parameters"]["required_approving_review_count"], 1)
         self.assertTrue(updated["rules"][2]["parameters"]["required_review_thread_resolution"])
@@ -49,6 +49,10 @@ class RulesetTests(unittest.TestCase):
             {"actor_id": 33, "actor_type": "Integration", "bypass_mode": "always"}])
         self.assertEqual(plan[2][1]["bypass_actors"], [])
         self.assertIn({"type": "non_fast_forward"}, plan[2][1]["rules"])
+        state = plan[3][1]
+        self.assertEqual(state["conditions"]["ref_name"]["include"], ["refs/heads/upkeep/state"])
+        self.assertEqual(state["rules"], [{"type": "deletion"}])
+        self.assertEqual(state["bypass_actors"], [])
 
     def test_idempotent_after_readback(self):
         plan = changes([self.main, self.release], 33)

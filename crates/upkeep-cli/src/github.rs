@@ -20,6 +20,9 @@ pub(super) struct Args {
     /// Check the repository, refs and pull request through the GitHub API.
     #[arg(long)]
     inspect: bool,
+    /// Persist publication intents and verified review receipts on upkeep/state.
+    #[arg(long, conflicts_with_all = ["prior_publication", "stage_branch", "resume_branch"])]
+    persist_state: bool,
     /// Replay GitHub responses on loopback without credentials.
     #[arg(long)]
     replay_port: Option<u16>,
@@ -61,6 +64,9 @@ fn sha(s: &str) -> bool {
 impl Args {
     fn validate_options(&self, publish: bool) -> Result<(), Failure> {
         self.handoff.check(publish)?;
+        if self.persist_state && !publish {
+            return Err(Failure::new(5, "GitHub receipt state requires publication"));
+        }
         if self.replay_port.is_some() && !self.inspect && !publish {
             return Err(Failure::new(
                 5,
@@ -127,13 +133,13 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     let target = read_target(&args)?;
     let (report, title, body) = pr_context::render(&args.evidence, None)?;
     let changes = verified_changes(&args, &report)?;
-    let candidate = review::Candidate::new(
+    let mut candidate = review::Candidate::new(
         &target,
         &report,
         ("github", target.app_id, args.replay_port.is_some()),
         args.handoff.prior_publication.as_deref(),
     )?;
-    let source = candidate.source.as_str();
+    let source = candidate.source.clone();
     let deferral = target.rollout.deferral(
         report.update_group.as_deref(),
         report
@@ -149,17 +155,20 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             &args.handoff,
             &target,
             args.replay_port,
-            &candidate,
-            &report.base_revision,
-            &changes,
-            &title,
-            &body,
-            None,
+            &mut candidate,
+            publish::Publication {
+                base: &report.base_revision,
+                changes: &changes,
+                title: &title,
+                body: &body,
+                pin_input: None,
+                persist_state: args.persist_state,
+            },
         )?)
     } else if args.inspect {
         Some(Remote::new(&target, args.replay_port)?.observe(
             &target,
-            source,
+            &source,
             &report.base_revision,
         )?)
     } else {

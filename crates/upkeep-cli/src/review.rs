@@ -13,7 +13,7 @@ pub(super) struct Candidate {
     targets: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Review {
     pub id: u64,
@@ -79,11 +79,17 @@ impl Review {
             serde_json::from_slice(&pr_context::read(path, 8 * 1024 * 1024)?)
                 .map_err(|_| Failure::new(5, "invalid previous publication"))?;
         let review = previous.observation.review;
-        if review.id == 0
-            || review.scope != scope
-            || !valid_hex(&review.head, 40)
-            || !valid_hex(&review.targets, 64)
-            || !review
+        review.validate(scope)?;
+        Ok(review)
+    }
+
+    pub(super) fn validate(&self, scope: &str) -> Result<(), Failure> {
+        if self.id == 0
+            || self.scope != scope
+            || !valid_hex(&self.head, 40)
+            || !valid_hex(&self.targets, 64)
+            || !valid_hex(&self.text, 64)
+            || !self
                 .source
                 .strip_prefix("upkeep/")
                 .is_some_and(|id| valid_hex(id, 32))
@@ -93,7 +99,7 @@ impl Review {
                 "previous publication differs from update scope",
             ));
         }
-        Ok(review)
+        Ok(())
     }
 
     pub fn check_text(&self, title: &Value, body: &Value) -> Result<(), Failure> {
@@ -108,6 +114,18 @@ impl Review {
 }
 
 impl Candidate {
+    pub(super) fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    pub(super) fn publication_fingerprint(
+        &self,
+        title: &str,
+        body: &str,
+    ) -> Result<String, Failure> {
+        digest((&self.source, title, body))
+    }
+
     pub fn workflow(
         target: impl Serialize,
         repository_url: &str,

@@ -26,6 +26,9 @@ pub(super) struct Args {
     /// Publish one draft via an external GitHub pin authorization.
     #[arg(long, requires = "evidence")]
     publish_github: Option<PathBuf>,
+    /// Persist publication intents and verified review receipts on upkeep/state.
+    #[arg(long, requires = "publish_github", conflicts_with_all = ["prior_publication", "stage_branch", "resume_branch"])]
+    persist_state: bool,
     /// Replay GitHub responses on loopback without credentials.
     #[arg(long, requires = "publish_github")]
     replay_port: Option<u16>,
@@ -367,7 +370,7 @@ fn publish(
             preview.result_sha256
         ),
     };
-    pin.publish(path, args.replay_port, &args.handoff)
+    pin.publish(path, args.replay_port, &args.handoff, args.persist_state)
 }
 
 fn plan(
