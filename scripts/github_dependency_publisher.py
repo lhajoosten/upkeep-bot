@@ -16,6 +16,7 @@ from github_scheduler import SchedulerError, checkout, discover_installation, in
 from github_pin_publisher import Runner, command_json, open_proposals, target_descriptor, write_json
 
 IMAGE = re.compile(r"ghcr\.io/lhajoosten/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}")
+RESOLVER_IMAGE = re.compile(r"ghcr\.io/(?:lhajoosten/[a-z0-9][a-z0-9._/-]*|astral-sh/uv)@sha256:[0-9a-f]{64}")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -25,14 +26,23 @@ class Policy:
     resolver_image: str
     cache_image: str
     feed_policy: dict | None = None
+    configuration: dict | None = None
+    allow_public_registry: bool = False
+    candidate: dict | None = None
 
     def validate(self) -> None:
         if type(self.repository_id) is not int or self.repository_id <= 0:
             raise SchedulerError("Invalid consumer identity.")
-        if not all(IMAGE.fullmatch(image) for image in (self.resolver_image, self.cache_image)):
+        if not RESOLVER_IMAGE.fullmatch(self.resolver_image) or not IMAGE.fullmatch(self.cache_image):
             raise SchedulerError("Resolver and cache must be approved immutable GHCR images.")
         if self.feed_policy is not None and not isinstance(self.feed_policy, dict):
             raise SchedulerError("Invalid approved feed routing.")
+        if self.configuration is not None and not isinstance(self.configuration, dict):
+            raise SchedulerError("Invalid approved consumer configuration.")
+        if type(self.allow_public_registry) is not bool:
+            raise SchedulerError("Invalid private registry authorization.")
+        if self.candidate is not None:
+            selection_args(self.candidate)
 
 
 def policies(raw: str) -> dict[int, Policy]:
@@ -99,25 +109,42 @@ def copy_cache(image: str, cache: Path) -> None:
 
 def selection_args(candidate: dict) -> list[str]:
     if candidate["kind"] == "group":
-        return ["--update-group", candidate["update_group"]]
-    if candidate["kind"] != "individual":
+        keys = ("update_group",)
+    elif candidate["kind"] == "individual":
+        keys = ("manifest", "group", "package", "target")
+    else:
         raise SchedulerError("Unknown dependency selection.")
-    return [arg for key in ("manifest", "group", "package", "target") for arg in (f"--{key}", candidate[key])]
+    if set(candidate) != {"kind", *keys} or not all(isinstance(candidate[key], str) and candidate[key] for key in keys):
+        raise SchedulerError("Invalid dependency selection.")
+    return [f"--{key.replace('_', '-')}={candidate[key]}" for key in keys]
 
 
-def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path) -> str:
+def policy_options(policy: Policy, workspace: Path) -> tuple[list[str], list[str]]:
     options = []
+    config_options = []
+    if policy.configuration is not None:
+        config = workspace / "config.json"
+        write_json(config, policy.configuration)
+        config_options = ["--config", str(config)]
     if policy.feed_policy is not None:
         feed = workspace / "feed.json"
         write_json(feed, policy.feed_policy)
         options = ["--feed-policy", str(feed)]
-    status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), *options])
+    return config_options, options
+
+
+def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path) -> str:
+    config_options, options = policy_options(policy, workspace)
+    status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), *config_options, *options])
     if status != 0 or monitor["plan"]["complete"] is not True:
         return "partial"
     plan = workspace / "plan.json"
     write_json(plan, monitor["plan"])
-    _, selection = command_json([runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "1"])
-    if not selection["candidates"]:
+    _, selection = command_json([runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "10", *config_options])
+    candidates = selection["candidates"]
+    if policy.candidate is not None:
+        candidates = [candidate for candidate in candidates if candidate == policy.candidate]
+    if not candidates:
         return "no_candidate"
     resolver = pull(policy.resolver_image)
     cache_image = pull(policy.cache_image)
@@ -126,7 +153,7 @@ def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consume
     patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
     args = [runner.upkeep, "prepare", "--path", str(consumer), "--plan", str(plan),
             "--resolver-image", resolver, "--resolver-cache", str(cache), "--delivery-report",
-            "--output", str(patch), *options, *selection_args(selection["candidates"][0])]
+            "--output", str(patch), *config_options, *options, *selection_args(candidates[0])]
     status, evidence = command_json(args)
     if status != 0:
         return "partial"
@@ -140,7 +167,7 @@ def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consume
 
 
 def run_consumer(runner: Runner, repo: dict, policy: Policy) -> str:
-    if repo["private"] and policy.feed_policy is None:
+    if repo["private"] and (not policy.allow_public_registry or policy.configuration is None or policy.feed_policy is None):
         return "feed_review_required"
     with tempfile.TemporaryDirectory(prefix="upkeep-dependency-") as directory:
         workspace = Path(directory)
