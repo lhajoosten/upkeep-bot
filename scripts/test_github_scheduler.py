@@ -20,7 +20,7 @@ class SchedulerTests(unittest.TestCase):
             patch.object(scheduler, "list_items", return_value=[{"id": 42}]),
             patch.object(scheduler, "checkout", side_effect=lambda *args: calls.append("checkout")),
             patch.object(scheduler, "revoke", side_effect=lambda *args: calls.append("revoke")),
-            patch.object(scheduler, "check", side_effect=lambda _, __, cmd, ___: calls.append(cmd) or "complete"),
+            patch.object(scheduler, "check", side_effect=lambda _, __, cmd, ___, *rest: calls.append(cmd) or "complete"),
             patch.object(scheduler, "pnpm_workspace_roots", return_value=[]),
         ):
             results = scheduler.run_consumer(repo, 7, 8, "key", "upkeep")
@@ -113,6 +113,22 @@ class SchedulerTests(unittest.TestCase):
             subprocess.run(["git", "-C", directory, "add", "pnpm-workspace.yaml", "apps"], check=True)
             self.assertEqual(set(scheduler.pnpm_workspace_roots(consumer)), {consumer, nested})
 
+    def test_scan_reports_exclusions_and_pnpm_checks_skip_excluded_workspaces(self):
+        from pathlib import Path
+        consumer = Path("/consumer")
+        exclusions = []
+        def run(args, *, stdout, **kwargs):
+            stdout.write(b'{"exclude_paths":["tests/fixtures"]}')
+            return subprocess.CompletedProcess(args, 4)
+        with patch.object(scheduler.subprocess, "run", side_effect=run):
+            self.assertEqual(scheduler.check("upkeep", consumer, "scan", "42", exclusions), "partial")
+        self.assertEqual(exclusions, [Path("tests/fixtures")])
+        roots = [consumer / "tests/fixtures", consumer / "tests/fixtures-neighbor"]
+        with (patch.object(scheduler, "pnpm_workspace_roots", return_value=roots),
+              patch.object(scheduler, "check", return_value="complete") as check):
+            self.assertEqual(scheduler.check_pnpm_workspaces("upkeep", consumer, "42", tuple(exclusions)), "complete")
+        check.assert_called_once_with("upkeep", roots[1], "pnpm-inventory", "42")
+
     def test_pnpm_status_accounts_for_all_workspaces(self):
         from pathlib import Path
         consumer = Path("/consumer")
@@ -129,9 +145,10 @@ class SchedulerTests(unittest.TestCase):
 
     def test_consumer_includes_dedicated_pnpm_inventory(self):
         repo = {"id": 42, "private": True}
-        def verify_workspace(_, consumer, target):
+        def verify_workspace(_, consumer, target, exclude_paths):
             self.assertTrue(consumer.is_dir())
             self.assertEqual(target, "42")
+            self.assertEqual(exclude_paths, ())
             return "partial"
         with (
             patch.object(scheduler, "jwt", return_value="app"),

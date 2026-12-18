@@ -1,10 +1,14 @@
 //! Offline resolution inventory for supported package-manager lockfiles.
-use super::{MAX_RECORDS, ScanError, ScanOptions, read_manifest, scan_directory};
+use super::{MAX_RECORDS, ScanError, ScanOptions, excluded_path, read_manifest, scan_directory};
 
 use cap_std::fs::Dir;
 use node_semver::{Range, Version};
 use serde::Deserialize;
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 use upkeep_core::{Dependency, Diagnostic, DiagnosticCode, Inventory, ResolvedPackage};
 
 #[derive(Deserialize)]
@@ -43,6 +47,15 @@ pub(super) fn sha256(input: &str) -> String {
 
 /// Collect declarations and package-lock v2/v3 resolutions without executing a manager.
 pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanError> {
+    inventory_with_exclusions(path, options, &[])
+}
+
+/// Inventory enabled ecosystems while skipping explicit relative files and subtrees.
+pub fn inventory_with_exclusions(
+    path: &Path,
+    options: ScanOptions,
+    exclusions: &[PathBuf],
+) -> Result<Inventory, ScanError> {
     let (root_path, root) = super::open_root(path)?;
     let mut input_sha256 = BTreeMap::new();
     let mut excluded_manifests = std::collections::BTreeSet::new();
@@ -52,6 +65,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         &root,
         root_path,
         options,
+        exclusions,
         |path| {
             excluded_manifests.insert(path);
             if excluded_manifests.len() > super::MAX_MANIFESTS {
@@ -95,7 +109,15 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         } else {
             "package-lock.json"
         });
-        if !inspect_lockfile(&root, manifest, &lockfile, python, &mut note) {
+        if excluded_path(&lockfile, exclusions) {
+            note(issue(
+                &lockfile,
+                DiagnosticCode::MissingLockfile,
+                "adjacent lockfile excluded by configuration; resolution ownership unresolved",
+            ));
+            continue;
+        }
+        if !inspect_lockfile(&root, manifest, &lockfile, exclusions, &mut note) {
             continue;
         }
         result.lockfiles.push(lockfile.clone());
@@ -136,14 +158,44 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
     Ok(result)
 }
 
+fn competing_lockfile(
+    root: &Dir,
+    adjacent: &Path,
+    exclusions: &[PathBuf],
+    note: &mut impl FnMut(Diagnostic),
+) -> bool {
+    if excluded_path(adjacent, exclusions) {
+        note(issue(
+            adjacent,
+            DiagnosticCode::Unsupported,
+            "possible competing lockfile excluded by configuration; resolution owner is unverified",
+        ));
+        return true;
+    }
+    match root.symlink_metadata(adjacent) {
+        Ok(_) => note(issue(
+            adjacent,
+            DiagnosticCode::Unsupported,
+            "unsupported or competing lockfile; resolution owner is unverified",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => note(issue(
+            adjacent,
+            DiagnosticCode::Filesystem,
+            "cannot inspect possible lockfile",
+        )),
+    }
+    true
+}
+
 fn inspect_lockfile(
     root: &Dir,
     manifest: &Path,
     lockfile: &Path,
-    python: bool,
+    exclusions: &[PathBuf],
     note: &mut impl FnMut(Diagnostic),
 ) -> bool {
-    let other_formats: &[&str] = if python {
+    let other_formats: &[&str] = if lockfile.file_name().is_some_and(|name| name == "uv.lock") {
         &["poetry.lock", "pdm.lock", "pylock.toml"]
     } else {
         &[
@@ -157,25 +209,7 @@ fn inspect_lockfile(
     let mut conflict = false;
     for file in other_formats {
         let adjacent = manifest.with_file_name(file);
-        match root.symlink_metadata(&adjacent) {
-            Ok(_) => {
-                conflict = true;
-                note(issue(
-                    &adjacent,
-                    DiagnosticCode::Unsupported,
-                    "unsupported or competing lockfile; resolution owner is unverified",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => {
-                conflict = true;
-                note(issue(
-                    &adjacent,
-                    DiagnosticCode::Filesystem,
-                    "cannot inspect possible lockfile",
-                ));
-            }
-        }
+        conflict |= competing_lockfile(root, &adjacent, exclusions, note);
     }
     if conflict {
         return false;

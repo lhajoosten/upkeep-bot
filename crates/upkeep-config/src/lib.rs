@@ -18,6 +18,7 @@ fn valid_group_name(name: &str) -> bool {
 use policy::Updates;
 pub use policy::{Action, Policy};
 use serde::Deserialize;
+use std::path::PathBuf;
 use thiserror::Error;
 
 /// Minimal configuration emitted by `upkeep init`.
@@ -29,6 +30,7 @@ pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Config {
     managers: Vec<String>,
+    exclude_paths: Vec<PathBuf>,
     exceptions: Vec<PackageException>,
     updates: Updates,
     feeds: feeds::Feeds,
@@ -42,6 +44,8 @@ struct RawConfig {
     exceptions: std::collections::BTreeMap<String, exceptions::RawRule>,
     #[serde(default = "default_managers")]
     managers: Vec<String>,
+    #[serde(default)]
+    exclude_paths: Vec<String>,
     #[serde(default)]
     updates: Updates,
     #[serde(default)]
@@ -70,6 +74,9 @@ pub enum ConfigError {
     /// Repeated managers usually indicate a configuration mistake.
     #[error("duplicate manager; list each manager once")]
     DuplicateManager,
+    /// Exclusions must be unique, portable repository-relative paths.
+    #[error("invalid or duplicate discovery exclusion path")]
+    ExclusionPath,
     /// Invalid or duplicated normalized Python policy key.
     #[error("invalid or duplicate Python package override")]
     PackageOverride,
@@ -85,6 +92,31 @@ pub enum ConfigError {
     /// Invalid package exception, constraint, scope, rationale or expiry.
     #[error("invalid package exception")]
     Exception,
+}
+
+fn validate_exclusions(paths: Vec<String>) -> Result<Vec<PathBuf>, ConfigError> {
+    if paths.len() > 128 {
+        return Err(ConfigError::ExclusionPath);
+    }
+    let mut validated = std::collections::BTreeSet::new();
+    for path in paths {
+        let segments = path.split('/');
+        if path.len() > 1024
+            || segments.clone().any(|segment| {
+                segment.is_empty()
+                    || matches!(segment, "." | "..")
+                    || segment.ends_with(['.', ' '])
+                    || segment.chars().any(|c| {
+                        c.is_control()
+                            || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    })
+            })
+            || !validated.insert(PathBuf::from(path))
+        {
+            return Err(ConfigError::ExclusionPath);
+        }
+    }
+    Ok(validated.into_iter().collect())
 }
 
 impl Config {
@@ -136,10 +168,16 @@ impl Config {
         config.feeds.validate()?;
         Ok(Self {
             managers: config.managers,
+            exclude_paths: validate_exclusions(config.exclude_paths)?,
             exceptions: exceptions::validate(config.exceptions)?,
             updates: config.updates,
             feeds: config.feeds,
         })
+    }
+
+    /// Explicit repository-relative file or subtree exclusions.
+    pub fn exclude_paths(&self) -> &[PathBuf] {
+        &self.exclude_paths
     }
 
     /// Whether this ecosystem has any non-public route, including routes for transitive dependencies.
@@ -194,6 +232,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             managers: default_managers(),
+            exclude_paths: Vec::new(),
             exceptions: Vec::new(),
             updates: Updates::default(),
             feeds: feeds::Feeds::default(),
@@ -205,6 +244,34 @@ impl Default for Config {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn discovery_exclusions_require_unique_portable_relative_paths() {
+        let config = super::Config::parse(
+            "version: 1\nexclude_paths: [tests/fixtures, example/package.json]",
+        )
+        .unwrap();
+        assert_eq!(
+            config.exclude_paths(),
+            [
+                super::PathBuf::from("example/package.json"),
+                super::PathBuf::from("tests/fixtures")
+            ]
+        );
+        for value in [
+            "['']",
+            "['.']",
+            "['../fixtures']",
+            "['/fixtures']",
+            "['C:/fixtures']",
+            "['fixtures/*']",
+            "['fixtures//nested']",
+            "['fixtures/./nested']",
+            "['fixtures', 'fixtures']",
+        ] {
+            assert!(super::Config::parse(&format!("version: 1\nexclude_paths: {value}")).is_err());
+        }
+    }
+
     #[test]
     fn generated_configuration_enables_python_and_npm() {
         let config = super::Config::parse(super::DEFAULT_CONFIG).unwrap();

@@ -158,7 +158,19 @@ def checkout(repository: dict, token: str, destination: Path) -> None:
         raise SchedulerError("Consumer checkout failed.")
 
 
-def check(upkeep: str, consumer: Path, command: str, target: str) -> str:
+def read_check_report(output) -> dict:
+    output.seek(0)
+    report = output.read(MAX_RESPONSE + 1)
+    if len(report) > MAX_RESPONSE:
+        raise SchedulerError("Upkeep report exceeded its limit.")
+    parsed = json.loads(report)
+    if not isinstance(parsed, dict):
+        raise SchedulerError("Invalid Upkeep report.")
+    return parsed
+
+
+def check(upkeep: str, consumer: Path, command: str, target: str,
+          exclude_paths: list[Path] | None = None) -> str:
     args = [upkeep, command, "--path", str(consumer)]
     if command == "scan":
         args += ["--format", "json"]
@@ -168,16 +180,15 @@ def check(upkeep: str, consumer: Path, command: str, target: str) -> str:
         result = subprocess.run(
             args, stdout=output, stderr=subprocess.DEVNULL, timeout=180, check=False
         )
+        if result.returncode not in (0, 4):
+            return "failed"
+        if command == "scan" and exclude_paths is not None:
+            report = read_check_report(output)
+            exclude_paths.extend(Path(value) for value in report.get("exclude_paths", []))
         if result.returncode == 4:
             return "partial"
-        if result.returncode != 0:
-            return "failed"
         if command == "monitor":
-            output.seek(0)
-            report = output.read(MAX_RESPONSE + 1)
-            if len(report) > MAX_RESPONSE:
-                return "failed"
-            status = json.loads(report).get("status")
+            status = read_check_report(output).get("status")
             return status if status in {"updates_available", "no_updates"} else "failed"
         return "complete"
 
@@ -200,8 +211,13 @@ def pnpm_workspace_roots(consumer: Path) -> list[Path]:
     return roots
 
 
-def check_pnpm_workspaces(upkeep: str, consumer: Path, target: str) -> str | None:
-    roots = pnpm_workspace_roots(consumer)
+def check_pnpm_workspaces(upkeep: str, consumer: Path, target: str,
+                          exclude_paths: tuple[Path, ...] = ()) -> str | None:
+    roots = [
+        root for root in pnpm_workspace_roots(consumer)
+        if not any((root / "pnpm-workspace.yaml").relative_to(consumer).is_relative_to(path)
+                   for path in exclude_paths)
+    ]
     if not roots:
         return None
     statuses = {check(upkeep, root, "pnpm-inventory", target) for root in roots}
@@ -221,14 +237,18 @@ def run_consumer(repo: dict, installation: int, app_id: int, key: str, upkeep: s
             checkout(repo, token, consumer)
         finally:
             revoke(token)
-        commands = ["scan", "inventory", "workflow-pins"]
+        commands = ["inventory", "workflow-pins"]
         # Private consumer package names must not be sent to a public registry
         # until an operator has configured and reviewed feed routing.
         if not repo["private"]:
             commands.append("monitor")
         target = str(repo["id"])
-        results = {command: check(upkeep, consumer, command, target) for command in commands}
-        pnpm_status = check_pnpm_workspaces(upkeep, consumer, target)
+        exclusions: list[Path] = []
+        scan_status = check(upkeep, consumer, "scan", target, exclusions)
+        results = {"scan": scan_status, **{
+            command: check(upkeep, consumer, command, target) for command in commands
+        }}
+        pnpm_status = check_pnpm_workspaces(upkeep, consumer, target, tuple(exclusions))
         if pnpm_status is not None:
             results["pnpm-inventory"] = pnpm_status
         return results

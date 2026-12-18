@@ -410,3 +410,168 @@ fn symlinked_manifest_remains_an_attributed_unsupported_project() {
     let report = inventory(root.path(), 4);
     assert_eq!(report["project_coverage"]["package.json"], "unsupported");
 }
+
+#[test]
+fn configured_exclusion_skips_fixture_subtrees_without_hiding_neighboring_projects() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = root.path().join("tests/fixtures");
+    let neighbor = root.path().join("tests/fixtures-neighbor");
+    fs::create_dir_all(&fixture).unwrap();
+    fs::create_dir_all(&neighbor).unwrap();
+    fs::write(fixture.join("package.json"), "invalid fixture JSON").unwrap();
+    fs::write(
+        neighbor.join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        neighbor.join("package-lock.json"),
+        json!({"lockfileVersion":3,"packages":{"":{"dependencies":{"tool":"1.0.0"}},
+            "node_modules/tool":{"version":"1.0.0"}}})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(inventory(root.path(), 4)["complete"], false);
+    fs::write(
+        root.path().join("upkeep.yaml"),
+        "version: 1\nexclude_paths: [tests/fixtures]\n",
+    )
+    .unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["exclude_paths"], json!(["tests/fixtures"]));
+    assert_eq!(
+        report["discovery"]["manifests"],
+        json!(["tests/fixtures-neighbor/package.json"])
+    );
+    assert_eq!(report["resolved"][0]["name"], "tool");
+    let scan = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["scan", "--format", "json"])
+        .assert()
+        .success();
+    let scan: Value = serde_json::from_slice(&scan.get_output().stdout).unwrap();
+    assert_eq!(scan["exclude_paths"], json!(["tests/fixtures"]));
+    assert_eq!(scan["manifests"], report["discovery"]["manifests"]);
+    for arguments in [
+        vec!["init", "--quiet", "--template="],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .current_dir(root.path())
+            .args(arguments)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(git.status.success());
+    }
+    let catalog = json!({"npm":{"tool":{"name":"tool","versions":{"1.0.1":{}},
+        "time":{"1.0.1":"2024-01-01T00:00:00Z"}}}});
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args([
+            "monitor",
+            "--target",
+            "fixture",
+            "--stdin",
+            "--as-of",
+            "2025-01-01T00:00:00Z",
+        ])
+        .write_stdin(catalog.to_string())
+        .assert()
+        .success();
+    let monitor: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(monitor["plan"]["exclude_paths"], json!(["tests/fixtures"]));
+    let hashes = monitor["plan"]["input_sha256"].as_object().unwrap();
+    assert_eq!(hashes.len(), 2);
+    assert!(hashes.contains_key("tests/fixtures-neighbor/package.json"));
+    assert!(hashes.contains_key("tests/fixtures-neighbor/package-lock.json"));
+
+    let evidence = tempfile::tempdir().unwrap();
+    let plan = evidence.path().join("plan.json");
+    fs::write(&plan, monitor["plan"].to_string()).unwrap();
+    fs::write(
+        root.path().join("upkeep.yaml"),
+        "version: 1\nexclude_paths: [tests]\n",
+    )
+    .unwrap();
+    let rejected = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .arg("prepare")
+        .arg("--plan")
+        .arg(&plan)
+        .args([
+            "--manifest",
+            "tests/fixtures-neighbor/package.json",
+            "--group",
+            "dependencies",
+            "--package",
+            "tool",
+            "--target",
+            "1.0.1",
+            "--resolver-image",
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ])
+        .arg("--resolver-cache")
+        .arg(evidence.path())
+        .arg("--output")
+        .arg(evidence.path().join("change.patch"))
+        .assert()
+        .code(5);
+    assert!(
+        String::from_utf8_lossy(&rejected.get_output().stderr)
+            .contains("plan configuration changed")
+    );
+}
+
+#[test]
+fn excluding_an_adjacent_lockfile_never_resolves_or_fingerprints_it() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        "invalid lockfile must not be read",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("upkeep.yaml"),
+        "version: 1\nexclude_paths: [package-lock.json]\n",
+    )
+    .unwrap();
+    let result = inventory(root.path(), 4);
+    assert_eq!(result["lockfiles"], json!([]));
+    assert_eq!(result["resolved"], json!([]));
+    assert_eq!(result["diagnostics"][0]["code"], "missing_lockfile");
+    assert!(
+        result["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("excluded by configuration")
+    );
+    let monitor = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["monitor", "--target", "fixture", "--stdin"])
+        .write_stdin(r#"{"npm":{"tool":{"name":"tool","versions":{"1.0.1":{}}, "time":{}}}}"#)
+        .assert()
+        .code(4);
+    let monitor: Value = serde_json::from_slice(&monitor.get_output().stdout).unwrap();
+    assert!(
+        monitor["plan"]["input_sha256"]
+            .get("package-lock.json")
+            .is_none()
+    );
+    assert_eq!(monitor["status"], "partial");
+}
