@@ -129,6 +129,13 @@ impl State {
         Ok(())
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        self.document
+            .entries
+            .get(&self.scope)
+            .is_some_and(|entry| entry.pending.is_some())
+    }
+
     pub(super) fn prior(&self) -> Option<Review> {
         self.document.entries.get(&self.scope)?.prior.clone()
     }

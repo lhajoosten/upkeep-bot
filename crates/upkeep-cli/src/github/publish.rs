@@ -115,6 +115,7 @@ pub(super) struct Publication<'a> {
     pub body: &'a str,
     pub pin_input: Option<(&'a str, &'a str)>,
     pub persist_state: bool,
+    pub reconcile_only: bool,
 }
 
 pub(super) fn create(
@@ -131,6 +132,7 @@ pub(super) fn create(
         body,
         pin_input,
         persist_state,
+        reconcile_only,
     } = publication;
     authorize_runner(target)?;
     let remote = Remote::new(target, port)?;
@@ -152,6 +154,7 @@ pub(super) fn create(
         body,
         pin_input,
         replay: port.is_some(),
+        reconcile_only,
     };
     draft.run(&remote, options, changes, state.as_mut())
 }
@@ -164,6 +167,11 @@ impl Draft<'_> {
         changes: &BTreeMap<PathBuf, String>,
         mut state: Option<&mut state::State>,
     ) -> Result<Value, Failure> {
+        if self.reconcile_only {
+            let state =
+                state.ok_or_else(|| Failure::new(5, "reconciliation requires durable state"))?;
+            return self.reconcile_pending(remote, changes, state);
+        }
         let (base_tree, expected, edits) = self.prepare(remote, changes)?;
         if let Some(result) = self.prior_decision(remote, &expected)? {
             return Ok(result);
@@ -175,6 +183,25 @@ impl Draft<'_> {
         if let Some(state) = &mut state {
             state.complete(remote, &observation)?;
         }
+        Ok(observation)
+    }
+
+    fn reconcile_pending(
+        &self,
+        remote: &Remote,
+        changes: &BTreeMap<PathBuf, String>,
+        state: &mut state::State,
+    ) -> Result<Value, Failure> {
+        let deferred = || json!({"outcome":"deferred", "reason":"capacity"});
+        if !state.has_pending() {
+            return Ok(deferred());
+        }
+        let (_, expected, _) = self.prepare(remote, changes)?;
+        let Some((id, head)) = self.reconcile(remote, &expected, None)? else {
+            return Ok(deferred());
+        };
+        let observation = self.published("reconciled", id, &head)?;
+        state.complete(remote, &observation)?;
         Ok(observation)
     }
 
@@ -417,6 +444,7 @@ struct Draft<'a> {
     body: &'a str,
     pin_input: Option<(&'a str, &'a str)>,
     replay: bool,
+    reconcile_only: bool,
 }
 
 impl Draft<'_> {
@@ -534,7 +562,9 @@ impl Draft<'_> {
                 ));
             }
         }
-        if remote.reference(&self.target.branch)?.as_deref() != Some(self.base) {
+        if !self.reconcile_only
+            && remote.reference(&self.target.branch)?.as_deref() != Some(self.base)
+        {
             return Err(Failure::new(
                 5,
                 "GitHub base advanced; regenerate the plan and patch",
@@ -548,7 +578,6 @@ impl Draft<'_> {
             title,
             body,
             source,
-            base,
             ..
         } = *self;
         if p["user"]["id"].as_u64() != Some(target.bot_id)
@@ -559,9 +588,7 @@ impl Draft<'_> {
             || p["head"]["ref"] != source
             || p["head"]["sha"] != h
             || p["head"]["repo"]["id"].as_u64() != Some(target.repository_id)
-            || p["base"]["ref"] != target.branch
-            || p["base"]["repo"]["id"].as_u64() != Some(target.repository_id)
-            || p["base"]["sha"] != base
+            || !self.matches_base(p)
         {
             return Err(Failure::new(
                 5,
@@ -569,6 +596,14 @@ impl Draft<'_> {
             ));
         }
         Ok(())
+    }
+
+    fn matches_base(&self, pull: &Value) -> bool {
+        let base = &pull["base"];
+        base["ref"] == self.target.branch
+            && base["repo"]["id"].as_u64() == Some(self.target.repository_id)
+            && base["sha"].as_str().is_some_and(sha)
+            && (self.reconcile_only || base["sha"] == self.base)
     }
 
     fn verify_content(&self, remote: &Remote, h: &str, expected: &Tree) -> Result<(), Failure> {

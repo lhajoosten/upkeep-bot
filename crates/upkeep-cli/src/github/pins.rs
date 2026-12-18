@@ -54,7 +54,7 @@ impl PinRequest<'_> {
         path: &Path,
         port: Option<u16>,
         options: &branch_handoff::Args,
-        persist_state: bool,
+        state_mode: (bool, bool),
     ) -> Result<Value, Failure> {
         let target = self.authorize(path)?;
         if let Some(reason) = target.rollout.deferral(None, ["workflow"].into_iter()) {
@@ -79,7 +79,8 @@ impl PinRequest<'_> {
                 title: &self.title,
                 body: &self.body,
                 pin_input: Some((self.file, self.original)),
-                persist_state,
+                persist_state: state_mode.0,
+                reconcile_only: state_mode.1,
             },
         )
     }

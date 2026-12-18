@@ -23,6 +23,9 @@ pub(super) struct Args {
     /// Persist publication intents and verified review receipts on upkeep/state.
     #[arg(long, conflicts_with_all = ["prior_publication", "stage_branch", "resume_branch"])]
     persist_state: bool,
+    /// Reconcile an exact interrupted draft without creating a ref or pull request.
+    #[arg(long, requires = "persist_state")]
+    reconcile_only: bool,
     /// Replay GitHub responses on loopback without credentials.
     #[arg(long)]
     replay_port: Option<u16>,
@@ -163,6 +166,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
                 body: &body,
                 pin_input: None,
                 persist_state: args.persist_state,
+                reconcile_only: args.reconcile_only,
             },
         )?)
     } else if args.inspect {
