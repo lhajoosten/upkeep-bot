@@ -1,18 +1,16 @@
 //! Produce a bounded, immutable delivery artifact from a trusted plan.
 
-use super::{Args, Report, execute, fail, read_plan, revision, verify_inputs, version_order};
-use crate::{Failure, azure, config_snapshot, digest_bytes, pr_context};
-use cap_std::{ambient_authority, fs::Dir};
+use super::selection::{Selection, selections, snapshot_plan, validate_run_plan};
+use super::{Args, Report, execute, fail};
+use crate::{Failure, azure, digest_bytes, pr_context};
 use clap::Args as ClapArgs;
 use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
-use upkeep_core::Ecosystem;
 
 /// Prepare a bounded, immutable Azure run from an existing trusted plan.
 #[derive(ClapArgs)]
@@ -102,23 +100,6 @@ fn stage_run(args: &RunArgs, checkout: &Path) -> Result<(PathBuf, tempfile::Temp
     Ok((output, staging))
 }
 
-fn snapshot_plan(path: &Path, staging: &Path) -> Result<(PathBuf, Report), Failure> {
-    let plan_bytes = pr_context::read(path, 32 * 1024 * 1024)?;
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&plan_bytes).map_err(|_| fail("invalid update plan"))?;
-    if let Some(plan) = value.get_mut("plan") {
-        value = plan.take();
-    }
-    let snapshot = staging.join("plan.json");
-    fs::write(
-        &snapshot,
-        serde_json::to_vec(&value).map_err(|_| fail("invalid update plan"))?,
-    )
-    .map_err(|_| fail("cannot snapshot plan"))?;
-    let plan = read_plan(&snapshot)?;
-    Ok((snapshot, plan))
-}
-
 fn verify_scanner(plan: &Report, args: &RunArgs) -> Result<(), Failure> {
     match (
         plan.advisory_assessment.is_some(),
@@ -184,6 +165,9 @@ impl RunPreparation<'_> {
         target_bytes: usize,
     ) -> Result<Vec<azure::RunCandidate>, Failure> {
         let selections = selections(plan)?;
+        if selections.len() > 10 {
+            return Err(fail("Azure run preparation exceeds 10 candidates"));
+        }
         let mut candidates = Vec::new();
         let mut sources = BTreeSet::new();
         let mut total = target_bytes;
@@ -244,7 +228,9 @@ impl RunPreparation<'_> {
     fn candidate_args(&self, selection: Selection<'_>, patch_path: &Path) -> Args {
         let args = self.args;
         let (group, manifest, declaration_group, package, target) = match selection {
-            Selection::Group(group) => (Some(group.into()), None, None, None, None),
+            Selection::Group { update_group } => {
+                (Some(update_group.into()), None, None, None, None)
+            }
             Selection::Individual {
                 manifest,
                 group,
@@ -328,104 +314,6 @@ fn check_committed_target(
     Ok(())
 }
 
-enum Selection<'a> {
-    Group(&'a str),
-    Individual {
-        manifest: &'a Path,
-        group: &'a str,
-        package: &'a str,
-        target: &'a str,
-    },
-}
-
-type Individuals<'a> = BTreeMap<(Ecosystem, &'a Path, &'a str, &'a str), (&'a str, bool)>;
-
-fn record_individual<'a>(
-    individuals: &mut Individuals<'a>,
-    entry: &'a super::Entry,
-    advisory: bool,
-) -> Result<(), Failure> {
-    let dep = &entry.declaration;
-    let target = entry
-        .target
-        .as_deref()
-        .ok_or_else(|| fail("proposal missing target"))?;
-    use std::collections::btree_map::Entry;
-    match individuals.entry((dep.ecosystem, &dep.manifest, &dep.group, &dep.name)) {
-        Entry::Vacant(slot) => {
-            slot.insert((target, false));
-        }
-        Entry::Occupied(_) if advisory => {
-            return Err(fail(
-                "advisory proposals share an ungrouped candidate identity",
-            ));
-        }
-        Entry::Occupied(mut slot) => {
-            let (best, tied) = slot.get_mut();
-            match version_order(dep.ecosystem, target, best)? {
-                Ordering::Greater => (*best, *tied) = (target, false),
-                Ordering::Equal => *tied = true,
-                Ordering::Less => {}
-            }
-        }
-    }
-    Ok(())
-}
-
-fn selections(plan: &Report) -> Result<Vec<Selection<'_>>, Failure> {
-    let mut groups = BTreeSet::new();
-    let mut advisory_declarations = BTreeSet::new();
-    let mut individuals = Individuals::new();
-    for entry in &plan.entries {
-        if entry.action != "update_candidate" || entry.policy.as_deref() != Some("propose") {
-            continue;
-        }
-        if plan.advisory_assessment.is_some() {
-            if entry.reported_fix_for.is_empty() {
-                return Err(fail("advisory proposal lacks remediation evidence"));
-            }
-            if !advisory_declarations.insert(&entry.declaration) {
-                return Err(fail("advisory declaration has multiple proposed targets"));
-            }
-        }
-        match entry.matched_groups.as_slice() {
-            [group] => {
-                groups.insert(group.as_str());
-            }
-            [] => {
-                record_individual(&mut individuals, entry, plan.advisory_assessment.is_some())?;
-            }
-            _ => return Err(fail("proposal belongs to multiple update groups")),
-        }
-    }
-    finalize_selections(individuals, groups)
-}
-
-// Determine ties only after comparing every target. A later higher version
-// can resolve a tie between two lower-precedence candidates.
-fn finalize_selections<'a>(
-    individuals: Individuals<'a>,
-    groups: BTreeSet<&'a str>,
-) -> Result<Vec<Selection<'a>>, Failure> {
-    if individuals.len() + groups.len() > 10 {
-        return Err(fail("Azure run preparation exceeds 10 candidates"));
-    }
-    let mut selected = Vec::new();
-    for ((_, manifest, group, package), (target, tied)) in individuals {
-        if tied {
-            return Err(fail("ambiguous proposal target"));
-        }
-        selected.push(Selection::Individual {
-            manifest,
-            group,
-            package,
-            target,
-        });
-    }
-    selected.extend(groups.into_iter().map(Selection::Group));
-    Ok(selected)
-}
-
 fn publish_artifact(staging: &Path, output: &Path, manifest: &[u8]) -> Result<(), Failure> {
     // Create the destination exclusively; run.json is always installed last.
     fs::create_dir(output).map_err(|_| fail("cannot create artifact directory"))?;
@@ -456,109 +344,4 @@ fn publish_artifact(staging: &Path, output: &Path, manifest: &[u8]) -> Result<()
         let _ = fs::remove_dir(output);
     }
     publish
-}
-
-fn validate_run_plan(plan: &Report, checkout: &Path, config: Option<&Path>) -> Result<(), Failure> {
-    if !plan.complete
-        || plan.schema_version != 1
-        || plan.base_revision.is_none()
-        || revision(checkout) != plan.base_revision
-    {
-        return Err(fail(
-            "preparation requires a complete plan bound to the current Git revision",
-        ));
-    }
-    let path = config
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| checkout.join("upkeep.yaml"));
-    let (_, fingerprint) = config_snapshot(&path, config.is_none())?;
-    if fingerprint != plan.config_fingerprint {
-        return Err(fail("plan configuration changed; regenerate the preview"));
-    }
-    let root = Dir::open_ambient_dir(checkout, ambient_authority())
-        .map_err(|_| fail("cannot open checkout"))?;
-    verify_inputs(&root, &plan.input_sha256)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn grouped_advisories_keep_distinct_python_markers() -> serde_json::Result<()> {
-        let proposal = |marker, target| {
-            json!({
-                "declaration": {
-                    "manifest": "pyproject.toml",
-                    "group": "project",
-                    "name": "widget",
-                    "ecosystem": "python",
-                    "requirement": format!("widget; sys_platform {marker}")
-                },
-                "action": "update_candidate",
-                "policy": "propose",
-                "target": target,
-                "matched_groups": ["security"],
-                "reported_fix_for": ["TEST-FIX"]
-            })
-        };
-        let mut plan: Report = serde_json::from_value(json!({
-            "schema_version": 1,
-            "config_fingerprint": "",
-            "complete": true,
-            "input_sha256": {},
-            "advisory_assessment": {"complete": true, "report_sha256": "a".repeat(64)},
-            "entries": [proposal("== 'linux'", "2.0"), proposal("!= 'linux'", "1.5")]
-        }))?;
-        assert!(matches!(
-            selections(&plan).as_deref(),
-            Ok([Selection::Group("security")])
-        ));
-        for entry in &mut plan.entries {
-            entry.matched_groups.clear();
-        }
-        assert!(
-            matches!(selections(&plan), Err(error) if error.message.contains("ungrouped candidate identity"))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn only_a_tie_at_the_highest_precedence_blocks_selection() -> serde_json::Result<()> {
-        let proposal = |target| {
-            json!({
-                "declaration": {
-                    "manifest":"package.json", "group":"dependencies", "name":"widget",
-                    "ecosystem":"npm", "requirement":"1.0.0"
-                },
-                "action":"update_candidate","policy":"propose","target":target,"matched_groups":[]
-            })
-        };
-        let mut plan: Report = serde_json::from_value(json!({
-            "schema_version":1,"config_fingerprint":"","complete":true,"input_sha256":{},
-            "entries":[proposal("1.1.0+a"),proposal("1.1.0+b")]
-        }))?;
-        assert!(
-            matches!(selections(&plan),Err(error) if error.message.contains("ambiguous proposal target"))
-        );
-        plan.entries
-            .push(serde_json::from_value(proposal("1.2.0"))?);
-        assert!(matches!(
-            selections(&plan).as_deref(),
-            Ok([Selection::Individual {
-                target: "1.2.0",
-                ..
-            }])
-        ));
-        plan.entries.reverse();
-        assert!(matches!(
-            selections(&plan).as_deref(),
-            Ok([Selection::Individual {
-                target: "1.2.0",
-                ..
-            }])
-        ));
-        Ok(())
-    }
 }

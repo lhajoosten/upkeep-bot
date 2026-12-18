@@ -24,7 +24,7 @@ The scheduler enumerates the App installation's repositories with a metadata-onl
 
 Upkeep performs offline scan, inventory and reusable workflow pin discovery for all enrolled consumers. It also runs dedicated pnpm inventory for tracked root and nested workspace definitions or standalone lockfiles outside configured discovery exclusions, reporting a repository as partial if any workspace has incomplete coverage. Public repositories additionally run online dependency monitoring. Private repositories need operator-reviewed feed routing before online monitoring is enabled. Exit code 4 contributes to the partial-coverage count. All consumer check results, Git diagnostics and registry diagnostics are suppressed. The public workflow log contains only aggregate counts, and the scheduler uploads no consumer artifacts. To inspect an individual repository's detailed report, use the local commands in [inspection](inspection.md) and [monitoring](monitoring.md).
 
-The report-only scheduler runs independently of scheduled publication. Ordinary dependency preparation needs an approved resolver image and credential-free offline cache. Before enabling automatic dependency drafts, implement the scheduled producer and private resolver cache retrieval, verify a hosted replay, and opt each intended target into publication. See [GitHub delivery](github-delivery.md), [workflow pin approvals](workflow-pins.md) and [branch recovery](branch-recovery.md).
+The report-only scheduler runs independently of scheduled publication. Ordinary dependency preparation needs an approved resolver image and credential-free offline cache. Before enabling automatic dependency drafts, provision the approved private resolver cache images, verify a hosted replay, and opt each intended target into publication. See [GitHub delivery](github-delivery.md), [workflow pin approvals](workflow-pins.md) and [branch recovery](branch-recovery.md).
 
 ## Scheduled workflow draft publication
 
@@ -52,3 +52,24 @@ Store explicit, operator-reviewed pin policies in the `UPKEEP_PIN_POLICIES` repo
 The scheduler validates both published stable releases, verifies the approved target tree and source workflow blob, and recomputes the consumer preview at the current main checkout. It mints a single-repository write token only for the native publication command, including Workflows write permission for the workflow edit. Creation uses the protected `upkeep/state` history and retains the draft for human review. See [durable publication state](github-delivery.md#durable-publication-state).
 
 An open Upkeep proposal defers new publication and permits only reconciliation of an exact interrupted receipt. The scheduler reconstructs the original approved evidence from the existing draft commit’s sole parent, including when main has advanced. The native reconciliation checks the exact recorded intent, original parent and complete draft tree. If no verifiable draft exists after an interrupted write and main has advanced, the state remains blocked for operator recovery. Dismissed candidates do not block later approved policies. At most one new draft is created per consumer per run. A changed pin no longer matches its configured current commit and is skipped. An incomplete workflow inventory blocks publication. The workflow evaluates all active installed repositories and emits aggregate outcome counts, including unenrolled repositories, without uploading artifacts. Disable the enablement variable to pause scheduled publication; the independent inventory scheduler remains operational.
+
+## Scheduled dependency draft publication
+
+The [dependency publisher](../.github/workflows/upkeep-dependency-publisher.yml) runs Monday at 06:43 UTC and supports manual dispatch on protected `main`. It shares the workflow publisher's concurrency group and one-open-proposal limit. Enable `UPKEEP_DEPENDENCY_PUBLICATION_ENABLED` after a hosted rehearsal and configure the `UPKEEP_DEPENDENCY_POLICIES` repository secret. Each policy binds the numeric consumer ID, an immutable Linux amd64 resolver image and an immutable cache image in the owner's GHCR namespace. For private repositories, include an explicitly reviewed runner-owned `feed_policy` object with the routes documented in [configuration](configuration.md#registry-feed-routing) before permitting online monitoring.
+
+```json
+{
+  "version": 1,
+  "consumers": [{
+    "repository_id": 123,
+    "resolver_image": "ghcr.io/lhajoosten/upkeep-resolver@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "cache_image": "ghcr.io/lhajoosten/upkeep-cache@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }]
+}
+```
+
+Build and seed both images in trusted tooling. The resolver must meet the [preparation requirements](preparation.md) for the selected package manager. The cache image contains credential-free resolver inputs under `/seed`; it may use a scratch base. Grant the provider repository Actions read access to the private GHCR packages. The publisher pulls and checks the images by digest, uses the verified local resolver image ID, and copies `/seed` from a created, never-started container into temporary runner storage. Cache entries must be regular files or directories and fit within 2 GiB and 100,000 entries. The ephemeral host authenticates to GHCR through the job's package-read token and does not upload the cache or preparation evidence to Actions artifacts.
+
+The job generates a complete revision-bound plan, selects at most one eligible group or individual using Upkeep's native candidate selection, prepares a patch using the isolated offline resolver and verifies the native GitHub preview. It then mints a repository-scoped Contents/Pull Requests write token and publishes through the protected receipt state. Incomplete evidence, unapproved private feed routing, absent cache inputs or changed repository inputs prevent publication. The public log contains only aggregate outcomes, including unenrolled consumers. No draft is merged by the scheduler.
+
+The cache is refreshed by its trusted maintainers. Changes to a resolver or cache image require an updated approved digest in the policy. Keep the publication flag disabled until the images and an actual eligible candidate have been verified.

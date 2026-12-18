@@ -113,6 +113,8 @@ enum LocalCommand {
     CollectReleases(release_evidence::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
+    /// Select eligible candidates from a complete bound plan.
+    PrepareSelect(prepare::SelectArgs),
     /// Produce a reviewable JSON update plan for a discovered repository.
     Plan(plan::Args),
     /// Monitor one repository and emit a report-only run summary.
@@ -249,6 +251,7 @@ fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failu
         LocalCommand::PrepareRuntime(args) => runtime::run(args),
         LocalCommand::CollectReleases(args) => release_evidence::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),
+        LocalCommand::PrepareSelect(args) => prepare::select_candidates(args, config),
         LocalCommand::Monitor(args) => monitor::run(args, config),
         LocalCommand::Plan(args) => plan::run(args, config),
         LocalCommand::Inventory { path } => inventory(&path, config.as_deref()),

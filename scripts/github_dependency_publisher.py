@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Publish one policy-approved dependency draft per eligible consumer."""
+from __future__ import annotations
+
+import collections
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
+from github_pin_publisher import Runner, command_json, open_proposals, target_descriptor, write_json
+
+IMAGE = re.compile(r"ghcr\.io/lhajoosten/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}")
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class Policy:
+    repository_id: int
+    resolver_image: str
+    cache_image: str
+    feed_policy: dict | None = None
+
+    def validate(self) -> None:
+        if type(self.repository_id) is not int or self.repository_id <= 0:
+            raise SchedulerError("Invalid consumer identity.")
+        if not all(IMAGE.fullmatch(image) for image in (self.resolver_image, self.cache_image)):
+            raise SchedulerError("Resolver and cache must be approved immutable GHCR images.")
+        if self.feed_policy is not None and not isinstance(self.feed_policy, dict):
+            raise SchedulerError("Invalid approved feed routing.")
+
+
+def policies(raw: str) -> dict[int, Policy]:
+    if len(raw.encode()) > 64 * 1024:
+        raise SchedulerError("Dependency policy exceeds its limit.")
+    config = json.loads(raw)
+    if set(config) != {"version", "consumers"} or config["version"] != 1:
+        raise SchedulerError("Unsupported dependency policy.")
+    entries = config["consumers"]
+    if not isinstance(entries, list) or not entries or len(entries) > 64:
+        raise SchedulerError("Invalid consumer policy count.")
+    result = {}
+    for entry in entries:
+        policy = Policy(**entry)
+        policy.validate()
+        if policy.repository_id in result:
+            raise SchedulerError("Duplicate consumer policy.")
+        result[policy.repository_id] = policy
+    return result
+
+
+def docker(*args: str, secret: str | None = None) -> str:
+    result = subprocess.run(["docker", *args], input=secret, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=False, timeout=300)
+    if result.returncode:
+        raise SchedulerError("Approved OCI image operation failed.")
+    return result.stdout.strip()
+
+
+def pull(image: str) -> str:
+    docker("pull", "--platform", "linux/amd64", image)
+    identity = docker("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image)
+    local, platform = identity.split()
+    if not IMAGE_ID.fullmatch(local) or platform != "linux/amd64":
+        raise SchedulerError("Unexpected local image identity or platform.")
+    return local
+
+
+def validate_cache(cache: Path) -> None:
+    total = count = 0
+    for root, dirs, files in os.walk(cache, followlinks=False):
+        for name in dirs + files:
+            metadata = (Path(root) / name).lstat()
+            if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
+                raise SchedulerError("Approved cache contains a nonregular entry.")
+            if stat.S_ISREG(metadata.st_mode):
+                total += metadata.st_size
+            count += 1
+            if count > 100_000 or total > 2 * 1024**3:
+                raise SchedulerError("Approved cache exceeds its bounds.")
+    if not count:
+        raise SchedulerError("Approved cache is empty.")
+
+
+def copy_cache(image: str, cache: Path) -> None:
+    cache.mkdir(mode=0o700)
+    # The cache is data only. No entrypoint or image executable is run.
+    container = docker("create", "--network", "none", image, "/unused")
+    try:
+        docker("cp", f"{container}:/seed/.", str(cache))
+        validate_cache(cache)
+    finally:
+        docker("rm", "-f", container)
+
+
+def selection_args(candidate: dict) -> list[str]:
+    if candidate["kind"] == "group":
+        return ["--update-group", candidate["update_group"]]
+    if candidate["kind"] != "individual":
+        raise SchedulerError("Unknown dependency selection.")
+    return [arg for key in ("manifest", "group", "package", "target") for arg in (f"--{key}", candidate[key])]
+
+
+def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path) -> str:
+    options = []
+    if policy.feed_policy is not None:
+        feed = workspace / "feed.json"
+        write_json(feed, policy.feed_policy)
+        options = ["--feed-policy", str(feed)]
+    status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), *options])
+    if status != 0 or monitor["plan"]["complete"] is not True:
+        return "partial"
+    plan = workspace / "plan.json"
+    write_json(plan, monitor["plan"])
+    _, selection = command_json([runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "1"])
+    if not selection["candidates"]:
+        return "no_candidate"
+    resolver = pull(policy.resolver_image)
+    cache_image = pull(policy.cache_image)
+    cache = workspace / "cache"
+    copy_cache(cache_image, cache)
+    patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
+    args = [runner.upkeep, "prepare", "--path", str(consumer), "--plan", str(plan),
+            "--resolver-image", resolver, "--resolver-cache", str(cache), "--delivery-report",
+            "--output", str(patch), *options, *selection_args(selection["candidates"][0])]
+    status, evidence = command_json(args)
+    if status != 0:
+        return "partial"
+    write_json(report, evidence)
+    write_json(target, target_descriptor(repo, runner.app_id, runner.bot_id))
+    delivery = ["--path", str(consumer), "--target", str(target), "--report", str(report), "--patch", str(patch)]
+    status, preview = command_json([runner.upkeep, "github-preview", *delivery])
+    if status != 0 or preview["publication"] != "eligible":
+        return "deferred"
+    return runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
+
+
+def run_consumer(runner: Runner, repo: dict, policy: Policy) -> str:
+    if repo["private"] and policy.feed_policy is None:
+        return "feed_review_required"
+    with tempfile.TemporaryDirectory(prefix="upkeep-dependency-") as directory:
+        workspace = Path(directory)
+        consumer = workspace / "checkout"
+        token = runner.token(repo["id"], {"contents": "read", "pull_requests": "read"})
+        try:
+            if open_proposals(repo, token):
+                return "capacity_deferred"
+            checkout(repo, token, consumer)
+        finally:
+            revoke(token)
+        return prepare(runner, repo, policy, workspace, consumer)
+
+
+def collect_results(active: list[dict], approved: dict[int, Policy], runner: Runner) -> collections.Counter:
+    summary = collections.Counter()
+    for repo in active:
+        if repo["id"] not in approved:
+            summary["not_enrolled"] += 1
+            continue
+        try:
+            summary[run_consumer(runner, repo, approved[repo["id"]])] += 1
+        except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+            summary["failed"] += 1
+    return summary
+
+
+def run() -> int:
+    key = os.environ.pop("UPKEEP_PRIVATE_KEY", "")
+    config = os.environ.pop("UPKEEP_DEPENDENCY_POLICIES", "")
+    registry_token = os.environ.pop("UPKEEP_GHCR_TOKEN", "")
+    try:
+        app_id, bot_id = int(os.environ["UPKEEP_APP_ID"]), int(os.environ["UPKEEP_BOT_ID"])
+        owner, binary = os.environ["UPKEEP_OWNER"], os.environ["UPKEEP_BINARY"]
+        if not key or not registry_token or bot_id <= 0:
+            raise SchedulerError("Missing publication or registry identity.")
+        approved = policies(config)
+        installation = discover_installation(app_id, owner, key)
+        repositories = installation_repositories(installation, app_id, key)
+        active = [repo for repo in repositories if not repo["archived"] and repo["owner"]["login"] == owner]
+        if not active or not set(approved).issubset({repo["id"] for repo in active}):
+            raise SchedulerError("Approved consumers differ from the installed repositories.")
+        with tempfile.TemporaryDirectory(prefix="upkeep-docker-") as credentials:
+            os.environ["DOCKER_CONFIG"] = credentials
+            docker("login", "ghcr.io", "--username", owner, "--password-stdin", secret=registry_token)
+            summary = collect_results(active, approved, Runner(app_id, bot_id, installation, key, binary))
+        print(f"Active repositories evaluated: {len(active)}")
+        for outcome, count in sorted(summary.items()):
+            print(f"dependency publication {outcome}: {count}")
+        return int(summary["failed"] > 0)
+    except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+        print("Upkeep dependency publication could not establish a verified configuration or installation.")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

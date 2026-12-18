@@ -260,8 +260,14 @@ class Runner:
         return scoped_token(self.installation, self.app_id, self.key, repo_id, permissions)
 
     def publish(self, repo: dict, args: list[str], authorization: Path) -> str:
+        return self.invoke_publication(repo, args + ["--publish-github", str(authorization)], workflow=True)
+
+    def invoke_publication(self, repo: dict, args: list[str], workflow: bool = False) -> str:
+        permissions = {"contents": "write", "pull_requests": "write"}
+        if workflow:
+            permissions["workflows"] = "write"
         with stage("publication_token"):
-            token = self.token(repo["id"], {"contents": "write", "pull_requests": "write", "workflows": "write"})
+            token = self.token(repo["id"], permissions)
         try:
             env = {
                 **os.environ, "UPKEEP_GITHUB_TOKEN": token,
@@ -271,7 +277,7 @@ class Runner:
                 "UPKEEP_GITHUB_BOT_ID": str(self.bot_id),
             }
             with stage("native_publication"):
-                _, report = command_json(args + ["--publish-github", str(authorization), "--persist-state"], env)
+                _, report = command_json(args + ["--persist-state"], env)
             observation = report["observation"]
             outcome = observation["outcome"]
             if outcome == "deferred" and observation.get("reason") in {"closed_review", "capacity"}:
