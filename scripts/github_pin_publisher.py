@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import collections
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from github_scheduler import (
-    MAX_RESPONSE, REPOSITORY, SchedulerError, api, checkout, discover_installation,
+    MAX_RESPONSE, REPOSITORY, GitHubRequestError, SchedulerError, api, checkout, discover_installation,
     installation_repositories, jwt, list_items, mint, revoke,
 )
 
@@ -22,6 +23,56 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml")
+
+
+class PublicationFailure(SchedulerError):
+    """An aggregate diagnostic composed exclusively of controlled categories."""
+
+    def __init__(self, category: str):
+        super().__init__("Publication stage failed.")
+        self.category = category
+
+
+@contextmanager
+def stage(category: str):
+    try:
+        yield
+    except PublicationFailure:
+        raise
+    except GitHubRequestError as error:
+        raise PublicationFailure(f"{category}_http_{error.status}") from error
+    except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as error:
+        raise PublicationFailure(category) from error
+
+
+NATIVE_ERRORS = {
+    "GitHub receipt state requires active creation, update, deletion and history rules": "receipt_rules",
+    "GitHub installation token must be scoped to the target repository": "token_scope",
+    "runner must authorize the GitHub repository, base ref, App and bot identity": "runner_identity",
+    "GitHub repository identity differs from target": "repository_identity",
+    "invalid or unverified GitHub publication state": "receipt_state",
+    "GitHub publication state has an interrupted candidate; replay its exact inputs": "interrupted_candidate",
+    "GitHub write was rejected or outcome is ambiguous": "github_write",
+    "GitHub write outcome is ambiguous": "github_write_ambiguous",
+    "GitHub base advanced; regenerate the plan and patch": "base_advanced",
+    "workflow evidence is invalid, stale, unverified or ambiguous": "workflow_evidence",
+}
+
+
+def native_failure(stderr: bytes) -> str:
+    # Never echo stderr: it can contain paths, source names, or untrusted data.
+    raw = stderr.decode("utf-8", errors="replace").strip()
+    if raw.startswith("error: "):
+        raw = raw.removeprefix("error: ")
+    if raw in NATIVE_ERRORS:
+        return NATIVE_ERRORS[raw]
+    match = re.fullmatch(r"GitHub write rejected \((blob|tree|commit|ref|pull|other), HTTP ([1-5][0-9]{2})\)", raw)
+    if match:
+        return f"github_write_{match[1]}_{match[2]}"
+    status = re.fullmatch(r"GitHub request returned HTTP ([1-5][0-9]{2})", raw)
+    if status:
+        return f"github_read_{status[1]}"
+    return "native_command"
 
 
 @dataclass(frozen=True)
@@ -99,12 +150,13 @@ def target_workflow_hash(policy: PinPolicy) -> str:
 
 
 def command_json(args: list[str], env: dict[str, str] | None = None) -> tuple[int, dict]:
-    with tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         result = subprocess.run(
-            args, env=env, stdout=output, stderr=subprocess.DEVNULL, timeout=180, check=False
+            args, env=env, stdout=output, stderr=errors, timeout=180, check=False
         )
         if result.returncode not in (0, 4):
-            raise SchedulerError("Upkeep publication step failed.")
+            errors.seek(0)
+            raise PublicationFailure(native_failure(errors.read(4096)))
         output.seek(0)
         raw = output.read(MAX_RESPONSE + 1)
         if len(raw) > MAX_RESPONSE:
@@ -208,7 +260,8 @@ class Runner:
         return scoped_token(self.installation, self.app_id, self.key, repo_id, permissions)
 
     def publish(self, repo: dict, args: list[str], authorization: Path) -> str:
-        token = self.token(repo["id"], {"contents": "write", "pull_requests": "write", "workflows": "write"})
+        with stage("publication_token"):
+            token = self.token(repo["id"], {"contents": "write", "pull_requests": "write", "workflows": "write"})
         try:
             env = {
                 **os.environ, "UPKEEP_GITHUB_TOKEN": token,
@@ -217,7 +270,8 @@ class Runner:
                 "UPKEEP_GITHUB_APP_ID": str(self.app_id),
                 "UPKEEP_GITHUB_BOT_ID": str(self.bot_id),
             }
-            _, report = command_json(args + ["--publish-github", str(authorization), "--persist-state"], env)
+            with stage("native_publication"):
+                _, report = command_json(args + ["--publish-github", str(authorization), "--persist-state"], env)
             observation = report["observation"]
             outcome = observation["outcome"]
             if outcome == "deferred" and observation.get("reason") in {"closed_review", "capacity"}:
@@ -234,13 +288,16 @@ class Runner:
         with tempfile.TemporaryDirectory(prefix="upkeep-pin-") as directory:
             workspace = Path(directory)
             consumer = workspace / "checkout"
-            token = self.token(repo["id"], {"contents": "read", "pull_requests": "read"})
+            with stage("checkout_token"):
+                token = self.token(repo["id"], {"contents": "read", "pull_requests": "read"})
             try:
-                proposals = open_proposals(repo, token)
-                original = self.recovery_revision(repo, token, proposals)
+                with stage("capacity"):
+                    proposals = open_proposals(repo, token)
+                    original = self.recovery_revision(repo, token, proposals)
                 if proposals and original is None:
                     return "capacity_deferred"
-                checkout(repo, token, consumer, original)
+                with stage("checkout"):
+                    checkout(repo, token, consumer, original)
             finally:
                 revoke(token)
             args = [self.upkeep, "workflow-pins", "--path", str(consumer)]
@@ -261,7 +318,9 @@ class Runner:
             pin = eligible_pin(inventory, policy)
             if pin is None:
                 continue
-            outcome = self.publish_pin(repo, workspace, args, evidence(repo, inventory, policy, pin), occupied)
+            with stage("release_evidence"):
+                approved_evidence = evidence(repo, inventory, policy, pin)
+            outcome = self.publish_pin(repo, workspace, args, approved_evidence, occupied)
             if outcome == "closed_review":
                 dismissed = True
                 continue
@@ -275,7 +334,8 @@ class Runner:
         evidence_path = workspace / "evidence.json"
         write_json(evidence_path, data)
         args = args + ["--repository", repo["full_name"], "--evidence", str(evidence_path)]
-        status, preview_report = command_json(args)
+        with stage("preview"):
+            status, preview_report = command_json(args)
         if status != 0:
             return "partial"
         preview = preview_report["preview"]
@@ -301,6 +361,9 @@ def collect_results(active: list[dict], approved: dict[int, list[PinPolicy]], ru
             continue
         try:
             summary[runner.run_consumer(repo, approved[repo["id"]])] += 1
+        except PublicationFailure as error:
+            summary["failed"] += 1
+            summary[f"failure_{error.category}"] += 1
         except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
             summary["failed"] += 1
     return summary
