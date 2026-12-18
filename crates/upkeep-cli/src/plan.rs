@@ -924,6 +924,11 @@ struct Report<'a> {
     base_revision: Option<String>,
     #[serde(serialize_with = "upkeep_core::portable_path::map")]
     input_sha256: &'a BTreeMap<PathBuf, String>,
+    #[serde(
+        skip_serializing_if = "<[PathBuf]>::is_empty",
+        serialize_with = "upkeep_core::portable_path::paths"
+    )]
+    exclude_paths: &'a [PathBuf],
     complete: bool,
     entries: &'a [Entry<'a>],
     diagnostics: &'a [upkeep_core::Diagnostic],
@@ -942,12 +947,13 @@ pub(super) fn execute(
         optional,
     )?;
     let base_revision = revision(&args.path);
-    let mut inventory = upkeep_managers::inventory(
+    let mut inventory = upkeep_managers::inventory_with_exclusions(
         &args.path,
         upkeep_managers::ScanOptions {
             python: config.python_enabled(),
             npm: config.npm_enabled(),
         },
+        config.exclude_paths(),
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
     let now = args.as_of.unwrap_or_else(Timestamp::now);
@@ -981,6 +987,7 @@ pub(super) fn execute(
         npm_routes_sha256,
         base_revision,
         input_sha256: &inventory.input_sha256,
+        exclude_paths: config.exclude_paths(),
         complete,
         entries: &entries,
         diagnostics: &inventory.discovery.diagnostics,
@@ -1073,6 +1080,9 @@ fn write_human(out: &mut impl Write, report: &Report<'_>) -> io::Result<()> {
         )?;
     }
 
+    for path in report.exclude_paths {
+        writeln!(out, "Excluded by configuration: {path:?}")?;
+    }
     for entry in report.entries {
         write_entry(out, entry)?;
     }
