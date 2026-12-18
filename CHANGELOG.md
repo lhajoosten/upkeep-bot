@@ -2,6 +2,27 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.11.0
+
+### ✨ Features
+
+- schedule verified dependency drafts ([#246](https://github.com/lhajoosten/upkeep-bot/pull/246)) by [@lhajoosten](https://github.com/lhajoosten)
+- refresh approved caches for recurring drafts ([#248](https://github.com/lhajoosten/upkeep-bot/pull/248)) by [@lhajoosten](https://github.com/lhajoosten)
+- prepare consumer-declared dependency groups ([#252](https://github.com/lhajoosten/upkeep-bot/pull/252)) by [@lhajoosten](https://github.com/lhajoosten)
+- refresh explicitly superseded stale drafts ([#255](https://github.com/lhajoosten/upkeep-bot/pull/255)) by [@lhajoosten](https://github.com/lhajoosten)
+- provision verified upstream resolvers on demand ([#257](https://github.com/lhajoosten/upkeep-bot/pull/257)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- categorize recurring publication failures ([#250](https://github.com/lhajoosten/upkeep-bot/pull/250)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- Update clap from 4.6.7 to 4.6.10 ([#256](https://github.com/lhajoosten/upkeep-bot/pull/256)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- Update jiff from 1.0.3 to 1.1.1 ([#258](https://github.com/lhajoosten/upkeep-bot/pull/258)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+
+[Full changelog v0.10.0...v0.11.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.10.0...v0.11.0)
+
 ## v0.10.0
 
 ### ✨ Features
