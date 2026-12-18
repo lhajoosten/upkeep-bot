@@ -1,5 +1,5 @@
 //! Bounded GET requests to the public package registries.
-use crate::MAX_METADATA_BYTES;
+use crate::{MAX_METADATA_BYTES, MAX_NPM_METADATA_BYTES};
 use pep508_rs::PackageName;
 use std::time::Duration;
 use thiserror::Error;
@@ -14,7 +14,7 @@ pub enum FetchError {
     #[error("package missing from registry")]
     Missing,
     /// A response crossed the body-size budget.
-    #[error("registry response exceeds the 8 MiB limit")]
+    #[error("registry response exceeds its bounded metadata limit")]
     TooLarge,
     /// A deadline, throttle or server failure may clear on retry.
     #[error("temporary registry failure")]
@@ -102,6 +102,11 @@ impl Registry {
             Duration::from_secs(15),
             None,
             matches!(self, Self::PythonSimple),
+            if matches!(self, Self::Npm) {
+                MAX_NPM_METADATA_BYTES
+            } else {
+                MAX_METADATA_BYTES
+            },
         )
     }
 }
@@ -135,6 +140,7 @@ pub fn from_endpoint(
         Duration::from_secs(15),
         authorization,
         matches!(registry, Registry::PythonSimple),
+        MAX_METADATA_BYTES,
     )
 }
 
@@ -172,7 +178,7 @@ fn transport_error(error: ureq::Error) -> FetchError {
 
 #[cfg(test)]
 fn get(url: &str, timeout: Duration, authorization: Option<&str>) -> Result<Vec<u8>, FetchError> {
-    get_with_accept(url, timeout, authorization, false)
+    get_with_accept(url, timeout, authorization, false, MAX_METADATA_BYTES)
 }
 
 fn get_with_accept(
@@ -180,6 +186,7 @@ fn get_with_accept(
     timeout: Duration,
     authorization: Option<&str>,
     simple: bool,
+    limit: usize,
 ) -> Result<Vec<u8>, FetchError> {
     let deadline = std::time::Instant::now() + timeout;
     let request = |remaining| {
@@ -226,12 +233,13 @@ fn get_with_accept(
             .ok_or(FetchError::Temporary)?;
         response = request(remaining)?;
     }
-    read_metadata(response, simple)
+    read_metadata(response, simple, limit)
 }
 
 fn read_metadata(
     mut response: ureq::http::Response<ureq::Body>,
     simple: bool,
+    limit: usize,
 ) -> Result<Vec<u8>, FetchError> {
     if response.status().as_u16() != 200 {
         return Err(transport_error(ureq::Error::StatusCode(
@@ -256,7 +264,7 @@ fn read_metadata(
         .get("Content-Length")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
-        .is_some_and(|length| length > MAX_METADATA_BYTES as u64)
+        .is_some_and(|length| length > limit as u64)
     {
         return Err(FetchError::TooLarge);
     }
@@ -265,13 +273,13 @@ fn read_metadata(
     response
         .body_mut()
         .as_reader()
-        .take(MAX_METADATA_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| match transport_error(e.into()) {
             FetchError::Request => FetchError::Body,
             other => other,
         })?;
-    if bytes.len() > MAX_METADATA_BYTES {
+    if bytes.len() > limit {
         return Err(FetchError::TooLarge);
     }
     Ok(bytes)
@@ -287,6 +295,31 @@ mod tests {
     };
 
     #[test]
+    fn public_npm_has_a_larger_but_bounded_metadata_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = vec![b' '; MAX_METADATA_BYTES + 1];
+        let response =
+            ureq::http::Response::builder().body(ureq::Body::builder().data(bytes.clone()))?;
+        assert_eq!(
+            read_metadata(response, false, MAX_NPM_METADATA_BYTES)?.len(),
+            bytes.len()
+        );
+        let response = ureq::http::Response::builder().body(ureq::Body::builder().data(bytes))?;
+        assert!(matches!(
+            read_metadata(response, false, MAX_METADATA_BYTES),
+            Err(FetchError::TooLarge)
+        ));
+        let response = ureq::http::Response::builder()
+            .header("Content-Length", MAX_NPM_METADATA_BYTES + 1)
+            .body(ureq::Body::builder().data(b"{}"))?;
+        assert!(matches!(
+            read_metadata(response, false, MAX_NPM_METADATA_BYTES),
+            Err(FetchError::TooLarge)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn simple_metadata_accepts_media_type_parameters() -> Result<(), Box<dyn std::error::Error>> {
         let response = ureq::http::Response::builder()
             .header(
@@ -294,7 +327,7 @@ mod tests {
                 "Application/Vnd.Pypi.Simple.V1+Json; charset=utf-8",
             )
             .body(ureq::Body::builder().data(b"{}"))?;
-        assert_eq!(read_metadata(response, true)?, b"{}");
+        assert_eq!(read_metadata(response, true, MAX_METADATA_BYTES)?, b"{}");
         Ok(())
     }
 
@@ -422,7 +455,8 @@ mod tests {
                     &format!("http://{addr}/simple"),
                     Duration::from_secs(3),
                     Some("Bearer fixture"),
-                    true
+                    true,
+                    MAX_METADATA_BYTES
                 )
                 .is_err()
             );

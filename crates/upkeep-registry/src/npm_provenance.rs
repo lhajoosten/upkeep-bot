@@ -46,7 +46,7 @@ impl LockedPublication {
 
     /// Compare the locked tarball URL and integrity with feed metadata.
     pub fn verify(&self, metadata: &[u8]) -> Result<(), ProvenanceError> {
-        if metadata.len() > crate::MAX_METADATA_BYTES {
+        if metadata.len() > crate::MAX_NPM_METADATA_BYTES {
             return Err(ProvenanceError);
         }
         let metadata: Metadata = serde_json::from_slice(metadata).map_err(|_| ProvenanceError)?;

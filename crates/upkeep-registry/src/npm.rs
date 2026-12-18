@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-pub use crate::MAX_METADATA_BYTES;
+pub use crate::MAX_NPM_METADATA_BYTES as MAX_METADATA_BYTES;
 
 /// A version published in the npm registry.
 #[derive(Debug, Clone)]
@@ -29,7 +29,7 @@ pub struct NpmRelease {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum MetadataError {
     /// The response exceeds the decoder's size limit.
-    #[error("npm metadata exceeds the 8 MiB limit")]
+    #[error("npm metadata exceeds the 24 MiB limit")]
     TooLarge,
     /// The body cannot be decoded as full npm package metadata.
     #[error("invalid npm package metadata")]
