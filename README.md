@@ -57,7 +57,7 @@ Update plan (complete)
 
 | Ecosystem | Read declarations from | Verify installed versions with |
 | --- | --- | --- |
-| Python | PEP 621 dependencies and optional groups in `pyproject.toml` | Adjacent single-project `uv.lock` |
+| Python | PEP 621 dependencies and optional groups, PEP 735 dependency groups in `pyproject.toml` | Adjacent single-project `uv.lock` |
 | JavaScript and TypeScript | Dependencies, dev, peer and optional sections in `package.json` | Adjacent `package-lock.json` v2 or v3 |
 
 Upkeep scans nested projects and mixed repositories. Dynamic Python declarations, npm aliases, workspace protocols and other unsupported inputs can leave gaps. See [coverage and diagnostics](docs/inspection.md) for the limits.

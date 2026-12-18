@@ -20,7 +20,7 @@ pub struct Dependency {
     /// Path relative to the scan root.
     #[serde(serialize_with = "portable_path::path")]
     pub manifest: PathBuf,
-    /// Manifest section: `project` or `optional:<extra>`.
+    /// Manifest section, such as `project`, `optional:<extra>` or `dependency-group:<name>`.
     pub group: String,
     /// Normalized distribution name.
     pub name: String,

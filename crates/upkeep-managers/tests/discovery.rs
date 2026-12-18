@@ -153,7 +153,10 @@ fn malformed_and_unsupported_declarations_are_explicit_and_do_not_leak_urls() {
         ("[tool.poetry.dependencies]\npython='^3.12'", Unsupported),
         ("[tool.uv.sources]\nfoo={path='../foo'}", Unsupported),
         ("[tool.pdm.dev-dependencies]\ntest=['pytest']", Unsupported),
-        ("[dependency-groups]\ndev=['pytest']", Unsupported),
+        (
+            "[dependency-groups]\ndev=[{include-group='missing'}]",
+            InvalidManifest,
+        ),
     ];
     for (contents, code) in cases {
         let root = tempfile::tempdir().unwrap();
@@ -663,4 +666,27 @@ fn optional_peer_must_match_its_declaration_when_installed() {
         report.diagnostics[0].diagnostic.code,
         upkeep_core::DiagnosticCode::InvalidManifest
     );
+}
+
+#[test]
+fn dependency_groups_preserve_source_declarations_and_validate_includes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("pyproject.toml");
+    fs::write(&path, "[dependency-groups]\nTest_Tools=['pytest>=8']\nall=[{include-group='test-tools'}, 'coverage']").unwrap();
+    let report = scan(root.path()).unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.dependencies.len(), 2);
+    assert_eq!(report.dependencies[0].group, "dependency-group:Test_Tools");
+    assert_eq!(report.dependencies[1].group, "dependency-group:all");
+    for invalid in [
+        "a=[{include-group='b'}]\nb=[{include-group='a'}]",
+        "a=[]\nA=[]",
+        "a=[{include-group='missing'}]",
+        "a=[{include-group='a', other='bad'}]",
+    ] {
+        fs::write(&path, format!("[dependency-groups]\n{invalid}")).unwrap();
+        let report = scan(root.path()).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert!(report.dependencies.is_empty());
+    }
 }
