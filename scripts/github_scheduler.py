@@ -28,6 +28,12 @@ class SchedulerError(Exception):
     """A failure whose message contains no consumer-specific information."""
 
 
+class GitHubRequestError(SchedulerError):
+    def __init__(self, status: int):
+        super().__init__("GitHub API request failed.")
+        self.status = status
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise SchedulerError("Unexpected GitHub API redirect.")
@@ -50,6 +56,8 @@ def api(path: str, token: str | None, method: str = "GET", data: dict | None = N
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
             content = response.read(MAX_RESPONSE + 1)
+    except urllib.error.HTTPError as error:
+        raise GitHubRequestError(error.code) from error
     except (urllib.error.URLError, TimeoutError) as error:
         raise SchedulerError("GitHub API request failed.") from error
     if len(content) > MAX_RESPONSE:

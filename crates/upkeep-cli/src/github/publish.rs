@@ -21,6 +21,17 @@ fn git_blob(content: &str) -> String {
 }
 type Tree = BTreeMap<String, (String, String, String)>;
 
+fn write_category(path: &str) -> &'static str {
+    match path.split('/').nth(2) {
+        Some("blobs") => "blob",
+        Some("trees") => "tree",
+        Some("commits") => "commit",
+        Some("refs") => "ref",
+        _ if path == "/pulls" => "pull",
+        _ => "other",
+    }
+}
+
 impl Remote {
     fn post(&self, path: &str, body: &Value) -> Result<Value, Failure> {
         self.write(path, body, false)
@@ -47,10 +58,12 @@ impl Remote {
         let mut response = req
             .send(body.to_string().as_bytes())
             .map_err(|_| Failure::new(5, "GitHub write outcome is ambiguous"))?;
-        if !(200..300).contains(&response.status().as_u16()) {
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let category = write_category(path);
             return Err(Failure::new(
                 5,
-                "GitHub write was rejected or outcome is ambiguous",
+                format!("GitHub write rejected ({category}, HTTP {status})"),
             ));
         }
         let bytes = response
