@@ -129,7 +129,7 @@ def installation_repositories(installation: int, app_id: int, key: str) -> list[
         revoke(token)
 
 
-def checkout(repository: dict, token: str, destination: Path) -> None:
+def checkout(repository: dict, token: str, destination: Path, revision: str | None = None) -> None:
     name = repository["full_name"]
     if not REPOSITORY.fullmatch(name) or repository["default_branch"] != "main":
         raise SchedulerError("Unexpected consumer repository or default branch.")
@@ -158,6 +158,16 @@ def checkout(repository: dict, token: str, destination: Path) -> None:
     )
     if result.returncode:
         raise SchedulerError("Consumer checkout failed.")
+    if revision is not None:
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise SchedulerError("Invalid recovery revision.")
+        for arguments in (["fetch", "--quiet", "--depth=1", "origin", revision],
+                          ["checkout", "--quiet", "--detach", revision]):
+            result = subprocess.run(["git", "-C", str(destination), *arguments], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    timeout=120, check=False)
+            if result.returncode:
+                raise SchedulerError("Consumer recovery checkout failed.")
 
 
 def read_check_report(output) -> dict:

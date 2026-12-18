@@ -56,6 +56,8 @@ class WorkflowPublicationTests(unittest.TestCase):
                 publisher.policies(config(invalid))
         with self.assertRaises(publisher.SchedulerError):
             publisher.policies(config(POLICY, POLICY))
+        with self.assertRaises(publisher.SchedulerError):
+            publisher.policies(config(POLICY, {**POLICY, "consumer_file": ".github/workflows/other.yml"}))
 
     def test_unapproved_or_ambiguous_current_pins_are_skipped(self):
         self.assertIsNotNone(publisher.eligible_pin(inventory(), policy()))
@@ -111,7 +113,8 @@ class WorkflowPublicationTests(unittest.TestCase):
         repo = {"id": 42, "full_name": "owner/consumer", "default_branch": "main"}
         with (
             patch.object(publisher, "scoped_token", return_value="read-token") as token,
-            patch.object(publisher, "open_proposal", return_value=True),
+            patch.object(publisher, "open_proposals", return_value=[{}]),
+            patch.object(publisher.Runner, "recovery_revision", return_value="d" * 40),
             patch.object(publisher, "checkout"),
             patch.object(publisher, "revoke") as revoke,
             patch.object(publisher, "command_json", return_value=(0, inventory())),
@@ -123,12 +126,19 @@ class WorkflowPublicationTests(unittest.TestCase):
         self.assertTrue(publish.call_args.args[-1])
         revoke.assert_called_once_with("read-token")
 
+    def test_existing_draft_recovers_original_parent_after_main_advances(self):
+        proposal = {"draft": True, "user": {"id": 9}, "head": {"sha": "b" * 40}}
+        commit = {"sha": "b" * 40, "parents": [{"sha": "a" * 40}]}
+        with patch.object(publisher, "api", return_value=commit):
+            self.assertEqual(publisher.recovery_base({"full_name": "owner/repo"}, "token", proposal, 9), "a" * 40)
+        self.assertIsNone(publisher.recovery_base({"full_name": "owner/repo"}, "token", {**proposal, "draft": False}, 9))
+
     def test_dismissed_policy_does_not_starve_later_update(self):
         runner = publisher.Runner(8, 9, 7, "key", "upkeep")
         repo = {"id": 42, "full_name": "owner/consumer", "default_branch": "main"}
         with (
             patch.object(publisher, "scoped_token", return_value="read-token"),
-            patch.object(publisher, "open_proposal", return_value=False),
+            patch.object(publisher, "open_proposals", return_value=[]),
             patch.object(publisher, "checkout"),
             patch.object(publisher, "revoke"),
             patch.object(publisher, "command_json", return_value=(0, inventory())),

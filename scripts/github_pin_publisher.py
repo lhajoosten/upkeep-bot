@@ -65,9 +65,9 @@ def policies(raw: str) -> dict[int, list[PinPolicy]]:
     for item in pins:
         policy = PinPolicy(**item)
         policy.validate()
-        identity = (policy.repository_id, policy.consumer_file, policy.source_path, policy.source_repository)
+        identity = (policy.repository_id, policy.source_repository.lower())
         if identity in seen:
-            raise SchedulerError("Duplicate publication policy.")
+            raise SchedulerError("Multiple policies share a native workflow publication identity.")
         seen.add(identity)
         result.setdefault(policy.repository_id, []).append(policy)
     return result
@@ -165,12 +165,25 @@ def scoped_token(installation: int, app_id: int, key: str, repo_id: int, permiss
     return token
 
 
-def open_proposal(repo: dict, token: str) -> bool:
+def open_proposals(repo: dict, token: str) -> list[dict]:
     pulls = api(f"/repos/{repo['full_name']}/pulls?state=open&base=main&per_page=100", token)
     if not isinstance(pulls, list) or len(pulls) >= 100:
         raise SchedulerError("Could not establish repository publication capacity.")
-    return any(pr["head"]["repo"]["id"] == repo["id"] and pr["head"]["ref"].startswith("upkeep/")
-               for pr in pulls if pr["head"]["repo"] is not None)
+    return [pr for pr in pulls if pr["head"]["repo"] is not None
+            and pr["head"]["repo"]["id"] == repo["id"] and pr["head"]["ref"].startswith("upkeep/")]
+
+
+def recovery_base(repo: dict, token: str, proposal: dict, bot_id: int) -> str | None:
+    if proposal["draft"] is not True or proposal["user"]["id"] != bot_id:
+        return None
+    head = proposal["head"]["sha"]
+    if not SHA.fullmatch(head):
+        raise SchedulerError("Invalid existing proposal head.")
+    commit = api(f"/repos/{repo['full_name']}/git/commits/{head}", token)
+    parents = commit["parents"]
+    if commit["sha"] != head or len(parents) != 1 or not SHA.fullmatch(parents[0]["sha"]):
+        raise SchedulerError("Existing proposal lacks a verified original base.")
+    return parents[0]["sha"]
 
 
 def target_descriptor(repo: dict, app_id: int, bot_id: int) -> dict:
@@ -223,15 +236,23 @@ class Runner:
             consumer = workspace / "checkout"
             token = self.token(repo["id"], {"contents": "read", "pull_requests": "read"})
             try:
-                occupied = open_proposal(repo, token)
-                checkout(repo, token, consumer)
+                proposals = open_proposals(repo, token)
+                original = self.recovery_revision(repo, token, proposals)
+                if proposals and original is None:
+                    return "capacity_deferred"
+                checkout(repo, token, consumer, original)
             finally:
                 revoke(token)
             args = [self.upkeep, "workflow-pins", "--path", str(consumer)]
             status, inventory = command_json(args)
             if status == 4 or inventory["complete"] is not True:
                 return "partial"
-            return self.publish_approved(repo, workspace, args, approved, inventory, occupied)
+            return self.publish_approved(repo, workspace, args, approved, inventory, bool(proposals))
+
+    def recovery_revision(self, repo: dict, token: str, proposals: list[dict]) -> str | None:
+        if len(proposals) != 1:
+            return None
+        return recovery_base(repo, token, proposals[0], self.bot_id)
 
     def publish_approved(self, repo: dict, workspace: Path, args: list[str], approved: list[PinPolicy],
                          inventory: dict, occupied: bool) -> str:

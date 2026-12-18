@@ -562,7 +562,9 @@ impl Draft<'_> {
                 ));
             }
         }
-        if remote.reference(&self.target.branch)?.as_deref() != Some(self.base) {
+        if !self.reconcile_only
+            && remote.reference(&self.target.branch)?.as_deref() != Some(self.base)
+        {
             return Err(Failure::new(
                 5,
                 "GitHub base advanced; regenerate the plan and patch",
@@ -589,7 +591,7 @@ impl Draft<'_> {
             || p["head"]["repo"]["id"].as_u64() != Some(target.repository_id)
             || p["base"]["ref"] != target.branch
             || p["base"]["repo"]["id"].as_u64() != Some(target.repository_id)
-            || p["base"]["sha"] != base
+            || (!self.reconcile_only && p["base"]["sha"] != base)
         {
             return Err(Failure::new(
                 5,
