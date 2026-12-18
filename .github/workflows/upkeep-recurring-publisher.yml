@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "13 7 * * 1"
   workflow_dispatch:
+    inputs:
+      refresh_closed_draft:
+        description: Refresh the explicitly approved closed stale review
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,4 +38,6 @@ jobs:
           UPKEEP_PRIVATE_KEY: ${{ secrets.UPKEEP_PRIVATE_KEY || secrets.UPKEEP_BOT_PRIVATE_KEY }}
           UPKEEP_RECURRING_DEPENDENCY_POLICIES: ${{ secrets.UPKEEP_RECURRING_DEPENDENCY_POLICIES }}
           UPKEEP_GHCR_TOKEN: ${{ github.token }}
+          UPKEEP_REFRESH_CLOSED_DRAFT: ${{ inputs.refresh_closed_draft && 'true' || 'false' }}
+          UPKEEP_STALE_REFRESH_POLICY: ${{ secrets.UPKEEP_STALE_REFRESH_POLICY }}
         run: python3 -B scripts/github_recurring_publisher.py

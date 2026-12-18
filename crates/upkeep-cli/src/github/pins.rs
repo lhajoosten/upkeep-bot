@@ -81,6 +81,7 @@ impl PinRequest<'_> {
                 pin_input: Some((self.file, self.original)),
                 persist_state: state_mode.0,
                 reconcile_only: state_mode.1,
+                refresh_review: None,
             },
         )
     }

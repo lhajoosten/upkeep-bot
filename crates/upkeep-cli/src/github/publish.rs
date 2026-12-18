@@ -1,6 +1,6 @@
 //! Create-only publication. Occupied refs require independently verifiable PR provenance.
 mod state;
-use super::{Failure, Remote, Target, sha};
+use super::{Failure, RefreshReview, Remote, Target, sha};
 use crate::branch_handoff::{self, Handoff};
 use crate::review::{Candidate, Review};
 use serde_json::{Value, json};
@@ -129,6 +129,7 @@ pub(super) struct Publication<'a> {
     pub pin_input: Option<(&'a str, &'a str)>,
     pub persist_state: bool,
     pub reconcile_only: bool,
+    pub refresh_review: Option<&'a RefreshReview>,
 }
 
 pub(super) fn create(
@@ -146,6 +147,7 @@ pub(super) fn create(
         pin_input,
         persist_state,
         reconcile_only,
+        refresh_review,
     } = publication;
     authorize_runner(target)?;
     let remote = Remote::new(target, port)?;
@@ -168,6 +170,8 @@ pub(super) fn create(
         pin_input,
         replay: port.is_some(),
         reconcile_only,
+        refresh_review,
+        refresh_pending: state.as_ref().is_some_and(state::State::has_pending),
     };
     draft.run(&remote, options, changes, state.as_mut())
 }
@@ -266,8 +270,38 @@ impl Draft<'_> {
 
     fn prior_decision(&self, remote: &Remote, expected: &Tree) -> Result<Option<Value>, Failure> {
         let Some(old) = &self.candidate.prior else {
+            if self.refresh_review.is_some() {
+                return Err(Failure::new(
+                    5,
+                    "stale review approval has no matching receipt",
+                ));
+            }
             return Ok(None);
         };
+        let (detail, active) = self.prior_detail(remote, expected, old)?;
+        let head = remote.reference(&old.source)?;
+        if self.refresh_review.is_some()
+            || (self.refresh_pending && !active && self.candidate.same_targets(old))
+        {
+            self.verify_refresh(remote, old, &detail, head.as_deref())?;
+            return Ok(None);
+        }
+        self.candidate.decision(
+            old,
+            active,
+            head.as_deref(),
+            "pull_request",
+            self.title,
+            self.body,
+        )
+    }
+
+    fn prior_detail(
+        &self,
+        remote: &Remote,
+        expected: &Tree,
+        old: &Review,
+    ) -> Result<(Value, bool), Failure> {
         let detail: Value = remote.required(&format!("/pulls/{}", old.id), &[])?;
         old.check_text(&detail["title"], &detail["body"])?;
         let active = self.check_prior(&detail, old)?;
@@ -280,15 +314,50 @@ impl Draft<'_> {
         {
             return Err(Failure::new(5, "prior GitHub pull request history changed"));
         }
-        let head = remote.reference(&old.source)?;
-        self.candidate.decision(
-            old,
-            active,
-            head.as_deref(),
-            "pull_request",
-            self.title,
-            self.body,
-        )
+        Ok((detail, active))
+    }
+
+    fn verify_refresh(
+        &self,
+        remote: &Remote,
+        old: &Review,
+        detail: &Value,
+        head: Option<&str>,
+    ) -> Result<(), Failure> {
+        if !self.valid_refresh(old, detail, head) {
+            return Err(Failure::new(
+                5,
+                "stale review approval differs from the closed dependency receipt",
+            ));
+        }
+        let commit: Value = remote.required(&format!("/git/commits/{}", old.head), &[])?;
+        let parent = commit["parents"]
+            .as_array()
+            .and_then(|parents| match parents.as_slice() {
+                [parent] => parent["sha"].as_str(),
+                _ => None,
+            });
+        if commit["sha"] != old.head
+            || parent.is_none_or(|parent| !sha(parent) || parent == self.base)
+        {
+            return Err(Failure::new(
+                5,
+                "stale review does not have a different verified base",
+            ));
+        }
+        Ok(())
+    }
+
+    fn valid_refresh(&self, old: &Review, detail: &Value, head: Option<&str>) -> bool {
+        self.pin_input.is_none()
+            && self
+                .refresh_review
+                .is_none_or(|approval| approval.id == old.id && approval.head == old.head)
+            && detail["state"] == "closed"
+            && detail["merged"] == false
+            && head.is_none_or(|head| head == old.head)
+            && self.candidate.same_targets(old)
+            && self.source != old.source
     }
 
     fn check_prior(&self, p: &Value, old: &Review) -> Result<bool, Failure> {
@@ -458,6 +527,8 @@ struct Draft<'a> {
     pin_input: Option<(&'a str, &'a str)>,
     replay: bool,
     reconcile_only: bool,
+    refresh_review: Option<&'a RefreshReview>,
+    refresh_pending: bool,
 }
 
 impl Draft<'_> {

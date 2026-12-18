@@ -184,6 +184,10 @@ impl Candidate {
         )
     }
 
+    pub(super) fn same_targets(&self, prior: &Review) -> bool {
+        self.targets == prior.targets
+    }
+
     pub fn decision(
         &self,
         prior: &Review,

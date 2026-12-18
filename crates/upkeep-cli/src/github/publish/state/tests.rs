@@ -263,6 +263,8 @@ fn reconciliation_without_pending_state_performs_no_candidate_operations() {
         pin_input: None,
         replay: true,
         reconcile_only: true,
+        refresh_review: None,
+        refresh_pending: false,
     };
     let result = draft
         .reconcile_pending(&remote, &BTreeMap::new(), &mut state)
@@ -361,4 +363,70 @@ fn missing_state_rules_prevent_any_write() {
     )]);
     assert!(State::load(&remote, &candidate, TITLE, BODY).is_err());
     server.join().unwrap();
+}
+
+#[test]
+fn stale_review_needs_exact_approval_or_reserved_intent() {
+    let previous = candidate();
+    let head = "a".repeat(40);
+    let value = previous
+        .published("pull_request", "created", 42, &head, TITLE, BODY)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    let review: Review = serde_json::from_value(value["review"].clone()).unwrap();
+    let mut next = Candidate::workflow(
+        json!({"repository":7}),
+        "https://github.com/example/tool",
+        "c",
+        "b",
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{}", e.message));
+    next.prior = Some(review.clone());
+    let target = serde_json::from_value(json!({"owner":"example","repository":"repo","repository_id":7,"bot_id":11,"branch":"main"})).unwrap();
+    let base = "b".repeat(40);
+    let old_base = "c".repeat(40);
+    let approval = crate::github::RefreshReview {
+        id: 42,
+        head: head.clone(),
+    };
+    for (explicit, pending, merged, same_base, allowed) in [
+        (false, false, false, false, false),
+        (true, false, false, false, true),
+        (false, true, false, false, true),
+        (true, false, true, false, false),
+        (true, false, false, true, false),
+    ] {
+        let draft = super::super::Draft {
+            candidate: &next,
+            target: &target,
+            source: &next.source,
+            base: &base,
+            title: TITLE,
+            body: BODY,
+            pin_input: None,
+            replay: true,
+            reconcile_only: false,
+            refresh_review: explicit.then_some(&approval),
+            refresh_pending: pending,
+        };
+        let detail = json!({"number":42,"title":TITLE,"body":BODY,"state":"closed","merged":merged,
+            "user":{"id":11},"head":{"repo":{"id":7},"ref":review.source,"sha":head},"base":{"repo":{"id":7},"ref":"main"}});
+        let mut exchanges = vec![
+            get("/pulls/42", detail),
+            get(
+                &format!("/git/ref/heads/{}", review.source),
+                json!({"ref":format!("refs/heads/{}",review.source),"object":{"sha":head}}),
+            ),
+        ];
+        if (explicit || pending) && !merged {
+            exchanges.push(get(
+                &format!("/git/commits/{head}"),
+                json!({"sha":head,"parents":[{"sha": if same_base { &base } else { &old_base }}]}),
+            ));
+        }
+        let (remote, server) = serve(exchanges);
+        let result = draft.prior_decision(&remote, &BTreeMap::new());
+        assert_eq!(matches!(result, Ok(None)), allowed);
+        server.join().unwrap();
+    }
 }
