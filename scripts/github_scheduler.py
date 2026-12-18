@@ -158,10 +158,12 @@ def checkout(repository: dict, token: str, destination: Path) -> None:
         raise SchedulerError("Consumer checkout failed.")
 
 
-def check(upkeep: str, consumer: Path, command: str) -> str:
+def check(upkeep: str, consumer: Path, command: str, target: str) -> str:
     args = [upkeep, command, "--path", str(consumer)]
     if command == "scan":
         args += ["--format", "json"]
+    elif command == "monitor":
+        args += ["--target", target]
     with tempfile.TemporaryFile() as output:
         result = subprocess.run(
             args, stdout=output, stderr=subprocess.DEVNULL, timeout=180, check=False
@@ -196,7 +198,7 @@ def run_consumer(repo: dict, installation: int, app_id: int, key: str, upkeep: s
         # until an operator has configured and reviewed feed routing.
         if not repo["private"]:
             commands.append("monitor")
-        return {command: check(upkeep, consumer, command) for command in commands}
+        return {command: check(upkeep, consumer, command, str(repo["id"])) for command in commands}
 
 
 def discover_installation(app_id: int, owner: str, key: str) -> int:

@@ -20,7 +20,7 @@ class SchedulerTests(unittest.TestCase):
             patch.object(scheduler, "list_items", return_value=[{"id": 42}]),
             patch.object(scheduler, "checkout", side_effect=lambda *args: calls.append("checkout")),
             patch.object(scheduler, "revoke", side_effect=lambda *args: calls.append("revoke")),
-            patch.object(scheduler, "check", side_effect=lambda _, __, cmd: calls.append(cmd) or "complete"),
+            patch.object(scheduler, "check", side_effect=lambda _, __, cmd, ___: calls.append(cmd) or "complete"),
         ):
             results = scheduler.run_consumer(repo, 7, 8, "key", "upkeep")
         mint.assert_called_once_with(7, "app", {"contents": "read"}, 42)
@@ -85,6 +85,16 @@ class SchedulerTests(unittest.TestCase):
         self.assertNotIn("secret diagnostic", output.getvalue())
         self.assertIn("monitor updates_available: 1", output.getvalue())
         self.assertIn("consumer failed: 1", output.getvalue())
+
+    def test_monitor_supplies_the_repository_target_label(self):
+        def run(args, *, stdout, **kwargs):
+            self.assertEqual(args, ["upkeep", "monitor", "--path", "/consumer", "--target", "42"])
+            stdout.write(b'{"status":"updates_available"}')
+            return subprocess.CompletedProcess(args, 0)
+        from pathlib import Path
+        with patch.object(scheduler.subprocess, "run", side_effect=run):
+            self.assertEqual(scheduler.check("upkeep", Path("/consumer"), "monitor", "42"),
+                             "updates_available")
 
     def test_jwt_signature_is_valid(self):
         key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
