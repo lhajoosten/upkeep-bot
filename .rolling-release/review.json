@@ -4,30 +4,30 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "e71ca1bbf961ff53ac71c1805f9b880cf5679ab3",
-  "source": "2f81d3f43c58cfd264683ed3188fe0c739015839",
-  "previousVersion": "0.9.0",
+  "baseline": "99eb58868524d094412e575d0b646e72f6e57bfc",
+  "source": "a73d392876068ebd579d3b62d9e9162e552b32d4",
+  "previousVersion": "0.10.0",
   "changes": [
     {
-      "number": 244,
-      "title": "feat(pnpm): schedule version-bound dependency drafts",
+      "number": 246,
+      "title": "feat(cargo): schedule verified dependency drafts",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.10.0",
+  "version": "0.11.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "2a71cc7ca875e9ac407f77e3ac59b26066e7f33161f3d1e173cd2ba0e6b7483d"
+      "sha256": "d1a89bb39a2b914648f84da471a87310b88a3de9053fb14d26b065a83e98085a"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "23661caa158ea39a4bbc8ee5ad3e577437b477759c85a78ad0ae26e07d30aa0a"
+      "sha256": "eab816da38dc587c8a131186ad15ac200236260b2e8371647c2021f523d77400"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "30243b6a8cf380d2797e3c1d0f225fbf74594dc3e1417140b19cebabdf378ec2"
+      "sha256": "c1b360ae7b44ae498b677eda165ac35eec41a106f3f559530d8e0b035a840a89"
     }
   ]
 }
