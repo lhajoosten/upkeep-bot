@@ -15,9 +15,11 @@ use upkeep_core::{Dependency, Ecosystem, planning::same_declaration};
 
 mod azure_run;
 mod private_python;
+mod selection;
 mod transitive;
 use super::advisories::leaf;
 pub(super) use azure_run::{RunArgs, prepare_run};
+pub(super) use selection::{SelectArgs, select_candidates};
 use upkeep_edit::{constrain_npm, constrain_python, restore_npm_range, update_pin};
 
 #[derive(ClapArgs)]

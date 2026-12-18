@@ -1,0 +1,5 @@
+version: 1
+exclude_paths:
+  - crates/upkeep-cli/tests/fixtures
+  - tests/fixtures
+  - tests/pnpm

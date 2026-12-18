@@ -49,7 +49,11 @@ The new directory contains immutable evidence and a manifest with paths for the 
 
 To rehearse the local producer with a real offline npm resolver, run `python3 scripts/check-azure-run-preparation.py --cli target/debug/upkeep --resolver-image "$RESOLVER_IMAGE_ID" --npm-cache "$OFFLINE_CACHE"`. The supplied cache must contain registry metadata and tarballs for yallist 3.1.1 and 5.0.0. The fixture prepares a candidate, verifies its manifest and offline delivery preview, then checks that a failure in a second candidate publishes no run manifest.
 
-### Scheduled Azure producer
+### Candidate selection
+
+`upkeep prepare-select --path CHECKOUT --plan REPORT --limit 10` emits deterministic JSON containing `total` eligible logical candidates and the bounded `candidates` list. The report can be a plan or a monitor report. Selection verifies completeness, Git revision, input hashes and configuration before choosing the highest proposed version of an individual dependency and one candidate per configured group. It refuses ambiguous proposals and leaves all resolution and patch verification to `upkeep prepare`. The Azure run producer uses the same selection logic while retaining its limit of ten candidates per fixed run.
+
+## Scheduled Azure producer
 
 The scheduled producer supplies the cadence for the fixed-run consumer. Name the producer pipeline `upkeep-prepare` or change the consumer resource to match. [Producer caller](../examples/azure-pipelines/prepare.yml) · [Consumer caller](../examples/azure-pipelines/run.yml)
 

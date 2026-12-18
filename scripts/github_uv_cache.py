@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Seed a private OCI cache for an explicitly reviewed public-PyPI candidate."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from github_scheduler import SchedulerError, NoRedirect, checkout, discover_installation, installation_repositories, revoke
+from github_dependency_publisher import RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
+from github_pin_publisher import Runner, SHA, write_json
+
+CACHE_REPOSITORY = "ghcr.io/lhajoosten/upkeep-private-uv-cache"
+PYPI = "https://pypi.org/simple"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def approved_policy(raw: str) -> dict:
+    if len(raw.encode()) > 8192:
+        raise SchedulerError("Cache policy exceeds its limit.")
+    policy = json.loads(raw)
+    if set(policy) != {"repository_id", "resolver_image", "candidate", "approved_base"}:
+        raise SchedulerError("Invalid cache policy.")
+    if type(policy["repository_id"]) is not int or policy["repository_id"] <= 0:
+        raise SchedulerError("Invalid cache consumer identity.")
+    if not SHA.fullmatch(policy["approved_base"]):
+        raise SchedulerError("Cache policy requires the approved exact consumer revision.")
+    if not RESOLVER_IMAGE.fullmatch(policy["resolver_image"]):
+        raise SchedulerError("Cache resolver must be immutable and approved.")
+    candidate = policy["candidate"]
+    selection_args(candidate)
+    if candidate["kind"] != "individual" or candidate["manifest"] != "pyproject.toml":
+        raise SchedulerError("Cache builder requires one Python root declaration.")
+    return policy
+
+
+def bounded_toml(path: Path) -> dict:
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
+        raise SchedulerError("Cache input must be a bounded regular TOML file.")
+    with path.open("rb") as stream:
+        return tomllib.load(stream)
+
+
+def validate_inputs(project: Path) -> None:
+    manifest = bounded_toml(project / "pyproject.toml")
+    if manifest.get("tool", {}).get("uv"):
+        raise SchedulerError("Unapproved uv project configuration.")
+    lock = bounded_toml(project / "uv.lock")
+    for package in lock["package"]:
+        validate_package_source(package)
+
+
+def validate_package_source(package: dict) -> None:
+    source = package["source"]
+    if source in ({"virtual": "."}, {"editable": "."}):
+        return
+    if source != {"registry": PYPI}:
+        raise SchedulerError("Cache inputs contain an unapproved registry or source.")
+    for artifact in [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]:
+        url = urllib.parse.urlsplit(artifact["url"])
+        if url.scheme != "https" or url.netloc != "files.pythonhosted.org":
+            raise SchedulerError("Cache inputs contain an unapproved artifact origin.")
+
+
+def seed(resolver: str, consumer: Path, project: Path, cache: Path, candidate: dict) -> None:
+    project.mkdir()
+    cache.mkdir()
+    for file in ("pyproject.toml", "uv.lock"):
+        shutil.copyfile(consumer / file, project / file)
+    validate_inputs(project)
+    args = ["docker", "run", "--rm", "--platform", "linux/amd64", "--user", f"{os.getuid()}:{os.getgid()}",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--pids-limit", "64",
+            "-e", "HOME=/tmp", "-v", f"{project}:/project", "-v", f"{cache}:/seed", "-w", "/project",
+            "--entrypoint", "uv", resolver, "lock", "--no-build", "--no-config", "--no-python-downloads",
+            "--no-progress", "--cache-dir", "/seed", "--default-index", PYPI,
+            "--upgrade-package", candidate["package"] + "==" + candidate["target"]]
+    result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, check=False)
+    if result.returncode:
+        raise SchedulerError("Approved uv seed resolution failed.")
+    validate_inputs(project)
+    validate_cache(cache)
+
+
+def verify_no_anonymous_pull() -> None:
+    repository = CACHE_REPOSITORY.removeprefix("ghcr.io/")
+    query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:pull"})
+    opener = urllib.request.build_opener(NoRedirect())
+    try:
+        with opener.open(f"https://ghcr.io/token?{query}", timeout=30) as response:
+            token = json.loads(response.read(65536))["token"]
+        request = urllib.request.Request(f"https://ghcr.io/v2/{repository}/manifests/bootstrap", headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/vnd.oci.image.manifest.v1+json"})
+        with opener.open(request, timeout=30):
+            pass
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            return
+        raise SchedulerError("Cannot establish private cache visibility.") from error
+    raise SchedulerError("Cache package allows anonymous access.")
+
+
+def push_image(context: Path, tag: str) -> str:
+    image = f"{CACHE_REPOSITORY}:{tag}"
+    docker("build", "--quiet", "--network", "none", "--platform", "linux/amd64", "-t", image, str(context))
+    result = docker("push", image)
+    matches = re.findall(r"digest: (sha256:[0-9a-f]{64})", result)
+    if len(set(matches)) != 1 or not DIGEST.fullmatch(matches[0]):
+        raise SchedulerError("Cannot verify the pushed cache manifest digest.")
+    return matches[0]
+
+
+def publish_cache(cache: Path, context: Path, token: str, owner: str, run_id: str) -> str:
+    context.mkdir()
+    (context / "Dockerfile").write_text('FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/lhajoosten/upkeep-bot"\nCOPY seed/ /seed/\n')
+    seed_dir = context / "seed"
+    seed_dir.mkdir()
+    (seed_dir / ".bootstrap").write_text("private-cache-bootstrap\n")
+    if not run_id.isdecimal():
+        raise SchedulerError("Invalid cache run identity.")
+    with tempfile.TemporaryDirectory(prefix="upkeep-cache-auth-") as credentials:
+        os.environ["DOCKER_CONFIG"] = credentials
+        docker("login", "ghcr.io", "--username", owner, "--password-stdin", secret=token)
+        # Establish access controls with harmless data before pushing resolver inputs.
+        push_image(context, "bootstrap")
+        verify_no_anonymous_pull()
+        shutil.rmtree(seed_dir)
+        shutil.copytree(cache, seed_dir)
+        return push_image(context, f"seed-{run_id}")
+
+
+def prepare_cache(runner: Runner, repo: dict, policy: dict, workspace: Path) -> Path:
+    consumer = workspace / "consumer"
+    token = runner.token(repo["id"], {"contents": "read"})
+    try:
+        checkout(repo, token, consumer)
+    finally:
+        revoke(token)
+    if current_revision(consumer) != policy["approved_base"]:
+        raise SchedulerError("Approved consumer revision changed.")
+    validate_inputs(consumer)
+    config = workspace / "config.json"
+    write_json(config, {"version": 1, "managers": ["python"]})
+    selected = select_plan(runner, repo, policy["candidate"], workspace, consumer, ["--config", str(config)], [])
+    if selected is None or selected[1] != [policy["candidate"]]:
+        raise SchedulerError("Approved Python candidate is no longer eligible.")
+    resolver = pull(policy["resolver_image"])
+    cache = workspace / "cache"
+    seed(resolver, consumer, workspace / "seed-project", cache, policy["candidate"])
+    # Verify a real offline preparation before publishing credential-free data.
+    args = [runner.upkeep, "prepare", "--path", str(consumer), "--config", str(config), "--plan", str(selected[0]),
+            "--resolver-image", resolver, "--resolver-cache", str(cache), "--output", str(workspace / "candidate.patch"),
+            *selection_args(policy["candidate"])]
+    result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=False)
+    if result.returncode:
+        raise SchedulerError("Seed did not pass offline patch preparation.")
+    return cache
+
+
+def run() -> int:
+    key = os.environ.pop("UPKEEP_PRIVATE_KEY", "")
+    token = os.environ.pop("UPKEEP_GHCR_TOKEN", "")
+    raw = os.environ.pop("UPKEEP_CACHE_SEED_POLICY", "")
+    try:
+        if not key or not token:
+            raise SchedulerError("Missing cache builder identity.")
+        app_id, bot_id = int(os.environ["UPKEEP_APP_ID"]), int(os.environ["UPKEEP_BOT_ID"])
+        owner, binary = os.environ["UPKEEP_OWNER"], os.environ["UPKEEP_BINARY"]
+        policy = approved_policy(raw)
+        installation = discover_installation(app_id, owner, key)
+        repositories = installation_repositories(installation, app_id, key)
+        approved = [repo for repo in repositories if repo["id"] == policy["repository_id"] and not repo["archived"] and repo["owner"]["login"] == owner]
+        if len(approved) != 1:
+            raise SchedulerError("Approved cache consumer is unavailable.")
+        with tempfile.TemporaryDirectory(prefix="upkeep-cache-seed-") as directory:
+            workspace = Path(directory)
+            cache = prepare_cache(Runner(app_id, bot_id, installation, key, binary), approved[0], policy, workspace)
+            digest = publish_cache(cache, workspace / "image", token, owner, os.environ["GITHUB_RUN_ID"])
+        print(f"Private cache image digest: {digest}")
+        return 0
+    except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+        print("Upkeep private cache seeding failed; no consumer diagnostics were emitted.")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

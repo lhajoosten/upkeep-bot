@@ -113,10 +113,8 @@ enum LocalCommand {
     CollectReleases(release_evidence::Args),
     /// Resolve one proposed change or named update group and emit a verified Git patch.
     Prepare(prepare::Args),
-    /// Produce a reviewable JSON update plan for a discovered repository.
-    Plan(plan::Args),
-    /// Monitor one repository and emit a report-only run summary.
-    Monitor(monitor::Args),
+    #[command(flatten)]
+    Planning(PlanningCommand),
     /// Inventory declared and locked dependencies with resolution diagnostics in JSON.
     Inventory {
         /// Local repository root.
@@ -244,13 +242,30 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
     }
 }
 
+#[derive(Subcommand)]
+enum PlanningCommand {
+    /// Select eligible candidates from a complete bound plan.
+    PrepareSelect(prepare::SelectArgs),
+    /// Produce a reviewable JSON update plan for a discovered repository.
+    Plan(plan::Args),
+    /// Monitor one repository and emit a report-only run summary.
+    Monitor(monitor::Args),
+}
+
+fn run_planning(command: PlanningCommand, config: Option<PathBuf>) -> Result<(), Failure> {
+    match command {
+        PlanningCommand::PrepareSelect(args) => prepare::select_candidates(args, config),
+        PlanningCommand::Monitor(args) => monitor::run(args, config),
+        PlanningCommand::Plan(args) => plan::run(args, config),
+    }
+}
+
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
         LocalCommand::PrepareRuntime(args) => runtime::run(args),
         LocalCommand::CollectReleases(args) => release_evidence::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),
-        LocalCommand::Monitor(args) => monitor::run(args, config),
-        LocalCommand::Plan(args) => plan::run(args, config),
+        LocalCommand::Planning(command) => run_planning(command, config),
         LocalCommand::Inventory { path } => inventory(&path, config.as_deref()),
         LocalCommand::Inspect(args) => inspect::run(args, config),
         LocalCommand::Init { force } => init(force, config.as_deref()),

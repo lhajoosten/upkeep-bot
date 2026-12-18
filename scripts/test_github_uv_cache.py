@@ -1,0 +1,71 @@
+"""Check private cache policy and anonymous visibility boundary."""
+import io
+import json
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch
+
+import github_uv_cache as cache
+
+
+POLICY = {"repository_id": 42, "approved_base": "b" * 40,
+          "resolver_image": "ghcr.io/astral-sh/uv@sha256:" + "a" * 64,
+          "candidate": {"kind": "individual", "manifest": "pyproject.toml", "group": "dependency-group:dev",
+                        "package": "widget", "target": "2.0"}}
+
+
+class CacheTests(unittest.TestCase):
+    def test_seed_policy_is_bound_to_an_exact_root_python_candidate_and_resolver(self):
+        self.assertEqual(cache.approved_policy(json.dumps(POLICY)), POLICY)
+        for invalid in ({**POLICY, "resolver_image": "node:latest"},
+                        {**POLICY, "candidate": {**POLICY["candidate"], "manifest": "src/pyproject.toml"}},
+                        {**POLICY, "candidate": {**POLICY["candidate"], "kind": "group"}}):
+            with self.assertRaises(cache.SchedulerError):
+                cache.approved_policy(json.dumps(invalid))
+
+    def test_registry_and_artifact_origins_must_be_public_pypi(self):
+        package = {"source": {"registry": cache.PYPI}, "wheels": [{"url": "https://files.pythonhosted.org/packages/widget.whl"}]}
+        cache.validate_package_source(package)
+        for invalid in ({**package, "source": {"registry": "https://other.invalid"}},
+                        {**package, "wheels": [{"url": "https://files.pythonhosted.org@other.invalid/widget.whl"}]},
+                        {**package, "source": {"git": "https://other.invalid"}}):
+            with self.assertRaises(cache.SchedulerError):
+                cache.validate_package_source(invalid)
+
+    def test_cache_input_cannot_follow_a_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            target = path / "target.toml"
+            target.write_text("version=1")
+            (path / "link.toml").symlink_to(target)
+            with self.assertRaises(cache.SchedulerError):
+                cache.bounded_toml(path / "link.toml")
+
+    def test_anonymous_access_must_be_explicitly_denied(self):
+        forbidden = urllib.error.HTTPError("https://ghcr.io/token", 403, "Forbidden", {}, None)
+        with patch.object(cache.urllib.request, "build_opener") as make_opener:
+            make_opener.return_value.open.side_effect = forbidden
+            cache.verify_no_anonymous_pull()
+            make_opener.return_value.open.side_effect = [io.BytesIO(b'{"token":"anonymous"}'), io.BytesIO(b'{}')]
+            with self.assertRaises(cache.SchedulerError):
+                cache.verify_no_anonymous_pull()
+
+    def test_private_payload_never_pushed_when_bootstrap_is_public(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            data = workspace / "data"
+            data.mkdir()
+            (data / "private-cache").write_text("private payload")
+            with (patch.object(cache, "docker"),
+                  patch.object(cache, "push_image", return_value="sha256:" + "a" * 64) as push,
+                  patch.object(cache, "verify_no_anonymous_pull", side_effect=cache.SchedulerError("public"))):
+                with self.assertRaises(cache.SchedulerError):
+                    cache.publish_cache(data, workspace / "image", "token", "owner", "42")
+            push.assert_called_once_with(workspace / "image", "bootstrap")
+            self.assertFalse((workspace / "image/seed/private-cache").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
