@@ -19,6 +19,7 @@ from github_scheduler import SchedulerError, NoRedirect, checkout, discover_inst
 from github_dependency_publisher import RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
 from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, validate_policy as validate_pnpm_policy
+from github_pnpm_tools import NODE_BASE, build_resolver
 from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, stage, write_json
 
 CACHE_REPOSITORY = "ghcr.io/lhajoosten/upkeep-private-uv-cache"
@@ -230,6 +231,7 @@ def seed_pnpm(resolver: str, project: Project, root: Path, cache: Path) -> None:
     run_seed([project.cli, "pnpm-inventory", "--path", str(root), "--preparation"])
     run_seed(args + ["install", "--frozen-lockfile", *options])
     clean_pnpm_cache(cache, project.version)
+    write_json(cache / "pnpm-tool-version.json", {"version": project.version})
 
 
 def clean_pnpm_cache(cache: Path, version: str) -> None:
@@ -262,7 +264,8 @@ def approved_pnpm_seed(runner: Runner, consumer: Path, policy: dict, workspace: 
         if project is None:
             raise SchedulerError("Approved pnpm candidate is no longer eligible.")
     with stage("resolver_pull"):
-        resolver = pull(policy["resolver_image"])
+        image = policy["resolver_image"]
+        resolver = build_resolver(image, project.version, workspace, docker) if NODE_BASE.fullmatch(image) else pull(image)
     cache = workspace / "cache"
     with stage("seed_resolution"):
         seed_pnpm(resolver, project, workspace / "seed-project", cache)

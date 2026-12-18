@@ -36,6 +36,9 @@ pub(crate) struct Prepare {
     /// Local immutable Linux Docker image ID containing the pinned pnpm version.
     #[arg(long)]
     resolver_image: String,
+    /// Exact resolver tool version when the root manifest does not declare packageManager.
+    #[arg(long)]
+    resolver_version: Option<String>,
     /// External seed directory with store/ and cache/ from pnpm store add.
     #[arg(long)]
     resolver_cache: PathBuf,
@@ -281,7 +284,10 @@ fn resolve(
     let (owner, updated) = changed_owner(&args.edit, before, &selected)?;
     let mut report = args.report(before, checkout, owner, &selected)?;
     let work = scratch.join("b").join(&args.workspace);
-    let version = stage(&report, checkout, scratch, &args.workspace)?;
+    let version = resolver_version(
+        stage(&report, checkout, scratch, &args.workspace)?,
+        args.resolver_version.as_deref(),
+    )?;
     fs::write(work.join(owner), &updated).map_err(|_| fail("cannot stage pnpm edit"))?;
     let lock = work.join(LOCK);
     let range = range_update(&args.edit, selected[0])?;
@@ -320,7 +326,7 @@ fn stage(
     checkout: &Path,
     scratch: &Path,
     root: &Path,
-) -> Result<String, Failure> {
+) -> Result<Option<String>, Failure> {
     let mut total = 0;
     let mut version = None;
     for path in report.files.keys() {
@@ -341,7 +347,7 @@ fn stage(
                 .map_err(|_| fail("cannot stage pnpm workspace inputs"))?;
         }
     }
-    version.ok_or_else(|| fail("missing root packageManager pin"))
+    Ok(version)
 }
 
 fn check_manifest(path: &Path, data: &[u8]) -> Result<Option<String>, Failure> {
@@ -352,18 +358,41 @@ fn check_manifest(path: &Path, data: &[u8]) -> Result<Option<String>, Failure> {
     }
     let pin = manifest.get("packageManager");
     if path == Path::new("package.json") {
-        let version = pin
-            .and_then(|v| v.as_str())
-            .and_then(|v| v.strip_prefix("pnpm@"));
-        if let Some(version @ ("11.25.0" | "12.14.0" | "12.29.0")) = version {
-            return Ok(Some(version.into()));
-        }
-    } else if pin.is_none() {
+        return match pin {
+            None => Ok(None),
+            Some(pin) => pin
+                .as_str()
+                .and_then(|value| value.strip_prefix("pnpm@"))
+                .filter(|version| supported_version(version))
+                .map(|version| Some(version.to_owned()))
+                .ok_or_else(|| fail("require an exact supported pnpm packageManager pin")),
+        };
+    }
+    if pin.is_none() {
         return Ok(None);
     }
     Err(fail(
-        "require one supported exact root pnpm packageManager pin",
+        "require at most one exact root pnpm packageManager pin",
     ))
+}
+
+fn supported_version(version: &str) -> bool {
+    node_semver::Version::parse(version).is_ok_and(|parsed| {
+        parsed.major >= 11 && parsed.to_string() == version && !parsed.is_prerelease()
+    }) && version
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+}
+
+fn resolver_version(pin: Option<String>, supplied: Option<&str>) -> Result<String, Failure> {
+    match (pin, supplied) {
+        (Some(pin), None) => Ok(pin),
+        (Some(pin), Some(version)) if pin == version => Ok(pin),
+        (None, Some(version)) if supported_version(version) => Ok(version.to_owned()),
+        _ => Err(fail(
+            "require the exact verified resolver version matching any root packageManager pin",
+        )),
+    }
 }
 
 fn check_resolution(
@@ -607,6 +636,19 @@ mod tests {
         other.version = "2.1.3".into();
         assert!(verified(&after).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn unpinned_workspace_requires_an_exact_runner_selected_version() {
+        let root = Path::new("package.json");
+        assert_eq!(check_manifest(root, br#"{}"#).ok().flatten(), None);
+        assert_eq!(
+            resolver_version(None, Some("12.30.1")).ok().as_deref(),
+            Some("12.30.1")
+        );
+        assert!(resolver_version(None, None).is_err());
+        assert!(resolver_version(None, Some("latest")).is_err());
+        assert!(resolver_version(Some("12.14.0".into()), Some("12.30.1")).is_err());
     }
 
     #[test]
