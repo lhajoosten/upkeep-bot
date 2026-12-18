@@ -22,6 +22,12 @@ pub(crate) struct SelectArgs {
     /// Maximum number of selections to return.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=10))]
     limit: u8,
+    /// Runner-owned JSON selecting an exact individual or group before applying the limit.
+    #[arg(long)]
+    approved: Option<PathBuf>,
+    /// Include the temporary constrained Python manifest for a single approved candidate.
+    #[arg(long, requires = "approved")]
+    seed_manifest: bool,
 }
 
 pub(crate) fn select_candidates(args: SelectArgs, config: Option<PathBuf>) -> Result<(), Failure> {
@@ -34,9 +40,29 @@ pub(crate) fn select_candidates(args: SelectArgs, config: Option<PathBuf>) -> Re
     validate_run_plan(&plan, &checkout, config.as_deref())?;
     let mut candidates = selections(&plan)?;
     let total = candidates.len();
-    candidates.truncate(usize::from(args.limit));
-    let report = serde_json::json!({"total": total, "candidates": candidates});
+    filter_selected(&mut candidates, args.approved.as_deref(), args.limit)?;
+    let seed_manifest = if args.seed_manifest && !candidates.is_empty() {
+        Some(staged_python_manifest(&checkout, &plan, &candidates[0])?)
+    } else {
+        None
+    };
+    let report = serde_json::json!({"total": total, "candidates": candidates, "seed_manifest": seed_manifest});
     output_line(&serde_json::to_string(&report).map_err(|_| fail("cannot encode selections"))?)
+}
+
+fn filter_selected(
+    candidates: &mut Vec<Selection<'_>>,
+    approved: Option<&Path>,
+    limit: u8,
+) -> Result<(), Failure> {
+    if let Some(path) = approved {
+        let requested: ApprovedSelection =
+            serde_json::from_slice(&pr_context::read(path, 64 * 1024)?)
+                .map_err(|_| fail("invalid approved selection"))?;
+        candidates.retain(|candidate| requested.matches(candidate));
+    }
+    candidates.truncate(usize::from(limit));
+    Ok(())
 }
 
 pub(super) fn snapshot_plan(path: &Path, staging: &Path) -> Result<(PathBuf, Report), Failure> {
@@ -68,6 +94,104 @@ pub(super) enum Selection<'a> {
         package: &'a str,
         target: &'a str,
     },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ApprovedSelection {
+    Group {
+        update_group: String,
+    },
+    Individual {
+        manifest: PathBuf,
+        group: String,
+        package: String,
+        target: String,
+    },
+}
+
+impl ApprovedSelection {
+    fn matches(&self, candidate: &Selection<'_>) -> bool {
+        match (self, candidate) {
+            (
+                Self::Group {
+                    update_group: approved,
+                },
+                Selection::Group { update_group },
+            ) => approved == update_group,
+            (
+                Self::Individual {
+                    manifest: approved_manifest,
+                    group: approved_group,
+                    package: approved_package,
+                    target: approved_target,
+                },
+                Selection::Individual {
+                    manifest,
+                    group,
+                    package,
+                    target,
+                },
+            ) => {
+                approved_manifest == manifest
+                    && approved_group == group
+                    && approved_package == package
+                    && approved_target == target
+            }
+            _ => false,
+        }
+    }
+}
+
+fn staged_python_manifest(
+    checkout: &Path,
+    plan: &Report,
+    selection: &Selection<'_>,
+) -> Result<String, Failure> {
+    let Selection::Individual {
+        manifest,
+        group,
+        package,
+        target,
+    } = selection
+    else {
+        return Err(fail(
+            "seed manifest requires one individual Python selection",
+        ));
+    };
+    let mut entries = plan.entries.iter().filter(|entry| {
+        let dep = &entry.declaration;
+        dep.ecosystem == Ecosystem::Python
+            && dep.manifest == *manifest
+            && dep.group == *group
+            && dep.name == *package
+            && entry.target.as_deref() == Some(*target)
+            && entry.policy.as_deref() == Some("propose")
+            && entry.action == "update_candidate"
+    });
+    let entry = entries
+        .next()
+        .ok_or_else(|| fail("missing approved Python declaration"))?;
+    if entries.next().is_some() {
+        return Err(fail("ambiguous seed manifest selection"));
+    }
+    let (target, baseline, lock_only) = super::eligible_change(entry, false)?;
+    let (_, _, ecosystem) = super::project_kind(manifest)?;
+    if ecosystem != Ecosystem::Python {
+        return Err(fail("seed manifest requires one Python project"));
+    }
+    let root = Dir::open_ambient_dir(checkout, ambient_authority())
+        .map_err(|_| fail("cannot open checkout"))?;
+    let original = super::read(&root, manifest)?;
+    if plan.input_sha256.get(*manifest) != Some(&crate::digest(&original)) {
+        return Err(fail("selected input missing or stale"));
+    }
+    if lock_only {
+        upkeep_edit::constrain_python(&original, &entry.declaration, target)
+    } else {
+        upkeep_edit::update_pin(&original, &entry.declaration, baseline, target)
+    }
+    .map_err(|error| Failure::new(5, error.to_string()))
 }
 
 type Individuals<'a> = BTreeMap<(Ecosystem, &'a Path, &'a str, &'a str), (&'a str, bool)>;
@@ -189,6 +313,71 @@ pub(super) fn validate_run_plan(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn explicit_approval_is_filtered_before_the_automatic_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let names: Vec<_> = (0..12).map(|i| format!("package-{i:02}")).collect();
+        let mut candidates: Vec<_> = names
+            .iter()
+            .map(|name| Selection::Individual {
+                manifest: Path::new("pyproject.toml"),
+                group: "project",
+                package: name,
+                target: "2.0",
+            })
+            .collect();
+        let directory = tempfile::tempdir()?;
+        let approval = directory.path().join("approved.json");
+        fs::write(
+            &approval,
+            serde_json::to_vec(
+                &json!({"kind":"individual","manifest":"pyproject.toml","group":"project","package":"package-11","target":"2.0"}),
+            )?,
+        )?;
+        filter_selected(&mut candidates, Some(&approval), 1).map_err(|error| error.message)?;
+        assert!(matches!(
+            candidates.as_slice(),
+            [Selection::Individual {
+                package: "package-11",
+                ..
+            }]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn seed_manifest_reuses_native_edit_for_exact_and_range_updates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = Path::new("pyproject.toml");
+        for (requirement, constraint, footprint) in [
+            ("widget==1.0", "==1.0", "manifest_and_lockfile"),
+            ("widget>=1,<3", ">=1, <3", "lockfile_only"),
+        ] {
+            let original = format!("[dependency-groups]\ndev=['{requirement}'] # keep\n");
+            fs::write(directory.path().join(path), &original)?;
+            let plan: Report = serde_json::from_value(
+                json!({"schema_version":1,"config_fingerprint":"","complete":true,
+                "input_sha256":{"pyproject.toml": crate::digest(&original)},"entries":[{"declaration":{"manifest":"pyproject.toml","group":"dependency-group:dev","name":"widget","ecosystem":"python","requirement":requirement,"constraint":constraint},"action":"update_candidate","policy":"propose","target":"2.0","baseline":"1.0","footprint":footprint,"matched_groups":[]}]}),
+            )?;
+            let selection = Selection::Individual {
+                manifest: path,
+                group: "dependency-group:dev",
+                package: "widget",
+                target: "2.0",
+            };
+            let edited = staged_python_manifest(directory.path(), &plan, &selection)
+                .map_err(|error| error.message)?;
+            assert!(
+                edited.contains("widget==2.0") || edited.contains("widget ==2.0"),
+                "{edited}"
+            );
+            assert!(edited.contains("# keep"));
+            assert_eq!(fs::read_to_string(directory.path().join(path))?, original);
+        }
+        Ok(())
+    }
 
     #[test]
     fn grouped_advisories_keep_distinct_python_markers() -> serde_json::Result<()> {

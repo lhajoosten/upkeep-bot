@@ -43,6 +43,19 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(cache.SchedulerError):
                 cache.bounded_toml(path / "link.toml")
 
+    def test_root_only_discovery_excludes_other_tracked_python_projects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with (patch.object(cache.subprocess, "check_output", return_value=b"pyproject.toml\0nested/pyproject.toml\0"),
+                  patch.object(cache, "command_json", return_value=(0, {"manifests": ["pyproject.toml"]})) as scan):
+                config = cache.root_project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace)
+            self.assertEqual(json.loads(config.read_text())["exclude_paths"], ["nested/pyproject.toml"])
+            self.assertIn("scan", scan.call_args.args[0])
+            with (patch.object(cache.subprocess, "check_output", return_value=b"pyproject.toml\0nested/pyproject.toml\0"),
+                  patch.object(cache, "command_json", return_value=(0, {"manifests": ["pyproject.toml", "nested/pyproject.toml"]}))):
+                with self.assertRaises(cache.SchedulerError):
+                    cache.root_project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace)
+
     def test_anonymous_access_must_be_explicitly_denied(self):
         forbidden = urllib.error.HTTPError("https://ghcr.io/token", 403, "Forbidden", {}, None)
         with patch.object(cache.urllib.request, "build_opener") as make_opener:
@@ -62,7 +75,7 @@ class CacheTests(unittest.TestCase):
                   patch.object(cache, "push_image", return_value="sha256:" + "a" * 64) as push,
                   patch.object(cache, "verify_no_anonymous_pull", side_effect=cache.SchedulerError("public"))):
                 with self.assertRaises(cache.SchedulerError):
-                    cache.publish_cache(data, workspace / "image", "token", "owner", "42")
+                    cache.publish_cache(data, workspace / "image", "42")
             push.assert_called_once_with(workspace / "image", "bootstrap")
             self.assertFalse((workspace / "image/seed/private-cache").exists())
 

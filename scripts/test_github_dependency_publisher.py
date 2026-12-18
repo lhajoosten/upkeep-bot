@@ -33,6 +33,17 @@ class DependencyPublicationTests(unittest.TestCase):
             self.assertEqual(publisher.run_consumer(runner, {"id": 42, "private": True}, publisher.Policy(**POLICY)), "feed_review_required")
         token.assert_not_called()
 
+    def test_private_monitoring_never_exceeds_approved_manifest_scope(self):
+        runner = pins.Runner(8, 9, 7, "secret", "upkeep")
+        policy = publisher.Policy(**POLICY, allow_public_registry=True, configuration={"version": 1},
+                                  feed_policy={"feeds": {}}, approved_manifests=["pyproject.toml"])
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with patch.object(publisher, "command_json", return_value=(0, {"manifests": ["pyproject.toml", "nested/pyproject.toml"]})) as command:
+                self.assertEqual(publisher.prepare(runner, {"id": 42, "private": True}, policy, workspace, workspace / "checkout"), "feed_review_required")
+            command.assert_called_once()
+            self.assertIn("scan", command.call_args.args[0])
+
     def test_cache_must_contain_regular_files(self):
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory)

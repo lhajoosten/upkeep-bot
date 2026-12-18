@@ -31,6 +31,7 @@ class Policy:
     allow_public_registry: bool = False
     candidate: dict | None = None
     approved_base: str | None = None
+    approved_manifests: list[str] | None = None
 
     def validate(self) -> None:
         if type(self.repository_id) is not int or self.repository_id <= 0:
@@ -50,6 +51,12 @@ class Policy:
             selection_args(self.candidate)
         if self.approved_base is not None and not SHA.fullmatch(self.approved_base):
             raise SchedulerError("Invalid approved consumer revision.")
+        self.validate_manifest_scope()
+
+    def validate_manifest_scope(self) -> None:
+        if self.approved_manifests is not None:
+            if not isinstance(self.approved_manifests, list) or not all(isinstance(path, str) and path for path in self.approved_manifests):
+                raise SchedulerError("Invalid approved manifest scope.")
 
 
 def policies(raw: str) -> dict[int, Policy]:
@@ -141,17 +148,21 @@ def policy_options(policy: Policy, workspace: Path) -> tuple[list[str], list[str
 
 
 def select_plan(runner: Runner, repo: dict, approved_candidate: dict | None, workspace: Path, consumer: Path,
-                config_options: list[str], options: list[str]) -> tuple[Path, list[dict]] | None:
+                config_options: list[str], options: list[str], seed_manifest: bool = False) -> tuple[Path, list[dict], str | None] | None:
     status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), *config_options, *options])
     if status != 0 or monitor["plan"]["complete"] is not True:
         return None
     plan = workspace / "plan.json"
     write_json(plan, monitor["plan"])
-    _, selection = command_json([runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "10", *config_options])
-    candidates = selection["candidates"]
+    args = [runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "10", *config_options]
     if approved_candidate is not None:
-        candidates = [candidate for candidate in candidates if candidate == approved_candidate]
-    return plan, candidates
+        approval = workspace / "approved-selection.json"
+        write_json(approval, approved_candidate)
+        args += ["--approved", str(approval)]
+    if seed_manifest:
+        args.append("--seed-manifest")
+    _, selection = command_json(args)
+    return plan, selection["candidates"], selection.get("seed_manifest")
 
 
 @dataclass(frozen=True)
@@ -185,13 +196,20 @@ class Preparation:
         return self.runner.invoke_publication(self.repo, [self.runner.upkeep, "github-publish", *delivery])
 
 
+def approved_manifest_scope(runner: Runner, consumer: Path, policy: Policy, config_options: list[str]) -> bool:
+    status, inventory = command_json([runner.upkeep, "scan", "--path", str(consumer), "--format", "json", *config_options])
+    return status == 0 and sorted(inventory["manifests"]) == sorted(policy.approved_manifests or [])
+
+
 def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
             reconcile_only: bool = False) -> str:
     config_options, options = policy_options(policy, workspace)
+    if repo.get("private") and not approved_manifest_scope(runner, consumer, policy, config_options):
+        return "feed_review_required"
     result = select_plan(runner, repo, policy.candidate, workspace, consumer, config_options, options)
     if result is None:
         return "partial"
-    plan, candidates = result
+    plan, candidates, _ = result
     if not candidates:
         return "capacity_deferred" if reconcile_only else "no_candidate"
     resolver = pull(policy.resolver_image)
@@ -215,7 +233,7 @@ def current_revision(consumer: Path) -> str:
 
 
 def run_consumer(runner: Runner, repo: dict, policy: Policy) -> str:
-    if repo["private"] and (not policy.allow_public_registry or policy.configuration is None or policy.feed_policy is None):
+    if repo["private"] and (not policy.allow_public_registry or policy.configuration is None or policy.feed_policy is None or policy.approved_manifests is None):
         return "feed_review_required"
     with tempfile.TemporaryDirectory(prefix="upkeep-dependency-") as directory:
         workspace = Path(directory)
