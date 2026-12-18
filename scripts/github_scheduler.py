@@ -182,6 +182,34 @@ def check(upkeep: str, consumer: Path, command: str, target: str) -> str:
         return "complete"
 
 
+def pnpm_workspace_roots(consumer: Path) -> list[Path]:
+    """Find committed workspace definitions without walking untrusted directories."""
+    result = subprocess.run(
+        ["git", "-C", str(consumer), "ls-files", "-z", "--",
+         "pnpm-workspace.yaml", ":(glob)**/pnpm-workspace.yaml"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode or len(result.stdout) > MAX_RESPONSE:
+        raise SchedulerError("Could not enumerate pnpm workspace definitions.")
+    roots = [consumer / Path(os.fsdecode(path)).parent for path in result.stdout.split(b"\0") if path]
+    if len(roots) > 128:
+        raise SchedulerError("pnpm workspace count exceeded its limit.")
+    return roots
+
+
+def check_pnpm_workspaces(upkeep: str, consumer: Path, target: str) -> str | None:
+    roots = pnpm_workspace_roots(consumer)
+    if not roots:
+        return None
+    statuses = {check(upkeep, root, "pnpm-inventory", target) for root in roots}
+    if "failed" in statuses:
+        return "failed"
+    return "partial" if "partial" in statuses else "complete"
+
+
 def run_consumer(repo: dict, installation: int, app_id: int, key: str, upkeep: str) -> dict[str, str]:
     with tempfile.TemporaryDirectory(prefix="upkeep-consumer-") as directory:
         consumer = Path(directory) / "checkout"
@@ -198,7 +226,12 @@ def run_consumer(repo: dict, installation: int, app_id: int, key: str, upkeep: s
         # until an operator has configured and reviewed feed routing.
         if not repo["private"]:
             commands.append("monitor")
-        return {command: check(upkeep, consumer, command, str(repo["id"])) for command in commands}
+        target = str(repo["id"])
+        results = {command: check(upkeep, consumer, command, target) for command in commands}
+        pnpm_status = check_pnpm_workspaces(upkeep, consumer, target)
+        if pnpm_status is not None:
+            results["pnpm-inventory"] = pnpm_status
+        return results
 
 
 def discover_installation(app_id: int, owner: str, key: str) -> int:
