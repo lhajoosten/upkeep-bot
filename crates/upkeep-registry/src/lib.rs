@@ -6,8 +6,11 @@ pub mod npm;
 pub mod npm_provenance;
 pub mod pypi;
 
-/// Maximum decoded metadata body accepted from either registry.
+/// Default maximum decoded metadata body for registry responses and auxiliary evidence.
 pub const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum full public npm packument, preserving publication timestamps.
+pub const MAX_NPM_METADATA_BYTES: usize = 24 * 1024 * 1024;
 
 pub mod fetch;
 
