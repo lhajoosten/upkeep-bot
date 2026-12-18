@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import tomllib
@@ -42,11 +43,19 @@ def approved_policy(raw: str) -> dict:
     return policy
 
 
+def bounded_toml(path: Path) -> dict:
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
+        raise SchedulerError("Cache input must be a bounded regular TOML file.")
+    with path.open("rb") as stream:
+        return tomllib.load(stream)
+
+
 def validate_inputs(project: Path) -> None:
-    manifest = tomllib.loads((project / "pyproject.toml").read_text())
+    manifest = bounded_toml(project / "pyproject.toml")
     if manifest.get("tool", {}).get("uv"):
         raise SchedulerError("Unapproved uv project configuration.")
-    lock = tomllib.loads((project / "uv.lock").read_text())
+    lock = bounded_toml(project / "uv.lock")
     for package in lock["package"]:
         validate_package_source(package)
 

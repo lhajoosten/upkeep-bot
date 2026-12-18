@@ -34,6 +34,15 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(cache.SchedulerError):
                 cache.validate_package_source(invalid)
 
+    def test_cache_input_cannot_follow_a_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            target = path / "target.toml"
+            target.write_text("version=1")
+            (path / "link.toml").symlink_to(target)
+            with self.assertRaises(cache.SchedulerError):
+                cache.bounded_toml(path / "link.toml")
+
     def test_anonymous_access_must_be_explicitly_denied(self):
         forbidden = urllib.error.HTTPError("https://ghcr.io/token", 403, "Forbidden", {}, None)
         with patch.object(cache.urllib.request, "build_opener") as make_opener:
