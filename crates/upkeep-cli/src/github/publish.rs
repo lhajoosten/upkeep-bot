@@ -578,7 +578,6 @@ impl Draft<'_> {
             title,
             body,
             source,
-            base,
             ..
         } = *self;
         if p["user"]["id"].as_u64() != Some(target.bot_id)
@@ -589,9 +588,7 @@ impl Draft<'_> {
             || p["head"]["ref"] != source
             || p["head"]["sha"] != h
             || p["head"]["repo"]["id"].as_u64() != Some(target.repository_id)
-            || p["base"]["ref"] != target.branch
-            || p["base"]["repo"]["id"].as_u64() != Some(target.repository_id)
-            || (!self.reconcile_only && p["base"]["sha"] != base)
+            || !self.matches_base(p)
         {
             return Err(Failure::new(
                 5,
@@ -599,6 +596,14 @@ impl Draft<'_> {
             ));
         }
         Ok(())
+    }
+
+    fn matches_base(&self, pull: &Value) -> bool {
+        let base = &pull["base"];
+        base["ref"] == self.target.branch
+            && base["repo"]["id"].as_u64() == Some(self.target.repository_id)
+            && base["sha"].as_str().is_some_and(sha)
+            && (self.reconcile_only || base["sha"] == self.base)
     }
 
     fn verify_content(&self, remote: &Remote, h: &str, expected: &Tree) -> Result<(), Failure> {
