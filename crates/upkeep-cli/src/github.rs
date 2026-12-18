@@ -26,6 +26,9 @@ pub(super) struct Args {
     /// Reconcile an exact interrupted draft without creating a ref or pull request.
     #[arg(long, requires = "persist_state")]
     reconcile_only: bool,
+    /// Approve replacing one exact closed, stale dependency review using current main.
+    #[arg(long, requires = "persist_state", conflicts_with = "reconcile_only")]
+    refresh_review: Option<PathBuf>,
     /// Replay GitHub responses on loopback without credentials.
     #[arg(long)]
     replay_port: Option<u16>,
@@ -80,6 +83,25 @@ impl Args {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RefreshReview {
+    id: u64,
+    head: String,
+}
+
+fn read_refresh(path: Option<&PathBuf>) -> Result<Option<RefreshReview>, Failure> {
+    path.map(|path| {
+        let approval: RefreshReview = serde_json::from_slice(&pr_context::read(path, 4096)?)
+            .map_err(|_| Failure::new(5, "invalid stale review approval"))?;
+        if approval.id == 0 || !sha(&approval.head) {
+            return Err(Failure::new(5, "invalid stale review approval"));
+        }
+        Ok(approval)
+    })
+    .transpose()
+}
+
 fn read_target(args: &Args) -> Result<Target, Failure> {
     let target_path = args
         .target
@@ -131,6 +153,20 @@ fn verified_changes(
     Ok(changes)
 }
 
+fn deferral(target: &Target, report: &pr_context::Prepared) -> Option<&'static str> {
+    target.rollout.deferral(
+        report.update_group.as_deref(),
+        report
+            .updates
+            .iter()
+            .map(|m| match m.declaration.ecosystem {
+                upkeep_core::Ecosystem::Python => "python",
+                upkeep_core::Ecosystem::Npm => "npm",
+                upkeep_core::Ecosystem::Cargo => "cargo",
+            }),
+    )
+}
+
 pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     args.validate_options(publish)?;
     let target = read_target(&args)?;
@@ -143,17 +179,8 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         args.handoff.prior_publication.as_deref(),
     )?;
     let source = candidate.source.clone();
-    let deferral = target.rollout.deferral(
-        report.update_group.as_deref(),
-        report
-            .updates
-            .iter()
-            .map(|m| match m.declaration.ecosystem {
-                upkeep_core::Ecosystem::Python => "python",
-                upkeep_core::Ecosystem::Npm => "npm",
-                upkeep_core::Ecosystem::Cargo => "cargo",
-            }),
-    );
+    let refresh_review = read_refresh(args.refresh_review.as_ref())?;
+    let deferral = deferral(&target, &report);
     let observation = if publish && deferral.is_none() {
         Some(publish::create(
             &args.handoff,
@@ -168,10 +195,12 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
                 pin_input: None,
                 persist_state: args.persist_state,
                 reconcile_only: args.reconcile_only,
+                refresh_review: refresh_review.as_ref(),
             },
         )?)
     } else if args.inspect {
-        Some(Remote::new(&target, args.replay_port)?.observe(
+        Some(inspect_observation(
+            &args,
             &target,
             &source,
             &report.base_revision,
@@ -185,6 +214,15 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         "pull_request_endpoint":format!("https://api.github.com/repos/{}/{}/pulls",target.owner,target.repository),
         "pull_request":{"head":source,"base":target.branch,"title":title,"body":body,"draft":true}, "observation":observation});
     write_preview(&output)
+}
+
+fn inspect_observation(
+    args: &Args,
+    target: &Target,
+    source: &str,
+    base: &str,
+) -> Result<serde_json::Value, Failure> {
+    Remote::new(target, args.replay_port)?.observe(target, source, base)
 }
 
 fn write_preview(output: &serde_json::Value) -> Result<(), Failure> {

@@ -181,6 +181,22 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(publisher.publish_new(publication, REPOSITORY), "created")
             self.assertEqual(events, [("prepare", advanced, "1.2.4"), "persisted", "publish", ("prepare", advanced, "1.2.5"), "persisted", "publish"])
 
+    def test_refresh_selects_one_exact_enrolled_candidate(self):
+        refresh = policy.Refresh(42, 17, BASE, "npm", None, CANDIDATE)
+        self.assertEqual(refresh.project(REPOSITORY, "e" * 40), SCOPE)
+        self.assertEqual(publisher.refresh_selection([REPO, {"id": 43}], {42: REPOSITORY}, refresh), [REPO])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            publication = publisher.Publication(self.runner, REPO, root / "checkout", root)
+            with (patch.object(publisher, "prepare_attempt", return_value=root / "cache"),
+                  patch.object(publisher.Publication, "preview", return_value=["verified"]),
+                  patch.object(publisher, "verify_idle", return_value=None),
+                  patch.object(publisher, "publish_bundle"),
+                  patch.object(publisher.Publication, "publish", return_value="created") as publish):
+                self.assertEqual(publisher.publish_attempt(publication, REPOSITORY, SCOPE, BASE, CANDIDATE, root, refresh), "created")
+                publish.assert_called_once_with(["verified", "--refresh-review", str(root / "refresh.json")])
+                self.assertEqual(json.loads((root / "refresh.json").read_text()), refresh.approval())
+
     def test_bundle_push_failure_never_invokes_native_publication(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
