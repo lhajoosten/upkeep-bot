@@ -158,7 +158,8 @@ def verify_idle(publication: Publication, base: str) -> str | None:
             return "revision_changed"
         return None
     finally:
-        revoke(token)
+        with stage("recurring_read_revoke"):
+            revoke(token)
 
 
 def publish_attempt(publication: Publication, policy: Repository, scope: Scope, base: str, candidate: dict,
@@ -245,7 +246,8 @@ def run_consumer(runner: Runner, repo: dict, policy: Repository) -> str:
         try:
             decision, occupied = checkout_decision(publication, policy, token)
         finally:
-            revoke(token)
+            with stage("recurring_read_revoke"):
+                revoke(token)
         if decision == "recover":
             return publication.publish(publication.preview(workspace / "recovery"), occupied)
         if decision == "new":
