@@ -15,7 +15,7 @@ cp -R /work /tmp/project
 cd /tmp/project
 set -- install --offline --frozen-store --store-dir=/seed/store --ignore-scripts --ignore-pnpmfile --config.trust-lockfile=false
 if test -n "$selector"; then
-    (cd "/tmp/project/$importer" && pnpm update --no-save --lockfile-only --offline --frozen-store --store-dir=/seed/store --ignore-scripts --ignore-pnpmfile --config.trust-lockfile=false -- "$selector")
+    (cd "/tmp/project/$importer" && pnpm update --no-save --lockfile-only --offline --config.frozen-store=true --store-dir=/seed/store --ignore-scripts --ignore-pnpmfile --config.trust-lockfile=false -- "$selector")
 else
     pnpm "$@" --lockfile-only --no-frozen-lockfile
 fi

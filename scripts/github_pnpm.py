@@ -10,8 +10,8 @@ from pathlib import Path, PurePosixPath
 
 from github_scheduler import SchedulerError
 from github_workspace_inputs import VERSION, native, relative
+from github_pnpm_tools import latest_version, supported_version
 
-TOOLCHAINS = {"11.25.0", "12.14.0", "12.29.0"}
 
 
 def read_input(path: Path) -> bytes:
@@ -47,6 +47,29 @@ def validate_group_candidate(candidate: dict) -> None:
         raise SchedulerError("Invalid pnpm group members.")
     if candidate["package"] != packages[0] or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name):
         raise SchedulerError("Invalid pnpm group name or anchor.")
+
+
+def project_version(project: Path, cached_version: str | None = None) -> str:
+    manifest = json.loads(read_input(project / "package.json"))
+    if "packageManager" not in manifest:
+        return cached_version if cached_version is not None else latest_version()
+    pin = manifest["packageManager"]
+    if not isinstance(pin, str) or not pin.startswith("pnpm@") or not supported_version(pin.removeprefix("pnpm@")):
+        raise SchedulerError("Unsupported exact pnpm package-manager pin.")
+    version = pin.removeprefix("pnpm@")
+    if cached_version is not None and cached_version != version:
+        raise SchedulerError("Cached pnpm tool version differs from the consumer pin.")
+    return version
+
+
+def cache_version(cache: Path) -> str | None:
+    record = cache / "pnpm-tool-version.json"
+    if not record.exists():
+        return None
+    version = json.loads(read_input(record))["version"]
+    if not supported_version(version):
+        raise SchedulerError("Invalid cached pnpm tool version.")
+    return version
 
 
 def configured_groups(cli: str, checkout: Path, workspace: str) -> dict:
@@ -99,7 +122,7 @@ class Project:
 
     @classmethod
     def select(cls, cli: str, checkout: Path, root: str, workspace: Path, candidate: dict,
-               approved_manifests: list[str] | None) -> Project | None:
+               approved_manifests: list[str] | None, cached_version: str | None = None) -> Project | None:
         validate_policy(root, candidate)
         project = checkout.joinpath(*relative(root, root_allowed=True).parts)
         if project.resolve(strict=True) != project:
@@ -114,10 +137,7 @@ class Project:
         selected = select_dependency(report["dependencies"], name, candidate)
         if selected is None:
             return None
-        pin = json.loads(read_input(project / "package.json"))["packageManager"]
-        version = pin.removeprefix("pnpm@")
-        if version not in TOOLCHAINS or pin != f"pnpm@{version}":
-            raise SchedulerError("Unsupported pnpm package-manager pin.")
+        version = project_version(project, cached_version)
         if not validate_group_membership(cli, checkout, root, candidate, report["dependencies"]):
             return None
         result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version,
@@ -182,7 +202,7 @@ class Project:
     def prepare_args(self, resolver: str, cache: Path, base: str, patch: Path) -> list[str]:
         return [self.cli, "pnpm-prepare", "--path", str(self.checkout), "--workspace", self.root or ".",
                 "--inventory", str(self.inventory), "--base", base, "--resolver-image", resolver,
-                "--resolver-cache", str(cache), "--output", str(patch), *self.update_args()]
+                "--resolver-version", self.version, "--resolver-cache", str(cache), "--output", str(patch), *self.update_args()]
 
 
 def select_dependency(dependencies: list[dict], manifest: str, candidate: dict) -> dict | None:

@@ -14,7 +14,8 @@ from pathlib import Path
 
 from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
 from github_cargo import CargoProject, validate_policy as validate_cargo_policy
-from github_pnpm import Project, validate_policy as validate_pnpm_policy
+from github_pnpm import Project, cache_version, validate_policy as validate_pnpm_policy
+from github_pnpm_tools import NODE_BASE, build_resolver
 from github_pin_publisher import (PublicationFailure, Runner, SHA, command_json, open_proposals,
                                   target_descriptor, write_json)
 
@@ -223,18 +224,24 @@ def approved_manifest_scope(runner: Runner, consumer: Path, policy: Policy, conf
     return status == 0 and sorted(inventory["manifests"]) == sorted(policy.approved_manifests or [])
 
 
+def workspace_resolver(policy: Policy, workspace: Path, project: Project | CargoProject) -> str:
+    if isinstance(project, Project) and NODE_BASE.fullmatch(policy.resolver_image):
+        return build_resolver(policy.resolver_image, project.version, workspace, docker)
+    return pull(policy.resolver_image)
+
+
 def prepare_workspace(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
                  reconcile_only: bool) -> str:
+    cache_image = pull(policy.cache_image)
+    cache = workspace / "cache"
+    copy_cache(cache_image, cache)
     if policy.pnpm_workspace is not None:
-        project = Project.select(runner.upkeep, consumer, policy.pnpm_workspace, workspace, policy.candidate, policy.approved_manifests)
+        project = Project.select(runner.upkeep, consumer, policy.pnpm_workspace, workspace, policy.candidate, policy.approved_manifests, cache_version(cache))
     else:
         project = CargoProject.select(runner.upkeep, consumer, policy.cargo_workspace, workspace, policy.candidate, policy.approved_manifests)
     if project is None:
         return "capacity_deferred" if reconcile_only else "no_candidate"
-    resolver = pull(policy.resolver_image)
-    cache_image = pull(policy.cache_image)
-    cache = workspace / "cache"
-    copy_cache(cache_image, cache)
+    resolver = workspace_resolver(policy, workspace, project)
     patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
     args = project.prepare_args(resolver, cache, policy.approved_base, patch)
     return publish_prepared(runner, repo, consumer, report, patch, target, args, reconcile_only)
