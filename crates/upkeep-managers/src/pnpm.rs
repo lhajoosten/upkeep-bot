@@ -1,4 +1,4 @@
-//! Offline inventory of an explicit pnpm workspace and its v9 importers.
+//! Offline inventory of pnpm v9 workspaces and standalone projects.
 use super::{
     MAX_RECORDS, MAX_REQUIREMENT_BYTES, inventory::sha256, npm::valid_name, read_manifest,
 };
@@ -75,9 +75,8 @@ type Result<T> = std::result::Result<T, PnpmError>;
 pub fn pnpm_inventory(root: &Path) -> Result<PnpmInventory> {
     let (path, dir) = super::open_root(root).map_err(|_| PnpmError::Discovery)?;
     let mut hashes = BTreeMap::new();
-    let workspace = Workspace::parse(&read(&dir, "pnpm-workspace.yaml", &mut hashes)?)?;
+    let (workspace, paths) = workspace_inputs(path, &dir, &mut hashes)?;
     let lock = Lock::parse(&read(&dir, "pnpm-lock.yaml", &mut hashes)?)?;
-    let paths = workspace.discover(path, &dir)?;
     let mut manifests = BTreeMap::new();
     let mut bytes = 0;
     for file in &paths {
@@ -95,6 +94,50 @@ pub fn pnpm_inventory(root: &Path) -> Result<PnpmInventory> {
         dependencies,
         input_sha256: hashes,
     })
+}
+
+fn workspace_inputs(
+    path: std::path::PathBuf,
+    dir: &Dir,
+    hashes: &mut BTreeMap<String, String>,
+) -> Result<(Workspace, Vec<String>)> {
+    match dir.symlink_metadata("pnpm-workspace.yaml") {
+        Ok(_) => {
+            let workspace = Workspace::parse(&read(dir, "pnpm-workspace.yaml", hashes)?)?;
+            let paths = workspace.discover(path, dir)?;
+            Ok((workspace, paths))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            verify_standalone(dir)?;
+            Ok((Workspace::standalone(), vec!["package.json".into()]))
+        }
+        Err(_) => Err(PnpmError::Discovery),
+    }
+}
+
+/// Verify that the explicit workspace definition is safe for offline preparation.
+/// Inventory accepts additional data-only settings that may enable side effects in pnpm.
+pub fn pnpm_preparation_workspace(text: &str) -> Result<()> {
+    if !Workspace::parse(text)?.permits_preparation() {
+        return Err(PnpmError::Workspace);
+    }
+    Ok(())
+}
+
+fn verify_standalone(dir: &Dir) -> Result<()> {
+    for competing in [
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "bun.lock",
+        "bun.lockb",
+    ] {
+        match dir.symlink_metadata(competing) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(PnpmError::Lock),
+        }
+    }
+    Ok(())
 }
 
 fn read(dir: &Dir, file: &str, hashes: &mut BTreeMap<String, String>) -> Result<String> {

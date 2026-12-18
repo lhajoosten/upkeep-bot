@@ -1,6 +1,6 @@
 # pnpm workspaces
 
-Run `upkeep pnpm-inventory --path .` at a workspace root with a checked-in `pnpm-workspace.yaml` and `pnpm-lock.yaml`. The command reads the root and selected nested packages, matches importers to their declarations and reports the written requirement, effective constraint, locked version and catalog or local owner. It accepts a v9 lock and the paired YAML documents produced by pnpm 12. It does not execute pnpm or project scripts.
+Run `upkeep pnpm-inventory --path .` at a workspace root with a checked-in `pnpm-workspace.yaml` and `pnpm-lock.yaml`. The command reads the root and selected nested packages, matches importers to their declarations and reports the written requirement, effective constraint, locked version and catalog or local owner. It accepts a v9 lock and the paired YAML documents produced by pnpm 12, including nested peer contexts whose registry package identities match the exact lock snapshot. It does not execute pnpm or project scripts.
 
 The [fixture](../tests/pnpm) shows a default catalog shared by two runtime consumers, a named catalog in a nested package and local `workspace:*` links. Use the consumer manifest to select a registry pin. The default section is `dependencies`. Use `--group devDependencies` or `--group optionalDependencies` for another section.
 
@@ -78,3 +78,5 @@ python3 -B scripts/check-pnpm-preparation.py target/debug/upkeep "$IMAGE_ID" "$S
 ```
 
 The rehearsal copies the trusted fixture into temporary Git checkouts. It rejects hooks, stale input and an incomplete store. It independently applies each patch, installs offline, exercises runtime imports across two local links and verifies the default, named and direct versions. Only the rehearsal executes JavaScript against the trusted fixture. The loopback Azure service checks report-only behavior, an interrupted create, recovery and an unchanged draft ID and source head on retry. It never contacts Azure.
+
+Read-only inventory also accepts standalone `package.json` and `pnpm-lock.yaml` projects with one root importer and no competing lockfile. Workspace definitions may omit `packages` or use `packages: ['.']` to select only the root. Inventory recognizes `allowBuilds`, `engineStrict`, `saveExact`, `minimumReleaseAgeExclude`, typed `permissions` and `skills.dirs`, with other settings still requiring explicit support. The isolated workspace preparation contract requires a workspace definition and rejects `permissions` and `skills` because skill linking can modify directories even when lifecycle scripts are disabled. The resolver always uses `--ignore-scripts` and `--ignore-pnpmfile`.
