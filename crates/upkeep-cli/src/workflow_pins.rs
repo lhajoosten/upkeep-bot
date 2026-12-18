@@ -416,7 +416,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     let complete = inputs
         .values()
         .flat_map(|f| &f.pins)
-        .all(|p| p.status == Status::Pinned);
+        .all(|p| matches!(p.status, Status::Pinned | Status::Local));
     let base_revision = revision(&args.path);
     let (preview, publication) = plan(&args, &inputs, base_revision.as_deref(), complete)?;
     let files = inputs
