@@ -63,24 +63,25 @@ fn updates_shared_versions_without_breaking_workspace_links()
     Ok(())
 }
 
+fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn preflight_rejects_unapproved_package_manager_lock_source()
 -> Result<(), Box<dyn std::error::Error>> {
     let source = fixture();
     let temp = tempfile::tempdir()?;
-    fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(destination)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            let target = destination.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                copy_tree(&entry.path(), &target)?;
-            } else {
-                std::fs::copy(entry.path(), target)?;
-            }
-        }
-        Ok(())
-    }
     copy_tree(&source, temp.path())?;
     let check = |preparation| {
         let mut command = cargo_bin_cmd!("upkeep");
@@ -91,6 +92,17 @@ fn preflight_rejects_unapproved_package_manager_lock_source()
         command.assert()
     };
     check(true).success();
+    let npmrc = temp.path().join(".npmrc");
+    std::fs::write(&npmrc, "minimum-release-age=1440\n")?;
+    let output = check(true).success();
+    let evidence: serde_json::Value = serde_json::from_slice(&output.get_output().stdout)?;
+    assert!(evidence["input_sha256"][".npmrc"].is_string());
+    std::fs::write(
+        &npmrc,
+        "minimum-release-age=1440\nregistry=https://unapproved.invalid\n",
+    )?;
+    check(true).code(5).stdout("");
+    std::fs::remove_file(npmrc)?;
     let lock = temp.path().join("pnpm-lock.yaml");
     let original = std::fs::read_to_string(&lock)?;
     std::fs::write(
@@ -103,5 +115,41 @@ fn preflight_rejects_unapproved_package_manager_lock_source()
     )?;
     check(false).success();
     check(true).code(5).stdout("");
+    Ok(())
+}
+
+#[test]
+fn compatible_range_keeps_the_manifest_unchanged() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    copy_tree(&fixture(), temp.path())?;
+    let manifest = "apps/web/package.json";
+    let owner = temp.path().join(manifest);
+    let ranged = std::fs::read_to_string(&owner)?.replace("2.1.2", "^2.1.0");
+    std::fs::write(&owner, &ranged)?;
+    let lock = temp.path().join("pnpm-lock.yaml");
+    let updated = std::fs::read_to_string(&lock)?.replace("specifier: 2.1.2", "specifier: ^2.1.0");
+    std::fs::write(&lock, updated)?;
+    let check = |target, lock_only| {
+        let mut command = cargo_bin_cmd!("upkeep");
+        command.current_dir(temp.path()).args([
+            "pnpm-edit",
+            "--manifest",
+            manifest,
+            "--package",
+            "ms",
+            "--from",
+            "2.1.2",
+            "--to",
+            target,
+        ]);
+        if lock_only {
+            command.arg("--lockfile-only");
+        }
+        command.assert()
+    };
+    check("2.1.3", true).success().stdout(ranged.clone());
+    check("3.0.0", true).code(5).stdout("");
+    check("2.1.3", false).code(5).stdout("");
+    assert_eq!(std::fs::read_to_string(owner)?, ranged);
     Ok(())
 }

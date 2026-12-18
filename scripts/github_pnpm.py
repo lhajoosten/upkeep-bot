@@ -5,7 +5,7 @@ import hashlib
 import json
 import stat
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from github_scheduler import SchedulerError
 from github_workspace_inputs import VERSION, native, relative
@@ -69,6 +69,8 @@ class Project:
         if version not in TOOLCHAINS or pin != f"pnpm@{version}":
             raise SchedulerError("Unsupported pnpm package-manager pin.")
         result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version)
+        if result.lock_only:
+            native([cli, "pnpm-edit", "--path", str(project), *result.update_args()], 1024 * 1024)
         return result if result.eligible(workspace) else None
 
     def eligible(self, workspace: Path) -> bool:
@@ -81,15 +83,22 @@ class Project:
         return any(row["version"] == self.target and row["age"] == "eligible"
                    and row["availability"] == "available" and row["feed"] == "public" for row in releases)
 
+    @property
+    def lock_only(self) -> bool:
+        return self.dependency["constraint"] != self.dependency["version"]
+
     def update_args(self) -> list[str]:
-        return ["--manifest", self.dependency["manifest"], "--group", self.dependency["group"],
+        args = ["--manifest", self.dependency["manifest"], "--group", self.dependency["group"],
                 "--package", self.dependency["name"], "--from", self.dependency["version"], "--to", self.target]
+        if self.lock_only:
+            args.append("--lockfile-only")
+        return args
 
     def stage(self, project: Path) -> None:
         project.mkdir()
         for name, digest in self.inputs.items():
-            path = relative(name)
-            if path.name not in {"pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"}:
+            path = PurePosixPath(".npmrc") if name == ".npmrc" else relative(name)
+            if path.name not in {"pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", ".npmrc"}:
                 raise SchedulerError("Unexpected pnpm preparation input.")
             source = self.path.joinpath(*path.parts)
             if source.resolve(strict=True) != source:
@@ -118,7 +127,7 @@ def select_dependency(dependencies: list[dict], manifest: str, candidate: dict) 
     if len(selected) != 1:
         return None
     dep = selected[0]
-    if dep["constraint"] != dep["version"] or not VERSION.fullmatch(dep["version"]):
+    if (dep["constraint"] != dep["version"] and dep["catalog"] is not None) or not VERSION.fullmatch(dep["version"]):
         return None
     old = tuple(map(int, dep["version"].split(".")))
     new = tuple(map(int, candidate["target"].split(".")))
