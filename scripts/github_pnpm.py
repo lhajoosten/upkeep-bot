@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -26,13 +27,60 @@ def read_input(path: Path) -> bytes:
 
 def validate_policy(root: str, candidate: dict | None) -> None:
     workspace = relative(root, root_allowed=True)
-    if not candidate or candidate.get("kind") != "individual":
-        raise SchedulerError("Pnpm publication requires one approved individual candidate.")
+    if not candidate or candidate.get("kind") not in {"individual", "pnpm_group"}:
+        raise SchedulerError("Pnpm publication requires an approved candidate.")
+    if candidate["kind"] == "pnpm_group":
+        validate_group_candidate(candidate)
     manifest = relative(candidate["manifest"])
     if manifest.name != "package.json" or not manifest.is_relative_to(workspace):
         raise SchedulerError("Candidate is outside the approved pnpm workspace.")
     if not VERSION.fullmatch(candidate["target"]):
         raise SchedulerError("Pnpm publication requires an exact stable target.")
+
+
+def validate_group_candidate(candidate: dict) -> None:
+    if set(candidate) != {"kind", "manifest", "group", "package", "target", "update_group", "packages"}:
+        raise SchedulerError("Invalid pnpm group selection.")
+    packages = candidate["packages"]
+    name = candidate["update_group"]
+    if not isinstance(packages, list) or not 2 <= len(packages) <= 32 or packages != sorted(set(packages)):
+        raise SchedulerError("Invalid pnpm group members.")
+    if candidate["package"] != packages[0] or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name):
+        raise SchedulerError("Invalid pnpm group name or anchor.")
+
+
+def configured_groups(cli: str, checkout: Path, workspace: str) -> dict:
+    return json.loads(native([cli, "pnpm-inventory", "--groups", "--path", str(checkout), "--workspace", workspace or "."]))
+
+
+def member_identity(dep: dict) -> dict:
+    return {key: dep[key] for key in ("manifest", "group", "name")}
+
+
+def group_members(dependencies: list[dict], members: list[dict]) -> list[dict]:
+    return [dep for dep in dependencies if member_identity(dep) in members]
+
+
+def matching_group_pins(members: list[dict], expected: int) -> bool:
+    if len(members) != expected or not 2 <= len(members) <= 32:
+        return False
+    first = members[0]
+    return all(member["manifest"] == first["manifest"] and member["group"] == first["group"]
+               and member["catalog"] is None and member["workspace"] is None
+               and member["constraint"] == member["version"] == first["version"] for member in members)
+
+
+def validate_group_membership(cli: str, checkout: Path, workspace: str, candidate: dict, dependencies: list[dict]) -> bool:
+    groups = configured_groups(cli, checkout, workspace)
+    prefix = relative(workspace, root_allowed=True)
+    identities = [{**member_identity(dep), "manifest": (prefix / relative(dep["manifest"])).as_posix()} for dep in dependencies]
+    anchor = {"manifest": candidate["manifest"], "group": candidate["group"], "name": candidate["package"]}
+    matches = {name: members for name, members in groups.items() if anchor in members}
+    if candidate["kind"] == "individual":
+        return not matches
+    members = matches.get(candidate["update_group"], [])
+    selected = [dep for dep, identity in zip(dependencies, identities) if identity in members]
+    return matching_group_pins(selected, len(members)) and sorted(dep["name"] for dep in selected) == candidate["packages"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +94,8 @@ class Project:
     dependency: dict
     target: str
     version: str
+    update_group: str | None = None
+    packages: tuple[str, ...] = ()
 
     @classmethod
     def select(cls, cli: str, checkout: Path, root: str, workspace: Path, candidate: dict,
@@ -68,17 +118,27 @@ class Project:
         version = pin.removeprefix("pnpm@")
         if version not in TOOLCHAINS or pin != f"pnpm@{version}":
             raise SchedulerError("Unsupported pnpm package-manager pin.")
-        result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version)
-        if result.lock_only:
-            native([cli, "pnpm-edit", "--path", str(project), *result.update_args()], 1024 * 1024)
+        if not validate_group_membership(cli, checkout, root, candidate, report["dependencies"]):
+            return None
+        result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version,
+                     candidate.get("update_group"), tuple(candidate.get("packages", ())))
+        result.validate_edit()
         return result if result.eligible(workspace) else None
+
+    def validate_edit(self) -> None:
+        if self.lock_only or self.update_group:
+            native([self.cli, "pnpm-edit", "--path", str(self.path), *self.update_args()], 1024 * 1024)
 
     def eligible(self, workspace: Path) -> bool:
         # Runner-controlled routing prevents consumer configuration from changing registry origin.
         config, feed = workspace / "pnpm-config.json", workspace / "pnpm-feed.json"
         config.write_text('{"version":1,"managers":["npm"]}')
         feed.write_text('{"feeds":{}}')
-        releases = json.loads(native([self.cli, "--config", str(config), "inspect", "npm", self.dependency["name"],
+        packages = self.packages or (self.dependency["name"],)
+        return all(self.eligible_release(config, feed, name) for name in packages)
+
+    def eligible_release(self, config: Path, feed: Path, name: str) -> bool:
+        releases = json.loads(native([self.cli, "--config", str(config), "inspect", "npm", name,
                                       "--path", str(self.checkout), "--feed-policy", str(feed), "--minimum-days", "7"]))
         return any(row["version"] == self.target and row["age"] == "eligible"
                    and row["availability"] == "available" and row["feed"] == "public" for row in releases)
@@ -92,6 +152,10 @@ class Project:
                 "--package", self.dependency["name"], "--from", self.dependency["version"], "--to", self.target]
         if self.lock_only:
             args.append("--lockfile-only")
+        if self.update_group is not None:
+            args.extend(["--update-group", self.update_group])
+            for name in self.packages[1:]:
+                args.extend(["--with-package", name])
         return args
 
     def stage(self, project: Path) -> None:

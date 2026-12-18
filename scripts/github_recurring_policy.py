@@ -44,8 +44,13 @@ class Scope:
             raise SchedulerError("Ordinary registry scopes require one manifest.")
 
     def seed_policy(self, repository: Repository, base: str, candidate: dict) -> dict:
-        selection_args(candidate)
-        if candidate["kind"] != "individual" or candidate["manifest"] not in self.manifests:
+        if self.ecosystem == "pnpm" and candidate.get("kind") == "pnpm_group":
+            validate_pnpm_policy(self.workspace, candidate)
+        else:
+            selection_args(candidate)
+            if candidate["kind"] != "individual":
+                raise SchedulerError("Candidate exceeds the approved recurring scope.")
+        if candidate["manifest"] not in self.manifests:
             raise SchedulerError("Candidate exceeds the approved recurring scope.")
         policy = {"repository_id": repository.repository_id, "approved_base": base,
                   "resolver_image": self.resolver_image, "candidate": candidate,

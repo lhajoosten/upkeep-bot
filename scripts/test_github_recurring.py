@@ -44,6 +44,30 @@ class RecurringPolicyTests(unittest.TestCase):
         self.assertEqual(selection.compatible_versions(rows, "1.2.3"), ["1.3.0", "1.2.4"])
         self.assertEqual(selection.compatible_versions([row("0.3.0"), row("0.2.4")], "0.2.3"), ["0.2.4"])
 
+    def test_declared_group_uses_a_shared_eligible_target(self):
+        first = {"name": "first", "manifest": "package.json", "group": "dependencies", "version": "19.2.0", "constraint": "19.2.0", "catalog": None, "workspace": None}
+        second = {**first, "name": "second"}
+        members = [selection.member_identity(dep) for dep in (first, second)]
+        class Metadata:
+            def full(self, name):
+                return False
+            def versions(self, name, baseline):
+                return ["19.3.2", "19.3.1"] if name == "first" else ["19.3.1"]
+        result = selection.grouped_candidate("runtime", members, [first, second], Metadata())
+        self.assertEqual(result, {"kind": "pnpm_group", "manifest": "package.json", "group": "dependencies", "package": "first", "target": "19.3.1", "update_group": "runtime", "packages": ["first", "second"]})
+        incomplete = Metadata()
+        self.assertIsNone(selection.grouped_candidate("runtime", members, [first], incomplete))
+        self.assertFalse(incomplete.complete)
+        self.assertIsNone(selection.grouped_candidate("runtime", members, [first, {**second, "constraint": "^19.2.0"}], Metadata()))
+        scope = policy.Scope("pnpm", SCOPE.resolver_image, ["package.json"], "")
+        self.assertEqual(scope.seed_policy(REPOSITORY, BASE, result)["candidate"], result)
+        from github_uv_cache import approved_policy
+        from github_dependency_publisher import Policy
+        cache = {"repository_id": 42, "resolver_image": SCOPE.resolver_image, "candidate": result, "approved_base": BASE,
+                 "pnpm_workspace": "", "approved_manifests": ["package.json"], "allow_public_registry": True}
+        self.assertEqual(approved_policy(json.dumps(cache))["candidate"], result)
+        Policy(cache_image="ghcr.io/lhajoosten/cache@sha256:" + "b" * 64, **cache).validate()
+
     def test_workspace_scope_mismatch_precedes_metadata(self):
         runner = publisher.Runner(8, 9, 7, "secret", "upkeep")
         scope = policy.Scope("pnpm", SCOPE.resolver_image, ["package.json"], "")

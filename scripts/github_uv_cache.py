@@ -42,14 +42,20 @@ def approved_policy(raw: str) -> dict:
     if not RESOLVER_IMAGE.fullmatch(policy["resolver_image"]):
         raise SchedulerError("Cache resolver must be immutable and approved.")
     candidate = policy["candidate"]
-    selection_args(candidate)
-    if candidate["kind"] != "individual":
-        raise SchedulerError("Cache builder requires one individual declaration.")
+    validate_seed_candidate(policy, candidate)
     if "pnpm_workspace" in policy or "cargo_workspace" in policy:
         validate_workspace_seed_policy(policy)
     else:
         manifest_path(candidate["manifest"])
     return policy
+
+
+def validate_seed_candidate(policy: dict, candidate: dict) -> None:
+    if "pnpm_workspace" in policy and candidate.get("kind") == "pnpm_group":
+        return
+    selection_args(candidate)
+    if candidate["kind"] != "individual":
+        raise SchedulerError("Cache builder requires an individual declaration or a scoped pnpm group.")
 
 
 def validate_workspace_seed_policy(policy: dict) -> None:

@@ -1,5 +1,5 @@
 //! Prepare a single workspace pin. The resolver can export only pnpm-lock.yaml.
-use super::{Edit, changed_owner, load, select};
+use super::{Edit, changed_owner, load, select_updates};
 use crate::{
     Failure, delivery_files, digest,
     plan::revision,
@@ -107,7 +107,7 @@ impl Prepare {
         before: &PnpmInventory,
         checkout: &Path,
         owner: &str,
-        dep: &PnpmDependency,
+        selected: &[&PnpmDependency],
     ) -> Result<Prepared, Failure> {
         let files = before
             .input_sha256
@@ -123,6 +123,28 @@ impl Prepare {
                 )
             })
             .collect();
+        let updates = selected
+            .iter()
+            .map(|dep| self.member(checkout, owner, dep))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Prepared {
+            files,
+            updates,
+            schema_version: 1,
+            base_revision: self.base.clone(),
+            resolver_image: self.resolver_image.clone(),
+            patch_sha256: String::new(),
+            update_group: self.edit.update_group.clone(),
+            security: None,
+            runtime: false,
+        })
+    }
+    fn member(
+        &self,
+        checkout: &Path,
+        owner: &str,
+        dep: &PnpmDependency,
+    ) -> Result<Member, Failure> {
         let declaration = Dependency {
             manifest: self.workspace.join(owner),
             ecosystem: Ecosystem::Npm,
@@ -138,27 +160,19 @@ impl Prepare {
                 .as_ref()
                 .map_or_else(|| dep.group.clone(), |name| format!("catalog:{name}")),
         };
-        let member = Member {
+        Ok(Member {
             declaration,
             category: category(&self.edit)?,
             baseline: self.edit.from.clone(),
             target: self.edit.to.clone(),
-            release_notes: self
-                .notes
-                .match_target(checkout, &dep.name, &self.edit.to)?,
+            release_notes: if dep.name == self.edit.package {
+                self.notes
+                    .match_target(checkout, &dep.name, &self.edit.to)?
+            } else {
+                None
+            },
             lockfile: self.workspace.join(LOCK),
             lockfile_only: self.edit.lockfile_only,
-        };
-        Ok(Prepared {
-            files,
-            updates: vec![member],
-            schema_version: 1,
-            base_revision: self.base.clone(),
-            resolver_image: self.resolver_image.clone(),
-            patch_sha256: String::new(),
-            update_group: None,
-            security: None,
-            runtime: false,
         })
     }
 }
@@ -263,14 +277,14 @@ fn resolve(
     cache: &Path,
     scratch: &Path,
 ) -> Result<Prepared, Failure> {
-    let dep = select(before, &args.edit)?;
-    let (owner, updated) = changed_owner(&args.edit, before, dep)?;
-    let mut report = args.report(before, checkout, owner, dep)?;
+    let selected = select_updates(before, &args.edit)?;
+    let (owner, updated) = changed_owner(&args.edit, before, &selected)?;
+    let mut report = args.report(before, checkout, owner, &selected)?;
     let work = scratch.join("b").join(&args.workspace);
     let version = stage(&report, checkout, scratch, &args.workspace)?;
     fs::write(work.join(owner), &updated).map_err(|_| fail("cannot stage pnpm edit"))?;
     let lock = work.join(LOCK);
-    let range = range_update(&args.edit, dep)?;
+    let range = range_update(&args.edit, selected[0])?;
     resolver::pnpm(
         &work,
         cache,
@@ -282,7 +296,7 @@ fn resolve(
             .map(|(directory, selector)| (directory.as_str(), selector.as_str())),
     )?;
     let after = load(&work)?;
-    check_resolution(before, &after, dep, &args.edit.to)?;
+    check_resolution(before, &after, &selected, &args.edit.to)?;
     bind_changes(&mut report, &after, &args.workspace, owner, &updated)?;
     Ok(report)
 }
@@ -355,7 +369,7 @@ fn check_manifest(path: &Path, data: &[u8]) -> Result<Option<String>, Failure> {
 fn check_resolution(
     before: &PnpmInventory,
     after: &PnpmInventory,
-    selected: &PnpmDependency,
+    selected: &[&PnpmDependency],
     target: &str,
 ) -> Result<(), Failure> {
     if before.manifests != after.manifests || before.dependencies.len() != after.dependencies.len()
@@ -364,14 +378,14 @@ fn check_resolution(
     }
     for (original, resolved) in before.dependencies.iter().zip(&after.dependencies) {
         let mut expected = original.clone();
-        let shared = selected.catalog.is_some()
-            && original.catalog == selected.catalog
-            && original.name == selected.name;
-        if original == selected || shared {
+        if let Some(selected) = selected
+            .iter()
+            .find(|dep| **dep == original || shared_catalog(dep, original))
+        {
             expected.version = target.into();
             if selected.constraint == selected.version {
                 expected.constraint = target.into();
-                if !shared {
+                if !shared_catalog(selected, original) {
                     expected.requirement = target.into();
                 }
             }
@@ -381,6 +395,12 @@ fn check_resolution(
         }
     }
     Ok(())
+}
+
+fn shared_catalog(selected: &PnpmDependency, original: &PnpmDependency) -> bool {
+    selected.catalog.is_some()
+        && original.catalog == selected.catalog
+        && original.name == selected.name
 }
 
 fn bind_changes(
@@ -400,10 +420,7 @@ fn bind_changes(
             .ok_or_else(|| fail("unexpected pnpm input"))?;
         file.after.clone_from(hash);
     }
-    let [member] = &report.updates[..] else {
-        return Err(fail("expected a single pnpm update"));
-    };
-    delivery_paths(report, member)?;
+    delivery_paths(report, &report.updates[0])?;
     Ok(())
 }
 
@@ -420,7 +437,7 @@ pub(crate) fn delivery_paths(
         .ok_or_else(|| fail("invalid pnpm lockfile path"))?;
     if member.declaration.ecosystem != Ecosystem::Npm
         || (member.lockfile_only && member.declaration.group.starts_with("catalog:"))
-        || report.update_group.is_some()
+        || !valid_group(report)
         || !resolver::valid_image_id(&report.resolver_image)
         || !valid_owner(member, root)
         || !paths.contains(owner)
@@ -433,6 +450,42 @@ pub(crate) fn delivery_paths(
     }
     validate_edits(report, owner, root, member.lockfile_only)?;
     Ok(paths)
+}
+
+fn valid_group(report: &Prepared) -> bool {
+    match (&report.update_group, report.updates.as_slice()) {
+        (None, [_]) => true,
+        (Some(name), [first, remaining @ ..]) => {
+            super::valid_group_name(name)
+                && (1..32).contains(&remaining.len())
+                && !first.lockfile_only
+                && !first.declaration.group.starts_with("catalog:")
+                && distinct_members(&report.updates)
+                && remaining
+                    .iter()
+                    .all(|member| matching_group_members(first, member))
+        }
+        _ => false,
+    }
+}
+
+fn distinct_members(members: &[Member]) -> bool {
+    members
+        .iter()
+        .map(|member| &member.declaration.name)
+        .collect::<BTreeSet<_>>()
+        .len()
+        == members.len()
+}
+
+fn matching_group_members(first: &Member, member: &Member) -> bool {
+    member.declaration.ecosystem == Ecosystem::Npm
+        && member.declaration.manifest == first.declaration.manifest
+        && member.declaration.group == first.declaration.group
+        && first.lockfile == member.lockfile
+        && first.baseline == member.baseline
+        && first.target == member.target
+        && !member.lockfile_only
 }
 
 fn valid_owner(member: &Member, root: &Path) -> bool {
@@ -536,7 +589,7 @@ mod tests {
             dep.constraint = "7.7.2".into();
         }
         let verified =
-            |inventory: &PnpmInventory| check_resolution(&before, inventory, selected, "7.7.2");
+            |inventory: &PnpmInventory| check_resolution(&before, inventory, &[selected], "7.7.2");
         assert!(verified(&after).is_ok());
         let index = after
             .dependencies

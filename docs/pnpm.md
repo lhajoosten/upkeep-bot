@@ -15,6 +15,8 @@ upkeep pnpm-edit --manifest apps/web/package.json --package ms \
 
 These are independent previews. A catalog edit emits the updated workspace YAML and preserves every consumer reference. A direct edit emits only the updated package manifest. Never redirect stdout to the source file. Pin edits require an exact current pin and a newer exact registry version. For a direct compatible range, pass `--lockfile-only` and the current locked version to select a newer exact version satisfying the unchanged range. Catalog ranges are unsupported. Local links stay local. Inventory failures return 4. A rejected edit returns 5 without emitting partial output.
 
+Consumers can define dependency groups using the existing `updates.groups` configuration in their repository's `upkeep.yaml`. The scheduler selects a common eligible stable release for a configured group whose members are matching exact direct pins in one importer and dependency section. A group is supplied to native preparation with `--update-group <name>` and repeated `--with-package <name>` arguments alongside the first selected package. The report verifies every member and the shared lockfile. Unsupported group shapes are deferred; undeclared packages remain individual candidates.
+
 ## Prepare a verified patch
 
 Use a clean checkout at the reviewed commit, a non-root Linux account with access to local Docker, and an operator-approved image containing the exact supported pnpm version (11.25.0, 12.14.0 or 12.29.0), a POSIX shell and GNU diffutils. The project root manifest must pin the corresponding exact `packageManager` version. Supply a separate, trusted, credential-free seed containing the store and registry metadata for every required version. No provider credentials are needed during preparation.
@@ -54,7 +56,7 @@ upkeep pnpm-prepare --inventory "$bundle/inventory.json" --base "$(cat "$bundle/
 
 Supply the full public npm package response for the selected name, including `versions` and `time`, and the [GitHub evidence snapshot](pr-context.md) from approved repositories. The runner must establish provenance and protect both inputs. Use bounded regular files outside the checkout, without symlinks or parent traversal. Preparation reads the files locally and never requests URLs from the package or snapshot.
 
-The target record must identify the exact name and version and use the canonical public npm tarball URL. Invalid evidence, private routes and mismatched targets stop preparation. A validated package changelog takes precedence over an unambiguous GitHub match. With neither flag, or when no validated link matches, the report leaves `release_notes` empty. The link affects the report and draft text only. The workspace patch stays the same.
+The target record must identify the exact name and version and use the canonical public npm tarball URL. Invalid evidence, private routes and mismatched targets stop preparation. A validated package changelog takes precedence over an unambiguous GitHub match. With neither flag, or when no validated link matches, the report leaves `release_notes` empty. For a group, these single-package evidence flags apply only to the package identified by `--package`; other members have no release-notes link. The link affects the report and draft text only. The workspace patch stays the same.
 
 ## Reproduce the offline rehearsal
 

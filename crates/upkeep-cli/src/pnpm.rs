@@ -31,6 +31,12 @@ pub(super) struct Edit {
     /// Update a compatible direct range without changing the manifest.
     #[arg(long)]
     lockfile_only: bool,
+    /// Caller-defined name for a same-version dependency group.
+    #[arg(long, conflicts_with = "lockfile_only", requires = "with_package")]
+    update_group: Option<String>,
+    /// Additional exact direct package in the same importer and dependency section.
+    #[arg(long, requires = "update_group")]
+    with_package: Vec<String>,
 }
 
 fn load(path: &Path) -> Result<upkeep_managers::PnpmInventory, Failure> {
@@ -46,10 +52,71 @@ pub(super) fn inventory(path: &Path, preparation: bool) -> Result<(), Failure> {
         .map_err(|_| Failure::new(5, "cannot write pnpm inventory"))
 }
 
+pub(super) fn inventory_or_groups(
+    path: &Path,
+    preparation: bool,
+    list_groups: bool,
+    workspace: &Path,
+    config: Option<&Path>,
+) -> Result<(), Failure> {
+    if list_groups {
+        groups(path, workspace, config)
+    } else {
+        inventory(path, preparation)
+    }
+}
+
+pub(super) fn groups(
+    repository: &Path,
+    workspace: &Path,
+    config: Option<&Path>,
+) -> Result<(), Failure> {
+    let root = repository
+        .canonicalize()
+        .map_err(|_| Failure::new(5, "cannot access pnpm repository"))?;
+    let workspace = if workspace == Path::new(".") {
+        Path::new("")
+    } else {
+        workspace
+    };
+    if !workspace
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(Failure::new(5, "invalid pnpm workspace path"));
+    }
+    let project = root.join(workspace);
+    if project.canonicalize().ok().as_deref() != Some(&project) {
+        return Err(Failure::new(5, "pnpm workspace must not follow symlinks"));
+    }
+    let default = root.join("upkeep.yaml");
+    let (config, _) = super::config_snapshot(config.unwrap_or(&default), config.is_none())?;
+    let inventory = load(&project)?;
+    let mut groups = std::collections::BTreeMap::<String, Vec<serde_json::Value>>::new();
+    for dep in &inventory.dependencies {
+        let manifest = workspace
+            .join(&dep.manifest)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let names = config.update_groups("npm", &dep.name, &manifest);
+        if names.len() > 1 {
+            return Err(Failure::new(5, "ambiguous pnpm update group"));
+        }
+        if let Some(name) = names.first() {
+            groups
+                .entry((*name).to_owned())
+                .or_default()
+                .push(serde_json::json!({"manifest":manifest,"group":dep.group,"name":dep.name}));
+        }
+    }
+    serde_json::to_writer_pretty(io::stdout().lock(), &groups)
+        .map_err(|_| Failure::new(5, "cannot write pnpm group membership"))
+}
+
 pub(super) fn edit(args: Edit) -> Result<(), Failure> {
     let report = load(&args.path)?;
-    let dep = select(&report, &args)?;
-    let (_, updated) = changed_owner(&args, &report, dep)?;
+    let selected = select_updates(&report, &args)?;
+    let (_, updated) = changed_owner(&args, &report, &selected)?;
     io::stdout()
         .lock()
         .write_all(updated.as_bytes())
@@ -85,6 +152,66 @@ fn select<'a>(
     Ok(dep)
 }
 
+fn select_updates<'a>(
+    report: &'a upkeep_managers::PnpmInventory,
+    args: &Edit,
+) -> Result<Vec<&'a upkeep_managers::PnpmDependency>, Failure> {
+    let dep = select(report, args)?;
+    if args.update_group.is_none() {
+        return Ok(vec![dep]);
+    }
+    let mut names = std::collections::BTreeSet::from([args.package.as_str()]);
+    for name in &args.with_package {
+        if !names.insert(name) {
+            return Err(Failure::new(5, "duplicate pnpm group member"));
+        }
+    }
+    if names.len() < 2
+        || names.len() > 32
+        || !valid_group_name(args.update_group.as_deref().unwrap_or_default())
+    {
+        return Err(Failure::new(5, "invalid pnpm group name or size"));
+    }
+    names
+        .into_iter()
+        .map(|name| group_member(report, args, name))
+        .collect()
+}
+
+fn group_member<'a>(
+    report: &'a upkeep_managers::PnpmInventory,
+    args: &Edit,
+    name: &str,
+) -> Result<&'a upkeep_managers::PnpmDependency, Failure> {
+    let mut matches = report
+        .dependencies
+        .iter()
+        .filter(|dep| dep.manifest == args.manifest && dep.group == args.group && dep.name == name);
+    let dep = matches
+        .next()
+        .ok_or_else(|| Failure::new(5, "missing pnpm group member"))?;
+    if matches.next().is_some()
+        || dep.catalog.is_some()
+        || dep.workspace.is_some()
+        || dep.constraint != args.from
+        || dep.version != args.from
+    {
+        return Err(Failure::new(
+            5,
+            "pnpm group requires matching exact direct pins",
+        ));
+    }
+    Ok(dep)
+}
+
+fn valid_group_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
 fn validate_range(dep: &upkeep_managers::PnpmDependency, args: &Edit) -> Result<(), Failure> {
     let range = node_semver::Range::parse(&dep.constraint)
         .map_err(|_| Failure::new(5, "invalid pnpm range"))?;
@@ -108,8 +235,9 @@ fn validate_range(dep: &upkeep_managers::PnpmDependency, args: &Edit) -> Result<
 fn changed_owner<'a>(
     args: &Edit,
     report: &upkeep_managers::PnpmInventory,
-    dep: &'a upkeep_managers::PnpmDependency,
+    selected: &[&'a upkeep_managers::PnpmDependency],
 ) -> Result<(&'a str, String), Failure> {
+    let dep = selected[0];
     let file = if dep.catalog.is_some() {
         "pnpm-workspace.yaml"
     } else {
@@ -124,16 +252,28 @@ fn changed_owner<'a>(
     if args.lockfile_only {
         return Ok((file, source));
     }
-    let updated = match &dep.catalog {
+    let mut updated = source;
+    for dep in selected {
+        updated = edit_pin(args, dep, &updated)?;
+    }
+    Ok((file, updated))
+}
+
+fn edit_pin(
+    args: &Edit,
+    dep: &upkeep_managers::PnpmDependency,
+    source: &str,
+) -> Result<String, Failure> {
+    match &dep.catalog {
         Some(name) => {
-            upkeep_edit::update_catalog_pin(&source, name, &args.package, &args.from, &args.to)
+            upkeep_edit::update_catalog_pin(source, name, &dep.name, &args.from, &args.to)
         }
         None => upkeep_edit::update_pin(
-            &source,
+            source,
             &Dependency {
-                manifest: args.manifest.clone().into(),
-                group: args.group.clone(),
-                name: args.package.clone(),
+                manifest: dep.manifest.clone().into(),
+                group: dep.group.clone(),
+                name: dep.name.clone(),
                 ecosystem: Ecosystem::Npm,
                 requirement: dep.requirement.clone(),
                 constraint: Some(dep.constraint.clone()),
@@ -142,6 +282,5 @@ fn changed_owner<'a>(
             &args.to,
         ),
     }
-    .map_err(|error| Failure::new(5, error.to_string()))?;
-    Ok((file, updated))
+    .map_err(|error| Failure::new(5, error.to_string()))
 }
