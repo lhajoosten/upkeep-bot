@@ -53,9 +53,10 @@ def archive(package: str, version: str) -> tuple[bytes, str]:
     filename = package.rsplit("/", 1)[-1]
     url = f"{REGISTRY}/{package}/-/{filename}-{version}.tgz"
     distribution = metadata["dist"]
-    if distribution["tarball"] != url or not distribution["integrity"].startswith("sha512-"):
+    integrity = distribution["integrity"]
+    if distribution["tarball"] != url or not isinstance(integrity, str) or not integrity.startswith("sha512-"):
         raise SchedulerError("Unexpected upstream pnpm archive source or integrity.")
-    expected = base64.b64decode(distribution["integrity"].removeprefix("sha512-"), validate=True)
+    expected = base64.b64decode(integrity.removeprefix("sha512-"), validate=True)
     data = public_bytes(url, MAX_ARCHIVE)
     if len(expected) != 64 or hashlib.sha512(data).digest() != expected:
         raise SchedulerError("Upstream pnpm archive integrity differs.")
@@ -78,8 +79,10 @@ def build_resolver(base: str, version: str, workspace: Path, docker) -> str:
         image = docker("build", "--quiet", "--network", "none", "--platform", "linux/amd64",
                        "--build-arg", f"NODE_IMAGE={base}", "--build-arg", f"PNPM_VERSION={version}",
                        "--build-arg", f"PNPM_SHA256={digest}", str(context))
+        if not IMAGE_ID.fullmatch(image):
+            raise SchedulerError("Cannot verify locally built pnpm resolver identity.")
         observed = docker("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image)
-        if not IMAGE_ID.fullmatch(image) or observed != f"{image} linux/amd64":
+        if observed != f"{image} linux/amd64":
             raise SchedulerError("Cannot verify locally built pnpm resolver identity.")
         return image
     finally:
