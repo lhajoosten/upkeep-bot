@@ -4,7 +4,11 @@ use super::{MAX_RECORDS, ScanError, ScanOptions, read_manifest, scan_directory};
 use cap_std::fs::Dir;
 use node_semver::{Range, Version};
 use serde::Deserialize;
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 use upkeep_core::{Dependency, Diagnostic, DiagnosticCode, Inventory, ResolvedPackage};
 
 #[derive(Deserialize)]
@@ -43,6 +47,15 @@ pub(super) fn sha256(input: &str) -> String {
 
 /// Collect declarations and package-lock v2/v3 resolutions without executing a manager.
 pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanError> {
+    inventory_with_exclusions(path, options, &[])
+}
+
+/// Inventory enabled ecosystems while skipping explicit relative files and subtrees.
+pub fn inventory_with_exclusions(
+    path: &Path,
+    options: ScanOptions,
+    exclusions: &[PathBuf],
+) -> Result<Inventory, ScanError> {
     let (root_path, root) = super::open_root(path)?;
     let mut input_sha256 = BTreeMap::new();
     let mut excluded_manifests = std::collections::BTreeSet::new();
@@ -52,6 +65,7 @@ pub fn inventory(path: &Path, options: ScanOptions) -> Result<Inventory, ScanErr
         &root,
         root_path,
         options,
+        exclusions,
         |path| {
             excluded_manifests.insert(path);
             if excluded_manifests.len() > super::MAX_MANIFESTS {

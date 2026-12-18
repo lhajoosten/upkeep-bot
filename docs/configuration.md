@@ -29,6 +29,17 @@ Dynamic dependency sections are diagnosed and skipped. Invalid TOML/section type
 
 JSON contains sorted `manifests`, `dependencies`, and `diagnostics` arrays. Dependency fields: `manifest`, `group`, `name`, `ecosystem`, `requirement`, `constraint`. Diagnostic fields: `manifest`, `code`, `message`. Codes: `unsupported`, `invalid_manifest`, `invalid_dependency`, `filesystem`, `limit`. Paths are relative to the root; human output escapes untrusted text. Debug logs stay on stderr. Any diagnostic exits 4; configuration failures exit 3; invalid arguments exit 2; output failures exit 1. Root/configuration failures have no JSON report.
 
+Set `exclude_paths` to an explicit list of repository-relative files or directories for fixtures or generated projects that should not participate in dependency discovery.
+
+```yaml
+version: 1
+exclude_paths:
+  - tests/fixtures
+  - examples/generated/package.json
+```
+
+Each entry is a literal portable path using slash separators, with at most 128 unique paths of at most 1,024 bytes each. Absolute paths, parent traversal, empty segments and wildcards are rejected. Directory matching uses complete path components, so excluding `tests/fixtures` does not exclude `tests/fixtures-neighbor`. The scanner does not descend into excluded subtrees or read excluded files. Scan, inventory, plan and monitor report the configured exclusions when present. Excluded files do not contribute to plan input fingerprints; the exclusion configuration itself remains bound to the plan and changing it requires regeneration before preparation. The dedicated pnpm workspace inventory still inspects the complete explicitly selected workspace. The scheduler skips workspace definitions matching the configured discovery exclusions.
+
 Traversal skips symlink directories and diagnoses symlink/non-regular manifests. Ignored basenames: `.git`, `.hg`, `.svn`, `.venv`, `venv`, `env`, `.env`, `node_modules`, `target`, `build`, `dist`, `__pycache__`, `.tox`, `.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `.cache`, `site-packages`. Explicitly chosen roots are scanned even with an ignored basename; `.gitignore` is not consulted. Non-UTF-8 paths are diagnosed and skipped.
 
 Fixed limits: 100,000 entries; 64 traversal levels including root; 1,000 manifests; 1 MiB per manifest plus one overflow-detection byte; 4 KiB per requirement; 32 opening delimiters in Python requirements (a conservative parser guard including quoted text); 10,000 dependency/diagnostic records plus one limit diagnostic. Reduce the scan root when a limit is reached. Limit-aborted reports are incomplete, and concurrent edits do not have snapshot consistency.

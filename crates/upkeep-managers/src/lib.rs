@@ -11,7 +11,7 @@ use thiserror::Error;
 use upkeep_core::{Diagnostic, DiagnosticCode, Ecosystem, ScanReport};
 
 mod inventory;
-pub use inventory::inventory;
+pub use inventory::{inventory, inventory_with_exclusions};
 mod npm;
 mod pnpm;
 pub use pnpm::{PnpmDependency, PnpmError, PnpmInventory, pnpm_inventory};
@@ -47,6 +47,9 @@ pub enum ScanError {
     /// Only directory scans are supported.
     #[error("scan root must be a directory: {0}")]
     NotDirectory(PathBuf),
+    /// An exclusion was not a safe relative path.
+    #[error("invalid discovery exclusion path")]
+    Exclusion,
 }
 
 /// Enabled ecosystem adapters for one repository scan.
@@ -76,8 +79,25 @@ pub fn scan(path: &Path) -> Result<ScanReport, ScanError> {
 
 /// Discover only the explicitly enabled ecosystems. Even an empty selection validates the root.
 pub fn scan_with_options(path: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
+    scan_with_exclusions(path, options, &[])
+}
+
+/// Discover enabled ecosystems while skipping explicit relative files and subtrees.
+pub fn scan_with_exclusions(
+    path: &Path,
+    options: ScanOptions,
+    exclusions: &[PathBuf],
+) -> Result<ScanReport, ScanError> {
     let (root, directory) = open_root(path)?;
-    scan_directory(&directory, root, options, |_| {}, |_| {}, |_, _| {})
+    scan_directory(
+        &directory,
+        root,
+        options,
+        exclusions,
+        |_| {},
+        |_| {},
+        |_, _| {},
+    )
 }
 
 fn open_root(path: &Path) -> Result<(PathBuf, Dir), ScanError> {
@@ -100,16 +120,28 @@ fn scan_directory(
     directory: &Dir,
     root: PathBuf,
     options: ScanOptions,
+    exclusions: &[PathBuf],
     mut excluded: impl FnMut(PathBuf),
     mut candidate: impl FnMut(&Path),
     mut observe: impl FnMut(&Path, &str),
 ) -> Result<ScanReport, ScanError> {
+    if exclusions.len() > 128
+        || exclusions.iter().any(|path| {
+            path.as_os_str().is_empty()
+                || path
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        })
+    {
+        return Err(ScanError::Exclusion);
+    }
     if !options.python && !options.npm {
         return Ok(ScanReport::default());
     }
     walk_manifests(
         directory,
         root,
+        exclusions,
         |path| {
             let ecosystem = selected_manifest(path, options, &mut excluded)?;
             candidate(path);
@@ -122,6 +154,7 @@ fn scan_directory(
 fn walk_manifests<T>(
     directory: &Dir,
     root: PathBuf,
+    exclusions: &[PathBuf],
     mut select: impl FnMut(&Path) -> Option<T>,
     mut visit: impl FnMut(PathBuf, T, &mut ScanReport),
 ) -> Result<ScanReport, ScanError> {
@@ -141,7 +174,7 @@ fn walk_manifests<T>(
         if scan_limit_reached(visited, &mut report) {
             break;
         }
-        let Some((relative, kind)) = inspect_entry(parent, entry, &mut report) else {
+        let Some((relative, kind)) = inspect_entry(parent, entry, exclusions, &mut report) else {
             continue;
         };
         if kind.is_dir() {
@@ -200,6 +233,7 @@ fn scan_limit_reached(visited: usize, report: &mut ScanReport) -> bool {
 fn inspect_entry(
     parent: &Path,
     entry: io::Result<DirEntry>,
+    exclusions: &[PathBuf],
     report: &mut ScanReport,
 ) -> Option<(PathBuf, FileType)> {
     let entry = match entry {
@@ -215,6 +249,12 @@ fn inspect_entry(
         }
     };
     let relative = parent.join(entry.file_name());
+    if exclusions
+        .iter()
+        .any(|excluded| relative.starts_with(excluded))
+    {
+        return None;
+    }
     if relative.to_str().is_none() {
         diagnostic(
             report,

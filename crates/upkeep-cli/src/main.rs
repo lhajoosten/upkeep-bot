@@ -264,7 +264,7 @@ fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failu
 }
 
 fn inventory(path: &Path, config: Option<&Path>) -> Result<(), Failure> {
-    let (_, inventory) = local_inventory(path, config)?;
+    let (config, inventory) = local_inventory(path, config)?;
     let mut out = io::stdout().lock();
     #[derive(serde::Serialize)]
     struct Summary {
@@ -280,6 +280,11 @@ fn inventory(path: &Path, config: Option<&Path>) -> Result<(), Failure> {
         diagnostics: &'a [upkeep_core::InventoryDiagnostic],
         discovery: &'a upkeep_core::ScanReport,
         excluded_ecosystems: &'a [upkeep_core::Ecosystem],
+        #[serde(
+            skip_serializing_if = "<[PathBuf]>::is_empty",
+            serialize_with = "upkeep_core::portable_path::paths"
+        )]
+        exclude_paths: &'a [PathBuf],
         excluded_manifests_omitted: usize,
         project_coverage: std::collections::BTreeMap<String, upkeep_core::CoverageStatus>,
         declaration_only: Vec<&'a upkeep_core::Dependency>,
@@ -293,6 +298,7 @@ fn inventory(path: &Path, config: Option<&Path>) -> Result<(), Failure> {
         diagnostics: &inventory.diagnostics,
         discovery: &inventory.discovery,
         excluded_ecosystems: &inventory.excluded_ecosystems,
+        exclude_paths: config.exclude_paths(),
         excluded_manifests_omitted: inventory.excluded_manifests_omitted,
         project_coverage: inventory.project_coverage(),
         declaration_only: inventory.declaration_only(),
@@ -325,9 +331,9 @@ fn scan(path: &Path, format: Format, explicit: Option<&Path>) -> Result<(), Fail
         python: config.python_enabled(),
         npm: config.npm_enabled(),
     };
-    let report = upkeep_managers::scan_with_options(path, options)
+    let report = upkeep_managers::scan_with_exclusions(path, options, config.exclude_paths())
         .map_err(|error| Failure::new(4, error.to_string()))?;
-    write_report(&report, format)
+    write_report(&report, format, config.exclude_paths())
         .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))?;
     if report.diagnostics.is_empty() {
         Ok(())
@@ -346,12 +352,13 @@ fn local_inventory(
         .map(Path::to_owned)
         .unwrap_or_else(|| path.join("upkeep.yaml"));
     let config = read_config(&config_path, explicit.is_none())?;
-    let inventory = upkeep_managers::inventory(
+    let inventory = upkeep_managers::inventory_with_exclusions(
         path,
         upkeep_managers::ScanOptions {
             python: config.python_enabled(),
             npm: config.npm_enabled(),
         },
+        config.exclude_paths(),
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
     Ok((config, inventory))
@@ -455,11 +462,27 @@ fn output_line(message: &str) -> Result<(), Failure> {
         .map_err(|error| Failure::new(1, format!("cannot write output: {error}")))
 }
 
-fn write_report(report: &ScanReport, format: Format) -> io::Result<()> {
+fn write_report(report: &ScanReport, format: Format, exclude_paths: &[PathBuf]) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     match format {
         Format::Json => {
-            serde_json::to_writer_pretty(&mut stdout, report)?;
+            #[derive(serde::Serialize)]
+            struct Report<'a> {
+                #[serde(flatten)]
+                scan: &'a ScanReport,
+                #[serde(
+                    skip_serializing_if = "<[PathBuf]>::is_empty",
+                    serialize_with = "upkeep_core::portable_path::paths"
+                )]
+                exclude_paths: &'a [PathBuf],
+            }
+            serde_json::to_writer_pretty(
+                &mut stdout,
+                &Report {
+                    scan: report,
+                    exclude_paths,
+                },
+            )?;
             writeln!(stdout)
         }
         Format::Human => {
@@ -469,6 +492,9 @@ fn write_report(report: &ScanReport, format: Format) -> io::Result<()> {
                 report.dependencies.len(),
                 report.manifests.len()
             )?;
+            for path in exclude_paths {
+                writeln!(stdout, "Excluded by configuration: {path:?}")?;
+            }
             for dependency in &report.dependencies {
                 writeln!(
                     stdout,

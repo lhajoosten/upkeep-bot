@@ -64,6 +64,7 @@ impl Workspace {
         let report = crate::walk_manifests(
             directory,
             root,
+            &[],
             |path| (path.ends_with("package.json") && self.selected(path)).then_some(()),
             |path, (), report| report.manifests.push(path),
         )
