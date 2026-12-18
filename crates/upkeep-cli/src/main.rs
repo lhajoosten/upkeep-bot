@@ -2,6 +2,7 @@
 mod advisories;
 mod azure;
 mod branch_handoff;
+mod cargo_workspace;
 mod delivery_files;
 mod feeds;
 mod foundry;
@@ -110,6 +111,8 @@ enum DeliveryCommand {
 
 #[derive(Subcommand)]
 enum LocalCommand {
+    #[command(flatten)]
+    Cargo(cargo_workspace::Command),
     /// Verify a trusted Dockerfile patch, runtime scans and risk policy offline.
     PrepareRuntime(runtime::Args),
     /// Collect public GitHub releases and changelog headings from approved sources.
@@ -265,6 +268,7 @@ fn run_planning(command: PlanningCommand, config: Option<PathBuf>) -> Result<(),
 
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
+        LocalCommand::Cargo(command) => cargo_workspace::run(command),
         LocalCommand::PrepareRuntime(args) => runtime::run(args),
         LocalCommand::CollectReleases(args) => release_evidence::run(args),
         LocalCommand::Prepare(args) => prepare::run(args, config),

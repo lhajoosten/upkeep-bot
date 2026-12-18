@@ -230,6 +230,7 @@ fn authorize_target(
             .map(|m| match m.declaration.ecosystem {
                 upkeep_core::Ecosystem::Python => "python",
                 upkeep_core::Ecosystem::Npm => "npm",
+                upkeep_core::Ecosystem::Cargo => "cargo",
             })
             .chain(report.runtime.then_some("dockerfile")),
     );

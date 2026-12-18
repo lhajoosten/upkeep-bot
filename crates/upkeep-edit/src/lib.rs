@@ -3,6 +3,8 @@ use std::ops::Range;
 use thiserror::Error;
 use upkeep_core::{Dependency, Ecosystem};
 
+mod cargo;
+pub use cargo::update_cargo_pin;
 mod dockerfile;
 pub use dockerfile::update_dockerfile;
 mod npm;
@@ -42,6 +44,7 @@ pub fn update_pin(
     let (span, replacement): (Range<usize>, String) = match dep.ecosystem {
         Ecosystem::Npm => npm::replacement(contents, dep, baseline, target)?,
         Ecosystem::Python => python::replacement(contents, dep, baseline, target)?,
+        Ecosystem::Cargo => return Err(EditError::Invalid),
     };
     let mut result = contents.to_owned();
     result.replace_range(span, &replacement);

@@ -183,6 +183,7 @@ pub(super) fn resolve(
         "-ec",
     ]);
     match ecosystem {
+        Ecosystem::Cargo => return Err(Failure::new(5, "use dedicated Cargo preparation")),
         Ecosystem::Npm => {
             create.arg("mkdir -p /tmp/cache && cp -R /seed/. /tmp/cache/ && exec npm install --offline --ignore-scripts --no-audit --no-fund --package-lock-only --cache /tmp/cache --no-update-notifier");
         }
@@ -380,6 +381,34 @@ pub(super) fn pnpm(
     execute(
         create,
         "isolated pnpm resolution failed; check the pinned image and offline seed",
+    )
+}
+
+/// Run Cargo resolution without executing build scripts or consumer source code.
+pub(super) fn cargo(
+    work: &Path,
+    cache: &Path,
+    image: &str,
+    lock: &Path,
+    selection: [&str; 4],
+) -> Result<(), Failure> {
+    let mut create = isolated(work, image, true)?;
+    create.args([
+        "--mount",
+        &mount(cache, "/seed", true)?,
+        "--mount",
+        &mount(lock, "/result.lock", false)?,
+        "--entrypoint",
+        "/bin/sh",
+        image,
+        "-ec",
+        include_str!("cargo_resolve.sh"),
+        "resolve",
+    ]);
+    create.args(selection);
+    execute(
+        create,
+        "isolated Cargo resolution failed; check the pinned image and offline seed",
     )
 }
 

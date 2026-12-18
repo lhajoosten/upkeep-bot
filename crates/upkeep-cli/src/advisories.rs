@@ -86,6 +86,7 @@ pub(super) enum Version {
     Python(PythonVersion),
     // npm build metadata identifies a distinct publication even with equal precedence.
     Npm(String),
+    Cargo(semver::Version),
 }
 pub(super) fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Failure> {
     if value.len() > 256
@@ -100,6 +101,7 @@ pub(super) fn version(ecosystem: Ecosystem, value: &str) -> Result<Version, Fail
     }
     let parsed = match ecosystem {
         Ecosystem::Python => value.parse().ok().map(Version::Python),
+        Ecosystem::Cargo => semver::Version::parse(value).ok().map(Version::Cargo),
         Ecosystem::Npm => node_semver::Version::parse(value).ok().map(|v| {
             let canonical = v.to_string();
             let core = canonical

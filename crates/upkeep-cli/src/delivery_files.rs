@@ -60,6 +60,14 @@ fn expected(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
         }
         return super::pnpm::delivery_paths(report, member);
     }
+    if let [member] = &report.updates[..]
+        && member.lockfile.ends_with("Cargo.lock")
+    {
+        for path in report.files.keys() {
+            relative(path)?;
+        }
+        return super::cargo_workspace::delivery_paths(report, member);
+    }
     registry_paths(report)
 }
 
@@ -73,6 +81,9 @@ fn registry_paths(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
         let (name, lock) = match member.declaration.ecosystem {
             upkeep_core::Ecosystem::Npm => ("package.json", "package-lock.json"),
             upkeep_core::Ecosystem::Python => ("pyproject.toml", "uv.lock"),
+            upkeep_core::Ecosystem::Cargo => {
+                return Err(Failure::new(5, "use dedicated Cargo delivery evidence"));
+            }
         };
         if manifest.file_name().and_then(|s| s.to_str()) != Some(name)
             || member.lockfile != manifest.with_file_name(lock)
@@ -164,6 +175,11 @@ fn verify_workspace(work: &Path, report: &Prepared) -> Result<(), Failure> {
         && member.lockfile.ends_with("pnpm-lock.yaml")
     {
         super::pnpm::verify_delivery(work, report, member)?;
+    }
+    if let [member] = &report.updates[..]
+        && member.lockfile.ends_with("Cargo.lock")
+    {
+        super::cargo_workspace::verify_delivery(work, report, member)?;
     }
     Ok(())
 }

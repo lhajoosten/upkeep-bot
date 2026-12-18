@@ -151,6 +151,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             .map(|m| match m.declaration.ecosystem {
                 upkeep_core::Ecosystem::Python => "python",
                 upkeep_core::Ecosystem::Npm => "npm",
+                upkeep_core::Ecosystem::Cargo => "cargo",
             }),
     );
     let observation = if publish && deferral.is_none() {

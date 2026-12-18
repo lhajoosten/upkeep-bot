@@ -519,6 +519,7 @@ fn report_members(projects: Projects<'_>) -> Vec<super::pr_context::Member> {
             let lockfile = c.dep.manifest.with_file_name(match c.dep.ecosystem {
                 Ecosystem::Npm => "package-lock.json",
                 Ecosystem::Python => "uv.lock",
+                Ecosystem::Cargo => "Cargo.lock",
             });
             super::pr_context::Member {
                 declaration: c.dep.clone(),
@@ -625,6 +626,7 @@ impl Change<'_> {
         let lockfile = self.dep.manifest.with_file_name(match self.dep.ecosystem {
             Ecosystem::Npm => "package-lock.json",
             Ecosystem::Python => "uv.lock",
+            Ecosystem::Cargo => "Cargo.lock",
         });
         let expected = before.verified_targets(&lockfile, self.dep, self.baseline, self.target)?;
         if !self
@@ -1126,6 +1128,7 @@ impl ResolverProject<'_> {
             provisional = match self.ecosystem {
                 Ecosystem::Npm => constrain_npm(&provisional, change.dep, change.target),
                 Ecosystem::Python => constrain_python(&provisional, change.dep, change.target),
+                Ecosystem::Cargo => Err(upkeep_edit::EditError::Invalid),
             }
             .map_err(|e| Failure::new(5, e.to_string()))?;
         }

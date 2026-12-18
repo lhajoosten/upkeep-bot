@@ -198,6 +198,7 @@ fn edit_seed_manifest(
     match (lock_only, dependency.ecosystem) {
         (true, Ecosystem::Python) => upkeep_edit::constrain_python(original, dependency, target),
         (true, Ecosystem::Npm) => upkeep_edit::constrain_npm(original, dependency, target),
+        (true, Ecosystem::Cargo) => Err(upkeep_edit::EditError::Invalid),
         (false, _) => upkeep_edit::update_pin(original, dependency, baseline, target),
     }
     .map_err(|error| Failure::new(5, error.to_string()))
