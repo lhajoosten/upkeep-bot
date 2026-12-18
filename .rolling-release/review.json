@@ -4,120 +4,30 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "da9d6a416480e476cfb7b039c3e04852f26b3c73",
-  "source": "c8c72164344ce6bc4ef210bddb6d4bb6480ea39e",
-  "previousVersion": "0.8.1",
+  "baseline": "e71ca1bbf961ff53ac71c1805f9b880cf5679ab3",
+  "source": "2f81d3f43c58cfd264683ed3188fe0c739015839",
+  "previousVersion": "0.9.0",
   "changes": [
     {
-      "number": 207,
-      "title": "chore(ci): pin Rolling Release workflows to v1.1.0",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 208,
-      "title": "chore(ci): pin Lint Gate v0.8.0 and report nesting and parameter counts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 211,
-      "title": "feat(github): centralize Upkeep monitoring and branch policy",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 217,
-      "title": "fix(github): inventory pnpm workspaces in scheduler",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 221,
-      "title": "feat(github): persist protected publication receipt state",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 222,
-      "title": "feat(discovery): support explicit path exclusions",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 224,
-      "title": "feat(github): schedule approved workflow draft publication",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 225,
-      "title": "feat(python): support PEP 735 dependency groups",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 227,
-      "title": "fix(github): classify redacted publisher failures",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 228,
-      "title": "feat(pnpm): cover standalone projects and workspace settings",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 229,
-      "title": "feat(github): schedule dependency drafts with private caches",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 231,
-      "title": "fix(github): enforce approved cache seed scope",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 233,
-      "title": "feat(github): seed approved nested Python projects",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 236,
-      "title": "fix(discovery): recognize local reusable workflow calls",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 237,
-      "title": "fix(registry): bound larger public npm packuments",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 240,
-      "title": "feat(github): seed approved public npm caches",
+      "number": 244,
+      "title": "feat(pnpm): schedule version-bound dependency drafts",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.9.0",
+  "version": "0.10.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "f882a10c965b0303f7bca8b671a0419382e32218cbbc784f0cf7512f32a07133"
+      "sha256": "2a71cc7ca875e9ac407f77e3ac59b26066e7f33161f3d1e173cd2ba0e6b7483d"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "9b52590c866c6dee4d9618163da3948887190871ea2d29b8fe869c61459cedbc"
+      "sha256": "23661caa158ea39a4bbc8ee5ad3e577437b477759c85a78ad0ae26e07d30aa0a"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "35fe97b0687a03dfb05bf7b52785eaf12c347e875a3ca24566ea0c79834158bf"
+      "sha256": "30243b6a8cf380d2797e3c1d0f225fbf74594dc3e1417140b19cebabdf378ec2"
     }
   ]
 }
