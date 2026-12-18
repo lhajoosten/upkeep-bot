@@ -42,6 +42,15 @@ def inventory():
 
 
 class WorkflowPublicationTests(unittest.TestCase):
+    def test_native_failure_categories_do_not_echo_arbitrary_diagnostics(self):
+        self.assertEqual(publisher.native_failure(b"error: GitHub write rejected (commit, HTTP 422)\n"), "github_write_commit_422")
+        self.assertEqual(publisher.native_failure(b"error: GitHub request returned HTTP 403\n"), "github_read_403")
+        self.assertEqual(publisher.native_failure(b"private consumer https://secret.invalid"), "native_command")
+        with self.assertRaises(publisher.PublicationFailure) as failure:
+            with publisher.stage("publication_token"):
+                raise publisher.GitHubRequestError(422)
+        self.assertEqual(failure.exception.category, "publication_token_http_422")
+
     def test_policy_requires_unique_exact_pin_and_valid_approval(self):
         def config(*pins):
             return json.dumps({"version": 1, "pins": pins})
