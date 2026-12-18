@@ -51,7 +51,7 @@ To rehearse the local producer with a real offline npm resolver, run `python3 sc
 
 ### Candidate selection
 
-`upkeep prepare-select --path CHECKOUT --plan REPORT --limit 10` emits deterministic JSON containing `total` eligible logical candidates and the bounded `candidates` list. The report can be a plan or a monitor report. Selection verifies completeness, Git revision, input hashes and configuration before choosing the highest proposed version of an individual dependency and one candidate per configured group. It refuses ambiguous proposals and leaves all resolution and patch verification to `upkeep prepare`. The Azure run producer uses the same selection logic while retaining its limit of ten candidates per fixed run.
+`upkeep prepare-select --path CHECKOUT --plan REPORT --limit 10` emits deterministic JSON containing `total` eligible logical candidates and the bounded `candidates` list. The report can be a plan or a monitor report. Pass a runner-owned `--approved` JSON selection to filter before applying the limit. `--seed-manifest` additionally produces a temporary constrained manifest for one approved Python declaration, preserving the actual consumer checkout. Selection verifies completeness, Git revision, input hashes and configuration before choosing the highest proposed version of an individual dependency and one candidate per configured group. It refuses ambiguous proposals and leaves all resolution and patch verification to `upkeep prepare`. The Azure run producer uses the same selection logic while retaining its limit of ten candidates per fixed run.
 
 ## Scheduled Azure producer
 
