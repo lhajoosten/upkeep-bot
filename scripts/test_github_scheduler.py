@@ -21,6 +21,7 @@ class SchedulerTests(unittest.TestCase):
             patch.object(scheduler, "checkout", side_effect=lambda *args: calls.append("checkout")),
             patch.object(scheduler, "revoke", side_effect=lambda *args: calls.append("revoke")),
             patch.object(scheduler, "check", side_effect=lambda _, __, cmd, ___: calls.append(cmd) or "complete"),
+            patch.object(scheduler, "pnpm_workspace_roots", return_value=[]),
         ):
             results = scheduler.run_consumer(repo, 7, 8, "key", "upkeep")
         mint.assert_called_once_with(7, "app", {"contents": "read"}, 42)
@@ -95,6 +96,54 @@ class SchedulerTests(unittest.TestCase):
         with patch.object(scheduler.subprocess, "run", side_effect=run):
             self.assertEqual(scheduler.check("upkeep", Path("/consumer"), "monitor", "42"),
                              "updates_available")
+
+    def test_workspace_discovery_only_finds_tracked_root_and_nested_definitions(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            consumer = Path(directory)
+            subprocess.run(["git", "init", "--quiet", directory], check=True)
+            nested = consumer / "apps" / "web app"
+            nested.mkdir(parents=True)
+            for root in (consumer, nested):
+                (root / "pnpm-workspace.yaml").write_text("packages: []\n")
+            ignored = consumer / "untracked"
+            ignored.mkdir()
+            (ignored / "pnpm-workspace.yaml").write_text("packages: []\n")
+            subprocess.run(["git", "-C", directory, "add", "pnpm-workspace.yaml", "apps"], check=True)
+            self.assertEqual(set(scheduler.pnpm_workspace_roots(consumer)), {consumer, nested})
+
+    def test_pnpm_status_accounts_for_all_workspaces(self):
+        from pathlib import Path
+        consumer = Path("/consumer")
+        roots = [consumer, consumer / "nested"]
+        with patch.object(scheduler, "pnpm_workspace_roots", return_value=roots):
+            for statuses, expected in ((["complete", "complete"], "complete"),
+                                       (["partial", "complete"], "partial"),
+                                       (["failed", "partial"], "failed")):
+                with self.subTest(statuses=statuses), patch.object(scheduler, "check", side_effect=statuses) as check:
+                    self.assertEqual(scheduler.check_pnpm_workspaces("upkeep", consumer, "42"), expected)
+                    self.assertEqual(check.call_count, 2)
+        with patch.object(scheduler, "pnpm_workspace_roots", return_value=[]):
+            self.assertIsNone(scheduler.check_pnpm_workspaces("upkeep", consumer, "42"))
+
+    def test_consumer_includes_dedicated_pnpm_inventory(self):
+        repo = {"id": 42, "private": True}
+        def verify_workspace(_, consumer, target):
+            self.assertTrue(consumer.is_dir())
+            self.assertEqual(target, "42")
+            return "partial"
+        with (
+            patch.object(scheduler, "jwt", return_value="app"),
+            patch.object(scheduler, "mint", return_value="token"),
+            patch.object(scheduler, "list_items", return_value=[{"id": 42}]),
+            patch.object(scheduler, "checkout", side_effect=lambda _, __, destination: destination.mkdir()),
+            patch.object(scheduler, "revoke"),
+            patch.object(scheduler, "check", return_value="complete"),
+            patch.object(scheduler, "check_pnpm_workspaces", side_effect=verify_workspace),
+        ):
+            results = scheduler.run_consumer(repo, 7, 8, "key", "upkeep")
+        self.assertEqual(results["pnpm-inventory"], "partial")
 
     def test_jwt_signature_is_valid(self):
         key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
