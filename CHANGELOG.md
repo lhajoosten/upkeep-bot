@@ -2,6 +2,27 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.9.0
+
+### ✨ Features
+
+- centralize Upkeep monitoring and branch policy ([#211](https://github.com/lhajoosten/upkeep-bot/pull/211)) by [@lhajoosten](https://github.com/lhajoosten)
+- persist protected publication receipt state ([#221](https://github.com/lhajoosten/upkeep-bot/pull/221)) by [@lhajoosten](https://github.com/lhajoosten)
+- support explicit path exclusions ([#222](https://github.com/lhajoosten/upkeep-bot/pull/222)) by [@lhajoosten](https://github.com/lhajoosten)
+- schedule approved workflow draft publication ([#224](https://github.com/lhajoosten/upkeep-bot/pull/224)) by [@lhajoosten](https://github.com/lhajoosten)
+- support PEP 735 dependency groups ([#225](https://github.com/lhajoosten/upkeep-bot/pull/225)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- inventory pnpm workspaces in scheduler ([#217](https://github.com/lhajoosten/upkeep-bot/pull/217)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- pin Rolling Release workflows to v1.1.0 ([#207](https://github.com/lhajoosten/upkeep-bot/pull/207)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin Lint Gate v0.8.0 and report nesting and parameter counts ([#208](https://github.com/lhajoosten/upkeep-bot/pull/208)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.8.1...v0.9.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.8.1...v0.9.0)
+
 ## v0.8.1
 
 ### 🐛 Fixes
