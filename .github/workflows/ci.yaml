@@ -16,7 +16,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: lhajoosten/rolling-release/.github/workflows/pr-title.yml@8fd6dd3415abab17e325693770e640edfa1b2268 # v1.0.0
+    uses: lhajoosten/rolling-release/.github/workflows/pr-title.yml@98d74f7baf4977d3275f63a4dea05804e6fe2d80 # v1.1.0
+    with:
+      app-id: ${{ vars.RELEASE_APP_ID }}
+    secrets:
+      app-private-key: ${{ secrets.ROLLING_RELEASE_PRIVATE_KEY }}
 
   complexity:
     permissions:
@@ -31,7 +35,7 @@ jobs:
       github.event.pull_request.base.ref == 'main' &&
       github.event.pull_request.head.ref == 'release/next' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@8fd6dd3415abab17e325693770e640edfa1b2268 # v1.0.0
+    uses: lhajoosten/rolling-release/.github/workflows/release-quality.yaml@98d74f7baf4977d3275f63a4dea05804e6fe2d80 # v1.1.0
     with:
       bot: ${{ vars.ROLLING_RELEASE_BOT || 'rolling-release-log[bot]' }}
       start-sha: ${{ vars.ROLLING_RELEASE_START_SHA }}
