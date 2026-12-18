@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from github_scheduler import SchedulerError, NoRedirect, checkout, discover_installation, installation_repositories, revoke
 from github_dependency_publisher import RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
+from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, validate_policy as validate_pnpm_policy
 from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, stage, write_json
 
@@ -31,7 +32,8 @@ def approved_policy(raw: str) -> dict:
         raise SchedulerError("Cache policy exceeds its limit.")
     policy = json.loads(raw)
     required = {"repository_id", "resolver_image", "candidate", "approved_base"}
-    if set(policy) not in (required, required | {"pnpm_workspace", "approved_manifests", "allow_public_registry"}):
+    workspace_fields = {"approved_manifests", "allow_public_registry"}
+    if set(policy) not in (required, required | workspace_fields | {"pnpm_workspace"}, required | workspace_fields | {"cargo_workspace"}):
         raise SchedulerError("Invalid cache policy.")
     if type(policy["repository_id"]) is not int or policy["repository_id"] <= 0:
         raise SchedulerError("Invalid cache consumer identity.")
@@ -43,19 +45,23 @@ def approved_policy(raw: str) -> dict:
     selection_args(candidate)
     if candidate["kind"] != "individual":
         raise SchedulerError("Cache builder requires one individual declaration.")
-    manifest_path(candidate["manifest"])
-    if "pnpm_workspace" in policy:
-        validate_pnpm_seed_policy(policy)
+    if "pnpm_workspace" in policy or "cargo_workspace" in policy:
+        validate_workspace_seed_policy(policy)
+    else:
+        manifest_path(candidate["manifest"])
     return policy
 
 
-def validate_pnpm_seed_policy(policy: dict) -> None:
-    validate_pnpm_policy(policy["pnpm_workspace"], policy["candidate"])
+def validate_workspace_seed_policy(policy: dict) -> None:
+    if "pnpm_workspace" in policy:
+        validate_pnpm_policy(policy["pnpm_workspace"], policy["candidate"])
+    else:
+        validate_cargo_policy(policy["cargo_workspace"], policy["candidate"])
     manifests = policy["approved_manifests"]
     if type(policy["allow_public_registry"]) is not bool:
-        raise SchedulerError("Invalid approved pnpm registry authorization.")
+        raise SchedulerError("Invalid approved workspace registry authorization.")
     if not isinstance(manifests, list) or not manifests or not all(isinstance(manifest, str) for manifest in manifests):
-        raise SchedulerError("Pnpm seed requires an explicit approved manifest scope.")
+        raise SchedulerError("Workspace seed requires an explicit approved manifest scope.")
 
 
 def manifest_path(raw: str) -> PurePosixPath:
@@ -254,6 +260,43 @@ def approved_pnpm_seed(runner: Runner, consumer: Path, policy: dict, workspace: 
     return cache
 
 
+def seed_cargo(resolver: str, project: CargoProject, root: Path, cache: Path, base: str) -> None:
+    project.stage(base, root)
+    cargo_home = root.parent / "cargo-home"
+    cargo_home.mkdir()
+    args = seed_container(root, cargo_home) + ["-e", "CARGO_HOME=/seed", "-e", "CARGO_TERM_COLOR=never",
+        "-e", "CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse", "--entrypoint", "/bin/sh", resolver, "-ec",
+        "actual=$(cd /tmp && cargo --version | cut -d' ' -f2); test -z \"$1\" || test \"$actual\" = \"$1\"; export RUSTUP_TOOLCHAIN=\"$actual\"; cd \"$2\"; shift 2; exec cargo \"$@\"",
+        "seed", project.toolchain or "", f"/project/{project.root}"]
+    dep = project.dependency
+    run_seed(args + ["update", "--package", f'{dep["name"]}@{dep["version"]}', "--precise", project.target])
+    run_seed([project.cli, "cargo-inventory", "--path", str(root), "--workspace", project.root or "."])
+    run_seed(args + ["fetch", "--locked"])
+    # Cargo installs registry archives and sparse index metadata. Source trees,
+    # lock files and machine-local cache bookkeeping are unnecessary for replay.
+    registry = cache / "registry"
+    registry.mkdir(parents=True)
+    for name in ("index", "cache"):
+        shutil.copytree(cargo_home / "registry" / name, registry / name, symlinks=True)
+    validate_cache(cache)
+
+
+def approved_cargo_seed(runner: Runner, consumer: Path, policy: dict, workspace: Path) -> Path:
+    with stage("cargo_candidate_selection"):
+        project = CargoProject.select(runner.upkeep, consumer, policy["cargo_workspace"], workspace,
+                                      policy["candidate"], policy["approved_manifests"])
+        if project is None:
+            raise SchedulerError("Approved Cargo candidate is no longer eligible.")
+    with stage("resolver_pull"):
+        resolver = pull(policy["resolver_image"])
+    cache = workspace / "cache"
+    with stage("seed_resolution"):
+        seed_cargo(resolver, project, workspace / "seed-project", cache, policy["approved_base"])
+    with stage("offline_preparation"):
+        run_seed(project.prepare_args(resolver, cache, policy["approved_base"], workspace / "candidate.patch"))
+    return cache
+
+
 def verify_no_anonymous_pull() -> None:
     repository = CACHE_REPOSITORY.removeprefix("ghcr.io/")
     query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:pull"})
@@ -331,13 +374,29 @@ def prepare_cache(runner: Runner, repo: dict, policy: dict, workspace: Path) -> 
             checkout(repo, token, consumer)
     finally:
         revoke(token)
+    return prepare_checked_out_cache(runner, repo, policy, workspace, consumer)
+
+
+def prepare_checked_out_cache(runner: Runner, repo: dict, policy: dict, workspace: Path, consumer: Path) -> Path:
     with stage("approved_project"):
         if current_revision(consumer) != policy["approved_base"]:
             raise SchedulerError("Approved consumer revision changed.")
         if "pnpm_workspace" in policy:
-            if repo["private"] and not policy["allow_public_registry"]:
-                raise SchedulerError("Private pnpm registry seeding is not approved.")
+            require_workspace_registry_approval(repo, policy)
             return approved_pnpm_seed(runner, consumer, policy, workspace)
+        if "cargo_workspace" in policy:
+            require_workspace_registry_approval(repo, policy)
+            return approved_cargo_seed(runner, consumer, policy, workspace)
+    return prepare_registry_cache(runner, repo, policy, workspace, consumer)
+
+
+def require_workspace_registry_approval(repo: dict, policy: dict) -> None:
+    if repo["private"] and not policy["allow_public_registry"]:
+        raise SchedulerError("Private workspace registry seeding is not approved.")
+
+
+def prepare_registry_cache(runner: Runner, repo: dict, policy: dict, workspace: Path, consumer: Path) -> Path:
+    with stage("approved_project"):
         candidate_manifest = manifest_path(policy["candidate"]["manifest"])
         project = project_directory(consumer, candidate_manifest)
         if repo["private"] and candidate_manifest.name == "package.json":

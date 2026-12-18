@@ -12,6 +12,8 @@ pub enum Ecosystem {
     Python,
     /// npm packages used by TypeScript and JavaScript projects.
     Npm,
+    /// Rust crates resolved by Cargo.
+    Cargo,
 }
 
 /// One static dependency declaration. No resolution or update eligibility is implied.

@@ -22,6 +22,7 @@ class SchedulerTests(unittest.TestCase):
             patch.object(scheduler, "revoke", side_effect=lambda *args: calls.append("revoke")),
             patch.object(scheduler, "check", side_effect=lambda _, __, cmd, ___, *rest: calls.append(cmd) or "complete"),
             patch.object(scheduler, "pnpm_workspace_roots", return_value=[]),
+            patch.object(scheduler, "check_cargo_workspaces", return_value=None),
         ):
             results = scheduler.run_consumer(repo, 7, 8, "key", "upkeep")
         mint.assert_called_once_with(7, "app", {"contents": "read"}, 42)
@@ -162,9 +163,29 @@ class SchedulerTests(unittest.TestCase):
             patch.object(scheduler, "revoke"),
             patch.object(scheduler, "check", return_value="complete"),
             patch.object(scheduler, "check_pnpm_workspaces", side_effect=verify_workspace),
+            patch.object(scheduler, "check_cargo_workspaces", return_value="complete"),
         ):
             results = scheduler.run_consumer(repo, 7, 8, "key", "upkeep")
         self.assertEqual(results["pnpm-inventory"], "partial")
+        self.assertEqual(results["cargo-inventory"], "complete")
+
+    def test_cargo_workspace_status_uses_repository_relative_roots(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            for name in ("", "nested", "ignored"):
+                root = repo / name
+                root.mkdir(exist_ok=True)
+                (root / "Cargo.lock").write_text("version = 4\n")
+            subprocess.run(["git", "-C", directory, "add", "."], check=True)
+            self.assertEqual(scheduler.workspace_roots(repo, ("Cargo.lock",)), [repo, repo / "ignored", repo / "nested"])
+            with patch.object(scheduler, "workspace_roots", return_value=[repo, repo / "ignored", repo / "nested"]):
+                with patch.object(scheduler.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 4)]) as check:
+                    self.assertEqual(scheduler.check_cargo_workspaces("upkeep", repo, (Path("ignored"),)), "partial")
+                    self.assertEqual(check.call_count, 2)
+                    self.assertEqual(check.call_args_list[1].args[0], ["upkeep", "cargo-inventory", "--path", str(repo), "--workspace", "nested"])
 
     def test_jwt_signature_is_valid(self):
         key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],

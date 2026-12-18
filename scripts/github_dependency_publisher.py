@@ -13,12 +13,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
+from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, validate_policy as validate_pnpm_policy
 from github_pin_publisher import (PublicationFailure, Runner, SHA, command_json, open_proposals,
                                   target_descriptor, write_json)
 
 IMAGE = re.compile(r"ghcr\.io/lhajoosten/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}")
-RESOLVER_IMAGE = re.compile(r"(?:ghcr\.io/(?:lhajoosten/[a-z0-9][a-z0-9._/-]*|astral-sh/uv)|docker\.io/library/node)@sha256:[0-9a-f]{64}")
+RESOLVER_IMAGE = re.compile(r"(?:ghcr\.io/(?:lhajoosten/[a-z0-9][a-z0-9._/-]*|astral-sh/uv)|docker\.io/library/(?:node|rust))@sha256:[0-9a-f]{64}")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -34,6 +35,7 @@ class Policy:
     approved_base: str | None = None
     approved_manifests: list[str] | None = None
     pnpm_workspace: str | None = None
+    cargo_workspace: str | None = None
 
     def validate(self) -> None:
         if type(self.repository_id) is not int or self.repository_id <= 0:
@@ -54,10 +56,19 @@ class Policy:
         if self.approved_base is not None and not SHA.fullmatch(self.approved_base):
             raise SchedulerError("Invalid approved consumer revision.")
         self.validate_manifest_scope()
+        self.validate_workspace_scope()
+
+    def validate_workspace_scope(self) -> None:
+        if self.pnpm_workspace is not None and self.cargo_workspace is not None:
+            raise SchedulerError("Select one workspace ecosystem per policy.")
         if self.pnpm_workspace is not None:
             validate_pnpm_policy(self.pnpm_workspace, self.candidate)
-            if self.approved_base is None or self.approved_manifests is None:
-                raise SchedulerError("Pnpm publication requires a reviewed base and manifest scope.")
+        elif self.cargo_workspace is not None:
+            validate_cargo_policy(self.cargo_workspace, self.candidate)
+        else:
+            return
+        if self.approved_base is None or self.approved_manifests is None:
+            raise SchedulerError("Workspace publication requires a reviewed base and manifest scope.")
 
     def validate_manifest_scope(self) -> None:
         if self.approved_manifests is not None:
@@ -212,10 +223,12 @@ def approved_manifest_scope(runner: Runner, consumer: Path, policy: Policy, conf
     return status == 0 and sorted(inventory["manifests"]) == sorted(policy.approved_manifests or [])
 
 
-def prepare_pnpm(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
+def prepare_workspace(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
                  reconcile_only: bool) -> str:
-    project = Project.select(runner.upkeep, consumer, policy.pnpm_workspace, workspace, policy.candidate,
-                             policy.approved_manifests)
+    if policy.pnpm_workspace is not None:
+        project = Project.select(runner.upkeep, consumer, policy.pnpm_workspace, workspace, policy.candidate, policy.approved_manifests)
+    else:
+        project = CargoProject.select(runner.upkeep, consumer, policy.cargo_workspace, workspace, policy.candidate, policy.approved_manifests)
     if project is None:
         return "capacity_deferred" if reconcile_only else "no_candidate"
     resolver = pull(policy.resolver_image)
@@ -229,8 +242,8 @@ def prepare_pnpm(runner: Runner, repo: dict, policy: Policy, workspace: Path, co
 
 def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
             reconcile_only: bool = False) -> str:
-    if policy.pnpm_workspace is not None:
-        return prepare_pnpm(runner, repo, policy, workspace, consumer, reconcile_only)
+    if policy.pnpm_workspace is not None or policy.cargo_workspace is not None:
+        return prepare_workspace(runner, repo, policy, workspace, consumer, reconcile_only)
     config_options, options = policy_options(policy, workspace)
     if repo.get("private") and not approved_manifest_scope(runner, consumer, policy, config_options):
         return "feed_review_required"

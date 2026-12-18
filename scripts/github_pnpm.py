@@ -3,37 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import stat
-import subprocess
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from github_scheduler import SchedulerError
+from github_workspace_inputs import VERSION, native, relative
 
 TOOLCHAINS = {"11.25.0", "12.14.0", "12.29.0"}
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-
-
-def relative(raw: str, root_allowed: bool = False) -> PurePosixPath:
-    if raw == "" and root_allowed:
-        return PurePosixPath()
-    path = PurePosixPath(raw)
-    if (path.is_absolute() or path.as_posix() != raw or "\\" in raw
-            or not path.parts or any(part.startswith(".") for part in path.parts)):
-        raise SchedulerError("Invalid approved pnpm input path.")
-    return path
-
-
-def native(args: list[str], limit: int = 32 * 1024 * 1024) -> bytes:
-    with tempfile.TemporaryFile() as output:
-        result = subprocess.run(args, stdout=output, stderr=subprocess.DEVNULL, timeout=180, check=False)
-        output.seek(0)
-        data = output.read(limit + 1)
-    if result.returncode or len(data) > limit:
-        raise SchedulerError("Approved pnpm native operation failed.")
-    return data
 
 
 def read_input(path: Path) -> bytes:

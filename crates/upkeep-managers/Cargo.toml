@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 ring.workspace = true
+semver.workspace = true
 upkeep-core.workspace = true
 pep508_rs.workspace = true
 node-semver.workspace = true

@@ -103,6 +103,11 @@ pub fn compare_versions(ecosystem: Ecosystem, left: &str, right: &str) -> Option
     match ecosystem {
         Ecosystem::Npm => compare::<NpmVersion>(left, right),
         Ecosystem::Python => compare::<PythonVersion>(left, right),
+        Ecosystem::Cargo => Some(
+            semver::Version::parse(left)
+                .ok()?
+                .cmp_precedence(&semver::Version::parse(right).ok()?),
+        ),
     }
 }
 
@@ -116,7 +121,7 @@ pub fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
     {
         return false;
     }
-    if planned.ecosystem == Ecosystem::Npm || candidate.requirement == planned.requirement {
+    if planned.ecosystem != Ecosystem::Python || candidate.requirement == planned.requirement {
         return true;
     }
     let parse = |dep: &Dependency| dep.requirement.parse::<pep508_rs::Requirement>().ok();

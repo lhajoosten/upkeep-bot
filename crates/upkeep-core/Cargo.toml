@@ -12,4 +12,5 @@ workspace = true
 [dependencies]
 serde.workspace = true
 node-semver.workspace = true
+semver.workspace = true
 pep508_rs.workspace = true

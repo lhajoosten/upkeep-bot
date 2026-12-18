@@ -73,7 +73,8 @@ Upkeep scans nested projects and mixed repositories. Dynamic Python declarations
 
 | Goal | Start here |
 | --- | --- |
-| Update a pnpm workspace | [Inspect subpackages and prepare an offline catalog or direct pin update](docs/pnpm.md) for Azure Repos draft delivery. |
+| Update a pnpm workspace | [Inspect subpackages and prepare an offline catalog or direct pin update](docs/pnpm.md). |
+| Update a Cargo workspace | [Inspect dependencies and prepare a verified Cargo lockfile or exact pin update](docs/cargo.md). |
 | Schedule checks across GitHub repositories | [Centralized report-only scheduler](docs/github-scheduling.md) |
 | Schedule checks in Azure Pipelines | [Report-only monitoring](docs/monitoring.md) and [scheduled preparation](docs/preparation.md#scheduled-azure-producer) |
 | Preview draft wording | [Render a title and body](docs/pr-context.md) from verified update data and a built-in or operator-supplied template. Default rendering runs offline. |

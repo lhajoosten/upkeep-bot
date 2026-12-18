@@ -199,6 +199,7 @@ fn manager_name(ecosystem: Ecosystem) -> &'static str {
     match ecosystem {
         Ecosystem::Python => "python",
         Ecosystem::Npm => "npm",
+        Ecosystem::Cargo => "cargo",
     }
 }
 
@@ -210,6 +211,7 @@ fn catalog_body(
 ) -> Result<Vec<u8>, Failure> {
     let key = match ecosystem {
         Ecosystem::Python => "pypi",
+        Ecosystem::Cargo => "crates-io",
         Ecosystem::Npm => "npm",
     };
     let catalog_key = if feed == "public" {
@@ -224,14 +226,20 @@ fn catalog_body(
     serde_json::to_vec(value).map_err(|_| Failure::new(4, "invalid registry catalog entry"))
 }
 
-fn releases(
+type RegistryInput = (Vec<u8>, Option<(String, Vec<u8>)>);
+fn registry_input(
     ecosystem: Ecosystem,
     name: &str,
     catalog: Option<&Catalog>,
     feed: &str,
     policy: &super::feeds::Feeds,
-    github: &upkeep_registry::github::Releases,
-) -> Result<Releases, Failure> {
+) -> Result<RegistryInput, Failure> {
+    if ecosystem == Ecosystem::Cargo {
+        return Err(Failure::new(
+            4,
+            "use the dedicated Cargo inventory and preparation commands",
+        ));
+    }
     let body = if let Some(catalog) = catalog {
         catalog_body(catalog, feed, ecosystem, name)?
     } else {
@@ -242,6 +250,18 @@ fn releases(
     } else {
         None
     };
+    Ok((body, evidence))
+}
+
+fn releases(
+    ecosystem: Ecosystem,
+    name: &str,
+    catalog: Option<&Catalog>,
+    feed: &str,
+    policy: &super::feeds::Feeds,
+    github: &upkeep_registry::github::Releases,
+) -> Result<Releases, Failure> {
+    let (body, evidence) = registry_input(ecosystem, name, catalog, feed, policy)?;
     match ecosystem {
         Ecosystem::Python => (if policy.python_simple(feed)? {
             pypi::parse_simple_releases(name, &body, false)
@@ -283,6 +303,7 @@ fn releases(
             Releases::Npm(releases, evidence)
         })
         .map_err(|e| Failure::new(4, e.to_string())),
+        Ecosystem::Cargo => Err(Failure::new(4, "use dedicated Cargo release inspection")),
     }
 }
 

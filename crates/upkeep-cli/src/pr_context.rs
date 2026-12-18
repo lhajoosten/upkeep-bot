@@ -277,6 +277,7 @@ fn ecosystem_name(ecosystem: upkeep_core::Ecosystem) -> &'static str {
     match ecosystem {
         upkeep_core::Ecosystem::Python => "Python",
         upkeep_core::Ecosystem::Npm => "npm",
+        upkeep_core::Ecosystem::Cargo => "cargo",
     }
 }
 

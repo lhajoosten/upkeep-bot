@@ -1,15 +1,15 @@
 # Architecture
 
-The CLI composes configuration validation and local Python and TypeScript/npm discovery. Core owns serializable dependency/report models; managers own traversal and ecosystem parsing.
+The CLI composes configuration validation and local Python and TypeScript/npm discovery. Core owns serializable dependency/report models; managers own traversal and ecosystem parsing, including dedicated Cargo workspace and pnpm inventories.
 
 | Crate | Responsibility |
 | --- | --- |
 | `upkeep-cli` | Commands, composition, output, and exit codes |
 | `upkeep-core` | Dependency models and domain rules, without I/O |
 | `upkeep-config` | Configuration schema, defaults, and validation |
-| `upkeep-managers` | Python and npm manifest discovery and parsing |
+| `upkeep-managers` | Python, npm and Cargo manifest discovery and parsing |
 | `upkeep-edit` | Minimal edits of verified declarations in memory |
-| `upkeep-registry` | Bounded registry reads, PyPI/npm release decoding and release-age evidence |
+| `upkeep-registry` | Bounded registry reads, PyPI/npm/crates.io release decoding and release-age evidence |
 
 Run `cargo tree --locked -p upkeep-cli -e normal --depth 1` to see the five libraries used directly by the Rust executable. Python scripts exercise mock Azure services and preparation fixtures, audit workflow pins and branch protection, and publish container images. Contributors need Python for those checks. The final image runs the compiled Rust binary without a Python interpreter.
 

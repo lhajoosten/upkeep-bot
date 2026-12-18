@@ -10,6 +10,8 @@ use std::{
 use thiserror::Error;
 use upkeep_core::{Diagnostic, DiagnosticCode, Ecosystem, ScanReport};
 
+mod cargo_inventory;
+pub use cargo_inventory::{CargoDependency, CargoError, CargoInventory, cargo_inventory};
 mod inventory;
 pub use inventory::{inventory, inventory_with_exclusions};
 mod npm;
@@ -345,6 +347,12 @@ fn parse_file(
             match ecosystem {
                 Ecosystem::Python => python::parse_manifest(&contents, &relative, report),
                 Ecosystem::Npm => npm::parse_manifest(&contents, &relative, report),
+                Ecosystem::Cargo => diagnostic(
+                    report,
+                    &relative,
+                    DiagnosticCode::Unsupported,
+                    "use dedicated Cargo inventory",
+                ),
             }
         }
         Err((code, message)) => diagnostic(report, &relative, code, message),

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 node-semver.workspace = true
+semver.workspace = true
 regex.workspace = true
 pep508_rs.workspace = true
 serde.workspace = true
