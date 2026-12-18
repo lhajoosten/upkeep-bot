@@ -34,8 +34,11 @@ fn load(path: &Path) -> Result<upkeep_managers::PnpmInventory, Failure> {
     upkeep_managers::pnpm_inventory(path).map_err(|error| Failure::new(4, error.to_string()))
 }
 
-pub(super) fn inventory(path: &Path) -> Result<(), Failure> {
+pub(super) fn inventory(path: &Path, preparation: bool) -> Result<(), Failure> {
     let report = load(path)?;
+    if preparation {
+        workspace::check_preparation(path, &report)?;
+    }
     serde_json::to_writer_pretty(io::stdout().lock(), &report)
         .map_err(|_| Failure::new(5, "cannot write pnpm inventory"))
 }

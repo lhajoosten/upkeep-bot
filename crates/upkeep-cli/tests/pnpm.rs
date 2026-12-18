@@ -62,3 +62,46 @@ fn updates_shared_versions_without_breaking_workspace_links()
     );
     Ok(())
 }
+
+#[test]
+fn preflight_rejects_unapproved_package_manager_lock_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = fixture();
+    let temp = tempfile::tempdir()?;
+    fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            let target = destination.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    copy_tree(&source, temp.path())?;
+    let check = |preparation| {
+        let mut command = cargo_bin_cmd!("upkeep");
+        command.current_dir(temp.path()).arg("pnpm-inventory");
+        if preparation {
+            command.arg("--preparation");
+        }
+        command.assert()
+    };
+    check(true).success();
+    let lock = temp.path().join("pnpm-lock.yaml");
+    let original = std::fs::read_to_string(&lock)?;
+    std::fs::write(
+        &lock,
+        original.replacen(
+            "resolution: {integrity:",
+            "resolution: {tarball: https://unapproved.invalid/archive.tgz, integrity:",
+            1,
+        ),
+    )?;
+    check(false).success();
+    check(true).code(5).stdout("");
+    Ok(())
+}

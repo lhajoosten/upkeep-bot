@@ -75,7 +75,32 @@ pub(super) fn valid_image_id(image: &str) -> bool {
         .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn isolated(work: &Path, image: &str, readonly: bool) -> Result<Command, Failure> {
+struct ResourceLimits {
+    memory: &'static str,
+    file_size: &'static str,
+    tmpfs: &'static str,
+}
+
+const DEFAULT_LIMITS: ResourceLimits = ResourceLimits {
+    memory: "512m",
+    file_size: "fsize=33554432:33554432",
+    tmpfs: "/tmp:rw,nosuid,nodev,size=256m",
+};
+
+// Full pnpm packuments plus a materialized frontend workspace can exceed the
+// default file and temporary filesystem bounds even for modest projects.
+const PNPM_LIMITS: ResourceLimits = ResourceLimits {
+    memory: "2g",
+    file_size: "fsize=134217728:134217728",
+    tmpfs: "/tmp:rw,nosuid,nodev,size=1g",
+};
+
+fn isolated(
+    work: &Path,
+    image: &str,
+    readonly: bool,
+    limits: ResourceLimits,
+) -> Result<Command, Failure> {
     let fail = |msg| Failure::new(5, msg);
     if !cfg!(target_os = "linux") {
         return Err(fail(
@@ -113,13 +138,15 @@ fn isolated(work: &Path, image: &str, readonly: bool) -> Result<Command, Failure
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--cpus=1",
-        "--memory=512m",
-        "--memory-swap=512m",
+        "--memory",
+        limits.memory,
+        "--memory-swap",
+        limits.memory,
         "--pids-limit=64",
         "--ulimit",
-        "fsize=33554432:33554432",
+        limits.file_size,
         "--tmpfs",
-        "/tmp:rw,nosuid,nodev,size=256m",
+        limits.tmpfs,
         "--workdir",
         "/work",
         "--env",
@@ -138,7 +165,7 @@ pub(super) fn resolve(
     npm_config: Option<&Path>,
     python_index: Option<&str>,
 ) -> Result<(), Failure> {
-    let mut create = isolated(work, image, false)?;
+    let mut create = isolated(work, image, false, DEFAULT_LIMITS)?;
     if let Some(config) = npm_config {
         create.args([
             "--mount",
@@ -176,7 +203,7 @@ pub(super) fn resolve(
 }
 
 pub(super) fn scan(work: &Path, image: &str, report: &Path) -> Result<(), Failure> {
-    let mut create = isolated(work, image, true)?;
+    let mut create = isolated(work, image, true, DEFAULT_LIMITS)?;
     create.args([
         "--mount",
         &mount(report, "/report.json", false)?,
@@ -329,8 +356,14 @@ fn stage_scanner_inputs(
 }
 
 /// Only the regenerated lock may leave the disposable filesystem.
-pub(super) fn pnpm(work: &Path, cache: &Path, image: &str, lock: &Path) -> Result<(), Failure> {
-    let mut create = isolated(work, image, true)?;
+pub(super) fn pnpm(
+    work: &Path,
+    cache: &Path,
+    image: &str,
+    lock: &Path,
+    version: &str,
+) -> Result<(), Failure> {
+    let mut create = isolated(work, image, true, PNPM_LIMITS)?;
     create.args([
         "--mount",
         &mount(cache, "/seed", true)?,
@@ -341,6 +374,8 @@ pub(super) fn pnpm(work: &Path, cache: &Path, image: &str, lock: &Path) -> Resul
         image,
         "-ec",
         include_str!("pnpm/resolve.sh"),
+        "resolve",
+        version,
     ]);
     execute(
         create,
