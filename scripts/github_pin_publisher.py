@@ -205,7 +205,10 @@ class Runner:
                 "UPKEEP_GITHUB_BOT_ID": str(self.bot_id),
             }
             _, report = command_json(args + ["--publish-github", str(authorization), "--persist-state"], env)
-            outcome = report["observation"]["outcome"]
+            observation = report["observation"]
+            outcome = observation["outcome"]
+            if outcome == "deferred" and observation.get("reason") in {"closed_review", "capacity"}:
+                return observation["reason"]
             if outcome not in {"created", "existing", "reconciled", "deferred"}:
                 raise SchedulerError("Unexpected GitHub draft publication outcome.")
             return outcome
@@ -220,8 +223,7 @@ class Runner:
             consumer = workspace / "checkout"
             token = self.token(repo["id"], {"contents": "read", "pull_requests": "read"})
             try:
-                if open_proposal(repo, token):
-                    return "capacity_deferred"
+                occupied = open_proposal(repo, token)
                 checkout(repo, token, consumer)
             finally:
                 revoke(token)
@@ -229,13 +231,26 @@ class Runner:
             status, inventory = command_json(args)
             if status == 4 or inventory["complete"] is not True:
                 return "partial"
-            for policy in approved:
-                pin = eligible_pin(inventory, policy)
-                if pin is not None:
-                    return self.publish_pin(repo, workspace, args, evidence(repo, inventory, policy, pin))
-            return "no_candidate"
+            return self.publish_approved(repo, workspace, args, approved, inventory, occupied)
 
-    def publish_pin(self, repo: dict, workspace: Path, args: list[str], data: dict) -> str:
+    def publish_approved(self, repo: dict, workspace: Path, args: list[str], approved: list[PinPolicy],
+                         inventory: dict, occupied: bool) -> str:
+        dismissed = False
+        for policy in approved:
+            pin = eligible_pin(inventory, policy)
+            if pin is None:
+                continue
+            outcome = self.publish_pin(repo, workspace, args, evidence(repo, inventory, policy, pin), occupied)
+            if outcome == "closed_review":
+                dismissed = True
+                continue
+            if outcome != "capacity":
+                return outcome
+        if occupied:
+            return "capacity_deferred"
+        return "closed_review" if dismissed else "no_candidate"
+
+    def publish_pin(self, repo: dict, workspace: Path, args: list[str], data: dict, occupied: bool = False) -> str:
         evidence_path = workspace / "evidence.json"
         write_json(evidence_path, data)
         args = args + ["--repository", repo["full_name"], "--evidence", str(evidence_path)]
@@ -252,6 +267,8 @@ class Runner:
             "target": target_descriptor(repo, self.app_id, self.bot_id),
             "evidence_sha256": preview["evidence_sha256"], "result_sha256": preview["result_sha256"],
         })
+        if occupied:
+            args = [*args, "--reconcile-only"]
         return self.publish(repo, args, authorization)
 
 

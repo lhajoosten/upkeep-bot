@@ -243,6 +243,34 @@ fn reserves_before_publication_and_persists_verified_review_as_fast_forward() {
     server.join().unwrap();
 }
 
+#[test]
+fn reconciliation_without_pending_state_performs_no_candidate_operations() {
+    let candidate = candidate();
+    let (remote, server) = serve(vec![rules(), absent()]);
+    let mut state =
+        State::load(&remote, &candidate, TITLE, BODY).unwrap_or_else(|e| panic!("{}", e.message));
+    let target = serde_json::from_value(json!({
+        "owner":"example","repository":"repo","repository_id":7,"bot_id":11,"branch":"main"
+    }))
+    .unwrap();
+    let draft = super::super::Draft {
+        candidate: &candidate,
+        target: &target,
+        source: &candidate.source,
+        base: "base",
+        title: TITLE,
+        body: BODY,
+        pin_input: None,
+        replay: true,
+        reconcile_only: true,
+    };
+    let result = draft
+        .reconcile_pending(&remote, &BTreeMap::new(), &mut state)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(result, json!({"outcome":"deferred", "reason":"capacity"}));
+    server.join().unwrap();
+}
+
 fn read_steps(document: &Document, head: &str, tree: &str) -> Vec<Exchange> {
     let raw = document
         .encode()

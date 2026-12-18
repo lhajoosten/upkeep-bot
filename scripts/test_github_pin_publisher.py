@@ -106,18 +106,38 @@ class WorkflowPublicationTests(unittest.TestCase):
         token.assert_called_once_with(7, 8, "key", 42, {"contents": "write", "pull_requests": "write", "workflows": "write"})
         revoke.assert_called_once_with("publication-token")
 
-    def test_active_upkeep_proposal_defers_without_checkout_or_write(self):
+    def test_active_proposal_only_allows_reconciliation(self):
         runner = publisher.Runner(8, 9, 7, "key", "upkeep")
+        repo = {"id": 42, "full_name": "owner/consumer", "default_branch": "main"}
         with (
             patch.object(publisher, "scoped_token", return_value="read-token") as token,
             patch.object(publisher, "open_proposal", return_value=True),
-            patch.object(publisher, "checkout") as checkout,
+            patch.object(publisher, "checkout"),
             patch.object(publisher, "revoke") as revoke,
+            patch.object(publisher, "command_json", return_value=(0, inventory())),
+            patch.object(publisher, "evidence", return_value={"approved": True}),
+            patch.object(publisher.Runner, "publish_pin", return_value="capacity") as publish,
         ):
-            self.assertEqual(runner.run_consumer({"id": 42, "full_name": "owner/consumer", "default_branch": "main"}, [policy()]), "capacity_deferred")
+            self.assertEqual(runner.run_consumer(repo, [policy()]), "capacity_deferred")
         token.assert_called_once_with(7, 8, "key", 42, {"contents": "read", "pull_requests": "read"})
-        checkout.assert_not_called()
+        self.assertTrue(publish.call_args.args[-1])
         revoke.assert_called_once_with("read-token")
+
+    def test_dismissed_policy_does_not_starve_later_update(self):
+        runner = publisher.Runner(8, 9, 7, "key", "upkeep")
+        repo = {"id": 42, "full_name": "owner/consumer", "default_branch": "main"}
+        with (
+            patch.object(publisher, "scoped_token", return_value="read-token"),
+            patch.object(publisher, "open_proposal", return_value=False),
+            patch.object(publisher, "checkout"),
+            patch.object(publisher, "revoke"),
+            patch.object(publisher, "command_json", return_value=(0, inventory())),
+            patch.object(publisher, "evidence", return_value={"approved": True}),
+            patch.object(publisher.Runner, "publish_pin", side_effect=["closed_review", "created"]) as publish,
+        ):
+            self.assertEqual(runner.run_consumer(repo, [policy(), policy()]), "created")
+        self.assertEqual(publish.call_count, 2)
+        self.assertFalse(publish.call_args.args[-1])
 
     def test_private_diagnostics_are_not_emitted_and_unenrolled_repos_are_counted(self):
         active = [
