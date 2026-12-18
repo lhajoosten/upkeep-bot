@@ -33,15 +33,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise SchedulerError("Unexpected GitHub API redirect.")
 
 
-def api(path: str, token: str, method: str = "GET", data: dict | None = None) -> Any:
+def api(path: str, token: str | None, method: str = "GET", data: dict | None = None) -> Any:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(
         API + path,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        headers=headers,
         method=method,
         data=json.dumps(data).encode() if data is not None else None,
     )

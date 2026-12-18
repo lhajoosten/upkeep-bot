@@ -24,4 +24,31 @@ The scheduler enumerates the App installation's repositories with a metadata-onl
 
 Upkeep performs offline scan, inventory and reusable workflow pin discovery for all enrolled consumers. It also runs dedicated pnpm inventory for tracked root and nested workspace definitions, reporting a repository as partial if any workspace has incomplete coverage. Public repositories additionally run online dependency monitoring. Private repositories need operator-reviewed feed routing before online monitoring is enabled. Exit code 4 contributes to the partial-coverage count. All consumer check results, Git diagnostics and registry diagnostics are suppressed. The public workflow log contains only aggregate counts, and the scheduler uploads no consumer artifacts. To inspect an individual repository's detailed report, use the local commands in [inspection](inspection.md) and [monitoring](monitoring.md).
 
-The report-only scheduler has no publication code. Preparation needs an approved resolver image and credential-free offline cache. Workflow pin publication requires explicit approval of the upstream repository tree. The native GitHub publisher supports protected publication receipt storage on the consumer's `upkeep/state` branch with `--persist-state`. Before enabling automatic drafts, implement the scheduled producer and private resolver cache retrieval, verify a hosted replay, and opt each intended target into publication. See [GitHub delivery](github-delivery.md), [workflow pin approvals](workflow-pins.md) and [branch recovery](branch-recovery.md).
+The report-only scheduler runs independently of scheduled publication. Ordinary dependency preparation needs an approved resolver image and credential-free offline cache. Before enabling automatic dependency drafts, implement the scheduled producer and private resolver cache retrieval, verify a hosted replay, and opt each intended target into publication. See [GitHub delivery](github-delivery.md), [workflow pin approvals](workflow-pins.md) and [branch recovery](branch-recovery.md).
+
+## Scheduled workflow draft publication
+
+The [workflow publisher](../.github/workflows/upkeep-publisher.yml) runs Monday at 06:23 UTC and can also be started manually on protected main. It builds the locked CLI from the reviewed provider revision before injecting GitHub App credentials. Enable the protected repository variable `UPKEEP_PIN_PUBLICATION_ENABLED` only after configuring the exact App bot user ID as `UPKEEP_BOT_ID` and reviewing the publication policies.
+
+Store explicit, operator-reviewed pin policies in the `UPKEEP_PIN_POLICIES` repository secret. Each policy binds the consumer repository ID and workflow file, the source repository and reusable workflow path, the current stable release and the approved immutable replacement release. Use the complete reviewed replacement Git tree, as required by [workflow pin approval](workflow-pins.md#full-repository-approval). Illustrative values:
+
+```json
+{
+  "version": 1,
+  "pins": [{
+    "repository_id": 123,
+    "consumer_file": ".github/workflows/ci.yml",
+    "source_repository": "example/provider",
+    "source_path": ".github/workflows/build.yml",
+    "current_version": "1.0.0",
+    "current_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target_version": "1.1.0",
+    "target_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "target_tree": "cccccccccccccccccccccccccccccccccccccccc"
+  }]
+}
+```
+
+The scheduler validates both published stable releases, verifies the approved target tree and source workflow blob, and recomputes the consumer preview at the current main checkout. It mints a single-repository write token only for the native publication command, including Workflows write permission for the workflow edit. Creation uses the protected `upkeep/state` history and retains the draft for human review. See [durable publication state](github-delivery.md#durable-publication-state).
+
+An open Upkeep proposal defers publication for that consumer; at most one approved pin is attempted per consumer per run. A changed pin no longer matches its configured current commit and is skipped. An incomplete workflow inventory blocks publication. The workflow evaluates all active installed repositories and emits aggregate outcome counts, including unenrolled repositories, without uploading artifacts. Disable the enablement variable to pause scheduled publication; the independent inventory scheduler remains operational.

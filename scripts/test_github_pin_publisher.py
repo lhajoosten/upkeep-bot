@@ -1,0 +1,146 @@
+"""Regression coverage for approved workflow draft publication."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import github_pin_publisher as publisher
+
+POLICY = {
+    "repository_id": 42,
+    "consumer_file": ".github/workflows/consumer.yml",
+    "source_repository": "owner/tool",
+    "source_path": ".github/workflows/ci.yml",
+    "current_version": "1.0.0",
+    "current_commit": "a" * 40,
+    "target_version": "1.1.0",
+    "target_commit": "b" * 40,
+    "target_tree": "c" * 40,
+}
+
+
+def policy():
+    return publisher.PinPolicy(**POLICY)
+
+
+def inventory():
+    return {
+        "complete": True, "base_revision": "d" * 40,
+        "files": {POLICY["consumer_file"]: {
+            "input_sha256": "e" * 64,
+            "pins": [{
+                "status": "pinned", "commit": POLICY["current_commit"],
+                "source": {"host": "github", "repository": POLICY["source_repository"],
+                           "path": POLICY["source_path"]},
+            }],
+        }},
+    }
+
+
+class WorkflowPublicationTests(unittest.TestCase):
+    def test_policy_requires_unique_exact_pin_and_valid_approval(self):
+        def config(*pins):
+            return json.dumps({"version": 1, "pins": pins})
+        self.assertEqual(publisher.policies(config(POLICY)), {42: [policy()]})
+        for invalid in (
+            {**POLICY, "target_tree": "not-a-tree"},
+            {**POLICY, "source_path": ".github/workflows/../secrets"},
+            {**POLICY, "current_version": "latest"},
+            {**POLICY, "repository_id": True},
+        ):
+            with self.assertRaises(publisher.SchedulerError):
+                publisher.policies(config(invalid))
+        with self.assertRaises(publisher.SchedulerError):
+            publisher.policies(config(POLICY, POLICY))
+
+    def test_unapproved_or_ambiguous_current_pins_are_skipped(self):
+        self.assertIsNotNone(publisher.eligible_pin(inventory(), policy()))
+        doc = inventory()
+        doc["files"][POLICY["consumer_file"]]["pins"][0]["commit"] = "f" * 40
+        self.assertIsNone(publisher.eligible_pin(doc, policy()))
+        doc = inventory()
+        doc["files"][POLICY["consumer_file"]]["pins"].append(
+            doc["files"][POLICY["consumer_file"]]["pins"][0])
+        self.assertIsNone(publisher.eligible_pin(doc, policy()))
+
+    def test_immutable_release_must_match_operator_approved_tree(self):
+        metadata = {"tag_name": "v1.1.0", "immutable": True, "draft": False, "prerelease": False}
+        resolved = {"sha": "b" * 40, "commit": {"tree": {"sha": "e" * 40}}}
+        with patch.object(publisher, "api", side_effect=[metadata, resolved]):
+            with self.assertRaises(publisher.SchedulerError):
+                publisher.release("owner/tool", "1.1.0", "b" * 40, "c" * 40)
+
+    def test_workflow_bytes_are_verified_without_executing_them(self):
+        raw = b"name: reviewed\n"
+        import base64
+        response = {
+            "type": "file", "path": POLICY["source_path"], "encoding": "base64",
+            "size": len(raw), "content": base64.b64encode(raw).decode(),
+            "sha": hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest(),
+        }
+        with patch.object(publisher, "api", return_value=response):
+            self.assertEqual(publisher.target_workflow_hash(policy()), hashlib.sha256(raw).hexdigest())
+        with patch.object(publisher, "api", return_value={**response, "sha": "f" * 40}):
+            with self.assertRaises(publisher.SchedulerError):
+                publisher.target_workflow_hash(policy())
+
+    def test_write_token_is_scoped_and_stateful_native_publisher_is_used(self):
+        runner = publisher.Runner(8, 9, 7, "key", "upkeep")
+        repo = {"id": 42}
+        def verify(args, env):
+            self.assertIn("--persist-state", args)
+            self.assertEqual(env["UPKEEP_GITHUB_REPOSITORY_ID"], "42")
+            self.assertEqual(env["UPKEEP_GITHUB_TARGET_REF"], "refs/heads/main")
+            self.assertEqual(env["UPKEEP_GITHUB_TOKEN"], "publication-token")
+            return 0, {"observation": {"outcome": "created"}}
+        with (
+            patch.object(publisher, "scoped_token", return_value="publication-token") as token,
+            patch.object(publisher, "command_json", side_effect=verify),
+            patch.object(publisher, "revoke") as revoke,
+        ):
+            self.assertEqual(runner.publish(repo, ["upkeep", "workflow-pins"], Path("/approval.json")), "created")
+        token.assert_called_once_with(7, 8, "key", 42, {"contents": "write", "pull_requests": "write", "workflows": "write"})
+        revoke.assert_called_once_with("publication-token")
+
+    def test_active_upkeep_proposal_defers_without_checkout_or_write(self):
+        runner = publisher.Runner(8, 9, 7, "key", "upkeep")
+        with (
+            patch.object(publisher, "scoped_token", return_value="read-token") as token,
+            patch.object(publisher, "open_proposal", return_value=True),
+            patch.object(publisher, "checkout") as checkout,
+            patch.object(publisher, "revoke") as revoke,
+        ):
+            self.assertEqual(runner.run_consumer({"id": 42, "full_name": "owner/consumer", "default_branch": "main"}, [policy()]), "capacity_deferred")
+        token.assert_called_once_with(7, 8, "key", 42, {"contents": "read", "pull_requests": "read"})
+        checkout.assert_not_called()
+        revoke.assert_called_once_with("read-token")
+
+    def test_private_diagnostics_are_not_emitted_and_unenrolled_repos_are_counted(self):
+        active = [
+            {"id": 42, "archived": False, "owner": {"login": "owner"}},
+            {"id": 43, "archived": False, "owner": {"login": "owner"}},
+        ]
+        output = io.StringIO()
+        with (
+            patch.dict(os.environ, {"UPKEEP_APP_ID": "8", "UPKEEP_BOT_ID": "9", "UPKEEP_OWNER": "owner",
+                                    "UPKEEP_BINARY": "upkeep", "UPKEEP_PRIVATE_KEY": "key",
+                                    "UPKEEP_PIN_POLICIES": json.dumps({"version": 1, "pins": [POLICY]})}),
+            patch.object(publisher, "discover_installation", return_value=7),
+            patch.object(publisher, "installation_repositories", return_value=active),
+            patch.object(publisher.Runner, "run_consumer", side_effect=publisher.SchedulerError("private diagnostic")),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(publisher.run(), 1)
+            self.assertNotIn("UPKEEP_PRIVATE_KEY", os.environ)
+            self.assertNotIn("UPKEEP_PIN_POLICIES", os.environ)
+        self.assertIn("Active repositories evaluated: 2", output.getvalue())
+        self.assertIn("workflow publication not_enrolled: 1", output.getvalue())
+        self.assertNotIn("private diagnostic", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
