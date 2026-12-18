@@ -116,3 +116,23 @@ fn python_pin_requires_a_matching_baseline_and_strict_pep440_upgrade() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn edits_dependency_group_owner_without_rewriting_includes() -> Result<(), EditError> {
+    let input = "[dependency-groups]\nTest_Tools=['widget==1.0'] # keep\nall=[{include-group='test-tools'}]\nother=['widget==1.0']";
+    let d = dep(
+        Ecosystem::Python,
+        "dependency-group:Test_Tools",
+        "widget==1.0",
+    );
+    assert_eq!(
+        update_pin(input, &d, "1.0", "2.0")?,
+        input.replacen("widget==1.0", "widget==2.0", 1)
+    );
+    let included = dep(Ecosystem::Python, "dependency-group:all", "widget==1.0");
+    assert_eq!(
+        update_pin(input, &included, "1.0", "2.0"),
+        Err(EditError::Stale)
+    );
+    Ok(())
+}

@@ -9,7 +9,9 @@ use upkeep_core::Dependency;
 
 #[derive(Deserialize)]
 struct Manifest {
-    project: Project,
+    project: Option<Project>,
+    #[serde(default, rename = "dependency-groups")]
+    dependency_groups: BTreeMap<String, Vec<toml::Spanned<toml::Value>>>,
 }
 #[derive(Deserialize)]
 struct Project {
@@ -20,12 +22,24 @@ struct Project {
 }
 fn declaration_span(contents: &str, dep: &Dependency) -> Result<Range<usize>, EditError> {
     let doc: Manifest = toml::from_str(contents).map_err(|_| EditError::Invalid)?;
+    if let Some(name) = dep.group.strip_prefix("dependency-group:") {
+        let group = doc.dependency_groups.get(name).ok_or(EditError::Stale)?;
+        let mut matches = group
+            .iter()
+            .filter(|r| r.get_ref().as_str() == Some(dep.requirement.as_str()));
+        let item = matches.next().ok_or(EditError::Stale)?;
+        if matches.next().is_some() {
+            return Err(EditError::Stale);
+        }
+        return Ok(item.span());
+    }
+    let project = doc.project.ok_or(EditError::Stale)?;
     let group = if dep.group == "project" {
-        &doc.project.dependencies
+        &project.dependencies
     } else {
         dep.group
             .strip_prefix("optional:")
-            .and_then(|name| doc.project.optional.get(name))
+            .and_then(|name| project.optional.get(name))
             .ok_or(EditError::Stale)?
     };
     let mut matches = group.iter().filter(|r| r.get_ref() == &dep.requirement);

@@ -16,6 +16,7 @@ mod npm;
 mod pnpm;
 pub use pnpm::{PnpmDependency, PnpmError, PnpmInventory, pnpm_inventory};
 mod python;
+mod python_groups;
 mod uv_inventory;
 pub mod workflow_pins;
 
