@@ -17,7 +17,7 @@ from github_pin_publisher import (PublicationFailure, Runner, SHA, command_json,
                                   target_descriptor, write_json)
 
 IMAGE = re.compile(r"ghcr\.io/lhajoosten/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}")
-RESOLVER_IMAGE = re.compile(r"ghcr\.io/(?:lhajoosten/[a-z0-9][a-z0-9._/-]*|astral-sh/uv)@sha256:[0-9a-f]{64}")
+RESOLVER_IMAGE = re.compile(r"(?:ghcr\.io/(?:lhajoosten/[a-z0-9][a-z0-9._/-]*|astral-sh/uv)|docker\.io/library/node)@sha256:[0-9a-f]{64}")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 

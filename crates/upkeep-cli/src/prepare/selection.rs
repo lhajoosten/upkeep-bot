@@ -25,7 +25,7 @@ pub(crate) struct SelectArgs {
     /// Runner-owned JSON selecting an exact individual or group before applying the limit.
     #[arg(long)]
     approved: Option<PathBuf>,
-    /// Include the temporary constrained Python manifest for a single approved candidate.
+    /// Include the temporary constrained registry manifest for a single approved candidate.
     #[arg(long, requires = "approved")]
     seed_manifest: bool,
 }
@@ -42,7 +42,7 @@ pub(crate) fn select_candidates(args: SelectArgs, config: Option<PathBuf>) -> Re
     let total = candidates.len();
     filter_selected(&mut candidates, args.approved.as_deref(), args.limit)?;
     let seed_manifest = if args.seed_manifest && !candidates.is_empty() {
-        Some(staged_python_manifest(&checkout, &plan, &candidates[0])?)
+        Some(staged_seed_manifest(&checkout, &plan, &candidates[0])?)
     } else {
         None
     };
@@ -143,7 +143,7 @@ impl ApprovedSelection {
     }
 }
 
-fn staged_python_manifest(
+fn staged_seed_manifest(
     checkout: &Path,
     plan: &Report,
     selection: &Selection<'_>,
@@ -155,14 +155,11 @@ fn staged_python_manifest(
         target,
     } = selection
     else {
-        return Err(fail(
-            "seed manifest requires one individual Python selection",
-        ));
+        return Err(fail("seed manifest requires one individual selection"));
     };
     let mut entries = plan.entries.iter().filter(|entry| {
         let dep = &entry.declaration;
-        dep.ecosystem == Ecosystem::Python
-            && dep.manifest == *manifest
+        dep.manifest == *manifest
             && dep.group == *group
             && dep.name == *package
             && entry.target.as_deref() == Some(*target)
@@ -171,14 +168,16 @@ fn staged_python_manifest(
     });
     let entry = entries
         .next()
-        .ok_or_else(|| fail("missing approved Python declaration"))?;
+        .ok_or_else(|| fail("missing approved declaration"))?;
     if entries.next().is_some() {
         return Err(fail("ambiguous seed manifest selection"));
     }
     let (target, baseline, lock_only) = super::eligible_change(entry, false)?;
     let (_, _, ecosystem) = super::project_kind(manifest)?;
-    if ecosystem != Ecosystem::Python {
-        return Err(fail("seed manifest requires one Python project"));
+    if ecosystem != entry.declaration.ecosystem {
+        return Err(fail(
+            "seed manifest ecosystem differs from the approved declaration",
+        ));
     }
     let root = Dir::open_ambient_dir(checkout, ambient_authority())
         .map_err(|_| fail("cannot open checkout"))?;
@@ -186,10 +185,20 @@ fn staged_python_manifest(
     if plan.input_sha256.get(*manifest) != Some(&crate::digest(&original)) {
         return Err(fail("selected input missing or stale"));
     }
-    if lock_only {
-        upkeep_edit::constrain_python(&original, &entry.declaration, target)
-    } else {
-        upkeep_edit::update_pin(&original, &entry.declaration, baseline, target)
+    edit_seed_manifest(&original, &entry.declaration, target, baseline, lock_only)
+}
+
+fn edit_seed_manifest(
+    original: &str,
+    dependency: &upkeep_core::Dependency,
+    target: &str,
+    baseline: &str,
+    lock_only: bool,
+) -> Result<String, Failure> {
+    match (lock_only, dependency.ecosystem) {
+        (true, Ecosystem::Python) => upkeep_edit::constrain_python(original, dependency, target),
+        (true, Ecosystem::Npm) => upkeep_edit::constrain_npm(original, dependency, target),
+        (false, _) => upkeep_edit::update_pin(original, dependency, baseline, target),
     }
     .map_err(|error| Failure::new(5, error.to_string()))
 }
@@ -367,7 +376,7 @@ mod tests {
                 package: "widget",
                 target: "2.0",
             };
-            let edited = staged_python_manifest(directory.path(), &plan, &selection)
+            let edited = staged_seed_manifest(directory.path(), &plan, &selection)
                 .map_err(|error| error.message)?;
             assert!(
                 edited.contains("widget==2.0") || edited.contains("widget ==2.0"),
@@ -376,6 +385,30 @@ mod tests {
             assert!(edited.contains("# keep"));
             assert_eq!(fs::read_to_string(directory.path().join(path))?, original);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn npm_seed_manifest_pins_the_approved_target_without_touching_siblings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = Path::new("package.json");
+        let original = r#"{"dependencies":{"widget":"1.0.0","other":"3.0.0"}}"#;
+        fs::write(directory.path().join(path), original)?;
+        let plan: Report = serde_json::from_value(
+            json!({"schema_version":1,"config_fingerprint":"","complete":true,
+            "input_sha256":{"package.json": crate::digest(original)}, "entries":[{"declaration":{"manifest":"package.json","group":"dependencies","name":"widget","ecosystem":"npm","requirement":"1.0.0","constraint":"1.0.0"},"action":"update_candidate","policy":"propose","target":"2.0.0","baseline":"1.0.0","footprint":"manifest_and_lockfile","matched_groups":[]}]}),
+        )?;
+        let selection = Selection::Individual {
+            manifest: path,
+            group: "dependencies",
+            package: "widget",
+            target: "2.0.0",
+        };
+        let edited = staged_seed_manifest(directory.path(), &plan, &selection)
+            .map_err(|error| error.message)?;
+        assert_eq!(edited, original.replace("1.0.0", "2.0.0"));
+        assert_eq!(fs::read_to_string(directory.path().join(path))?, original);
         Ok(())
     }
 
