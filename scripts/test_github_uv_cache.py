@@ -55,6 +55,25 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(cache.SchedulerError):
                 cache.validate_package_source(invalid)
 
+    def test_npm_cache_accepts_only_public_registry_lock_entries(self):
+        cache.validate_npm_source({"resolved": "https://registry.npmjs.org/widget/-/widget-1.0.0.tgz", "integrity": "sha512-x"})
+        for invalid in ({"resolved": "https://other.invalid/pkg.tgz", "integrity": "sha512-x"},
+                        {"resolved": "https://registry.npmjs.org@other.invalid/pkg.tgz", "integrity": "sha512-x"},
+                        {"resolved": "https://registry.npmjs.org/widget/-/widget-1.0.0.tgz"}):
+            with self.assertRaises(cache.SchedulerError):
+                cache.validate_npm_source(invalid)
+
+    def test_npm_seed_runs_both_lock_resolution_and_materialization_without_scripts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with (patch.object(cache, "run_seed") as run, patch.object(cache, "validate_npm_inputs")):
+                cache.seed_npm("sha256:" + "a" * 64, workspace, workspace)
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("--package-lock-only", run.call_args_list[0].args[0])
+            for call in run.call_args_list:
+                self.assertIn("--ignore-scripts", call.args[0])
+                self.assertIn("https://registry.npmjs.org", call.args[0])
+
     def test_cache_input_cannot_follow_a_symlink(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

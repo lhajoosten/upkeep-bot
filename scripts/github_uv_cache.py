@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed a private OCI cache for an explicitly reviewed public-PyPI candidate."""
+"""Seed a private OCI cache for one explicitly approved registry candidate."""
 from __future__ import annotations
 
 import json
@@ -21,6 +21,7 @@ from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, 
 
 CACHE_REPOSITORY = "ghcr.io/lhajoosten/upkeep-private-uv-cache"
 PYPI = "https://pypi.org/simple"
+NPM = "https://registry.npmjs.org"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -39,16 +40,16 @@ def approved_policy(raw: str) -> dict:
     candidate = policy["candidate"]
     selection_args(candidate)
     if candidate["kind"] != "individual":
-        raise SchedulerError("Cache builder requires one Python declaration.")
+        raise SchedulerError("Cache builder requires one individual declaration.")
     manifest_path(candidate["manifest"])
     return policy
 
 
 def manifest_path(raw: str) -> PurePosixPath:
     path = PurePosixPath(raw)
-    if (path.is_absolute() or path.name != "pyproject.toml" or path.as_posix() != raw
+    if (path.is_absolute() or path.name not in {"pyproject.toml", "package.json"} or path.as_posix() != raw
             or "\\" in raw or any(part.startswith(".") for part in path.parts)):
-        raise SchedulerError("Invalid approved Python manifest path.")
+        raise SchedulerError("Invalid approved registry manifest path.")
     return path
 
 
@@ -56,16 +57,23 @@ def project_directory(consumer: Path, manifest: PurePosixPath) -> Path:
     checkout = consumer.resolve(strict=True)
     directory = checkout.joinpath(*manifest.parent.parts)
     if directory.resolve(strict=True) != directory:
-        raise SchedulerError("Approved Python project directory must not follow symlinks.")
+        raise SchedulerError("Approved project directory must not follow symlinks.")
     return directory
 
 
-def bounded_toml(path: Path) -> dict:
+def bounded_file(path: Path) -> bytes:
     metadata = path.lstat()
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
-        raise SchedulerError("Cache input must be a bounded regular TOML file.")
+        raise SchedulerError("Cache input must be a bounded regular file.")
     with path.open("rb") as stream:
-        return tomllib.load(stream)
+        body = stream.read(1024 * 1024 + 1)
+    if len(body) > 1024 * 1024:
+        raise SchedulerError("Cache input exceeds its limit.")
+    return body
+
+
+def bounded_toml(path: Path) -> dict:
+    return tomllib.loads(bounded_file(path).decode("utf-8"))
 
 
 def validate_uv_settings(settings: dict) -> None:
@@ -81,12 +89,38 @@ def validate_uv_settings(settings: dict) -> None:
         raise SchedulerError("Invalid uv module root.")
 
 
-def validate_inputs(project: Path) -> None:
+def validate_python_inputs(project: Path) -> None:
     manifest = bounded_toml(project / "pyproject.toml")
     validate_uv_settings(manifest.get("tool", {}).get("uv", {}))
     lock = bounded_toml(project / "uv.lock")
     for package in lock["package"]:
         validate_package_source(package)
+
+
+def validate_npm_inputs(project: Path) -> None:
+    manifest = json.loads(bounded_file(project / "package.json"))
+    if not isinstance(manifest, dict):
+        raise SchedulerError("Invalid npm project manifest.")
+    lock = json.loads(bounded_file(project / "package-lock.json"))
+    if lock["lockfileVersion"] not in (2, 3) or "" not in lock["packages"]:
+        raise SchedulerError("Unsupported npm lockfile layout.")
+    for path, package in lock["packages"].items():
+        if path:
+            validate_npm_source(package)
+
+
+def validate_npm_source(package: dict) -> None:
+    url = urllib.parse.urlsplit(package["resolved"])
+    if (url.scheme != "https" or url.netloc != "registry.npmjs.org"
+            or not isinstance(package.get("integrity"), str) or package.get("link")):
+        raise SchedulerError("Cache inputs contain an unapproved npm package source.")
+
+
+def validate_inputs(project: Path, manifest_name: str = "pyproject.toml") -> None:
+    if manifest_name == "package.json":
+        validate_npm_inputs(project)
+    else:
+        validate_python_inputs(project)
 
 
 def validate_package_source(package: dict) -> None:
@@ -101,24 +135,52 @@ def validate_package_source(package: dict) -> None:
             raise SchedulerError("Cache inputs contain an unapproved artifact origin.")
 
 
+def seed_container(project: Path, cache: Path) -> list[str]:
+    return ["docker", "run", "--rm", "--platform", "linux/amd64", "--user", f"{os.getuid()}:{os.getgid()}",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--pids-limit", "64",
+            "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-v", f"{project}:/project", "-v", f"{cache}:/seed", "-w", "/project"]
+
+
+def run_seed(args: list[str]) -> None:
+    result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, check=False)
+    if result.returncode:
+        raise SchedulerError("Approved registry seed resolution failed.")
+
+
 def seed(resolver: str, consumer: Path, project: Path, cache: Path, candidate: dict, manifest: str) -> None:
     project.mkdir()
     cache.mkdir()
-    shutil.copyfile(consumer / "uv.lock", project / "uv.lock")
-    (project / "pyproject.toml").write_text(manifest, encoding="utf-8")
-    validate_inputs(project)
-    args = ["docker", "run", "--rm", "--platform", "linux/amd64", "--user", f"{os.getuid()}:{os.getgid()}",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-            "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--pids-limit", "64",
-            "-e", "HOME=/tmp", "-v", f"{project}:/project", "-v", f"{cache}:/seed", "-w", "/project",
-            "--entrypoint", "uv", resolver, "lock", "--no-build", "--no-config", "--no-python-downloads",
-            "--no-progress", "--cache-dir", "/seed", "--default-index", PYPI,
-            "--upgrade-package", candidate["package"] + "==" + candidate["target"]]
-    result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, check=False)
-    if result.returncode:
-        raise SchedulerError("Approved uv seed resolution failed.")
-    validate_inputs(project)
+    manifest_name = manifest_path(candidate["manifest"]).name
+    lock_name = "package-lock.json" if manifest_name == "package.json" else "uv.lock"
+    shutil.copyfile(consumer / lock_name, project / lock_name)
+    (project / manifest_name).write_text(manifest, encoding="utf-8")
+    validate_inputs(project, manifest_name)
+    if manifest_name == "package.json":
+        seed_npm(resolver, project, cache)
+    else:
+        seed_uv(resolver, project, cache, candidate)
+    validate_inputs(project, manifest_name)
     validate_cache(cache)
+
+
+def seed_uv(resolver: str, project: Path, cache: Path, candidate: dict) -> None:
+    args = seed_container(project, cache) + ["--entrypoint", "uv", resolver,
+            "lock", "--no-build", "--no-config", "--no-python-downloads", "--no-progress",
+            "--cache-dir", "/seed", "--default-index", PYPI,
+            "--upgrade-package", candidate["package"] + "==" + candidate["target"]]
+    run_seed(args)
+
+
+def seed_npm(resolver: str, project: Path, cache: Path) -> None:
+    args = seed_container(project, cache) + ["--entrypoint", "npm", resolver]
+    options = ["--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--cache", "/seed", "--registry", NPM]
+    run_seed(args + ["install", "--package-lock-only", *options])
+    validate_npm_inputs(project)
+    run_seed(args + ["ci", *options])
+    # Diagnostic npm logs are not resolver cache inputs.
+    if (cache / "_logs").is_dir():
+        shutil.rmtree(cache / "_logs")
 
 
 def verify_no_anonymous_pull() -> None:
@@ -169,14 +231,16 @@ def publish_cache(cache: Path, context: Path, run_id: str) -> str:
 
 
 def project_config(runner: Runner, consumer: Path, workspace: Path, manifest: str) -> Path:
-    tracked = subprocess.check_output(["git", "-C", str(consumer), "ls-files", "-z", "--", ":(glob)**/pyproject.toml", "pyproject.toml"],
+    filename = manifest_path(manifest).name
+    ecosystem = "npm" if filename == "package.json" else "python"
+    tracked = subprocess.check_output(["git", "-C", str(consumer), "ls-files", "-z", "--", f":(glob)**/{filename}", filename],
                                       stderr=subprocess.DEVNULL, timeout=30)
     if len(tracked) > 1024 * 1024:
-        raise SchedulerError("Python manifest listing exceeds its limit.")
+        raise SchedulerError("Registry manifest listing exceeds its limit.")
     manifests = {os.fsdecode(path) for path in tracked.split(b"\0") if path}
     if manifest not in manifests:
-        raise SchedulerError("Approved Python manifest is absent.")
-    configuration = {"version": 1, "managers": ["python"]}
+        raise SchedulerError("Approved registry manifest is absent.")
+    configuration = {"version": 1, "managers": [ecosystem]}
     if manifests - {manifest}:
         configuration["exclude_paths"] = sorted(manifests - {manifest})
     config = workspace / "config.json"
@@ -201,13 +265,15 @@ def prepare_cache(runner: Runner, repo: dict, policy: dict, workspace: Path) -> 
             raise SchedulerError("Approved consumer revision changed.")
         candidate_manifest = manifest_path(policy["candidate"]["manifest"])
         project = project_directory(consumer, candidate_manifest)
-        validate_inputs(project)
+        if repo["private"] and candidate_manifest.name == "package.json":
+            raise SchedulerError("Private npm cache seeding is not approved.")
+        validate_inputs(project, candidate_manifest.name)
         config = project_config(runner, consumer, workspace, candidate_manifest.as_posix())
     with stage("candidate_selection"):
         selected = select_plan(runner, repo, policy["candidate"], workspace, consumer,
                                ["--config", str(config)], [], seed_manifest=True)
         if selected is None or selected[1] != [policy["candidate"]] or not isinstance(selected[2], str):
-            raise SchedulerError("Approved Python candidate is no longer eligible.")
+            raise SchedulerError("Approved candidate is no longer eligible.")
     with stage("resolver_pull"):
         resolver = pull(policy["resolver_image"])
     cache = workspace / "cache"

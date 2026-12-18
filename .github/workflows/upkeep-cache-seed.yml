@@ -1,4 +1,4 @@
-name: Upkeep private UV cache seed
+name: Upkeep private resolver cache seed
 
 on:
   workflow_dispatch:
