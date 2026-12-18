@@ -110,8 +110,12 @@ class SchedulerTests(unittest.TestCase):
             ignored = consumer / "untracked"
             ignored.mkdir()
             (ignored / "pnpm-workspace.yaml").write_text("packages: []\n")
-            subprocess.run(["git", "-C", directory, "add", "pnpm-workspace.yaml", "apps"], check=True)
-            self.assertEqual(set(scheduler.pnpm_workspace_roots(consumer)), {consumer, nested})
+            standalone = consumer / "standalone"
+            standalone.mkdir()
+            (standalone / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+            (consumer / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+            subprocess.run(["git", "-C", directory, "add", "pnpm-workspace.yaml", "pnpm-lock.yaml", "apps", "standalone"], check=True)
+            self.assertEqual(set(scheduler.pnpm_workspace_roots(consumer)), {consumer, nested, standalone})
 
     def test_scan_reports_exclusions_and_pnpm_checks_skip_excluded_workspaces(self):
         from pathlib import Path

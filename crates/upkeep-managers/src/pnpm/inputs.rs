@@ -22,15 +22,72 @@ fn documents<'a, T: Deserialize<'a>>(text: &'a str) -> Result<Vec<T>> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Workspace {
+    #[serde(default)]
     packages: Vec<String>,
     catalog: Option<Map<String>>,
     #[serde(default)]
     pub catalogs: Map<Map<String>>,
+    #[serde(rename = "allowBuilds")]
+    _allow_builds: Option<Map<bool>>,
+    #[serde(rename = "engineStrict")]
+    _engine_strict: Option<bool>,
+    #[serde(rename = "saveExact")]
+    _save_exact: Option<bool>,
+    #[serde(rename = "minimumReleaseAgeExclude")]
+    _minimum_release_age_exclude: Option<Vec<String>>,
+    permissions: Option<Map<Permission>>,
+    skills: Option<Skills>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Permission {
+    #[serde(rename = "build")]
+    _build: Option<bool>,
+    #[serde(rename = "skills")]
+    _skills: Option<SkillPermission>,
+}
+
+impl Permission {
+    fn valid(&self) -> bool {
+        self._skills.as_ref().is_none_or(|skill| match skill {
+            SkillPermission::All(true | false) => true,
+            SkillPermission::Selected(names) => names.iter().all(|name| literal(name)),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SkillPermission {
+    All(bool),
+    Selected(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Skills {
+    #[serde(rename = "dirs")]
+    _dirs: Option<Vec<String>>,
 }
 
 impl Workspace {
+    pub fn standalone() -> Self {
+        Self {
+            packages: Vec::new(),
+            catalog: None,
+            catalogs: Map::new(),
+            _allow_builds: None,
+            _engine_strict: None,
+            _save_exact: None,
+            _minimum_release_age_exclude: None,
+            permissions: None,
+            skills: None,
+        }
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         let docs = documents::<Self>(text).map_err(|_| PnpmError::Workspace)?;
         let [mut workspace]: [Self; 1] = docs.try_into().map_err(|_| PnpmError::Workspace)?;
@@ -42,12 +99,15 @@ impl Workspace {
         {
             return Err(PnpmError::Workspace);
         }
-        if workspace.packages.is_empty()
-            || workspace.packages.len() > 128
+        if workspace.packages.len() > 128
             || !workspace
                 .packages
                 .iter()
                 .all(|pattern| valid_pattern(pattern))
+            || !workspace
+                .permissions
+                .as_ref()
+                .is_none_or(|permissions| permissions.values().all(Permission::valid))
             || !workspace.catalogs.iter().all(|(key, entries)| {
                 literal(key)
                     && entries
@@ -60,7 +120,15 @@ impl Workspace {
         Ok(workspace)
     }
 
+    pub fn permits_preparation(&self) -> bool {
+        // Skill linking can modify arbitrary workspace directories independently of scripts.
+        self.permissions.is_none() && self.skills.is_none()
+    }
+
     pub fn discover(&self, root: PathBuf, directory: &Dir) -> Result<Vec<String>> {
+        if self.packages.iter().all(|pattern| pattern == ".") {
+            return Ok(vec!["package.json".into()]);
+        }
         let report = crate::walk_manifests(
             directory,
             root,
@@ -121,6 +189,9 @@ fn literal(s: &str) -> bool {
 
 fn valid_pattern(pattern: &str) -> bool {
     let pattern = pattern.strip_prefix('!').unwrap_or(pattern);
+    if pattern == "." {
+        return true;
+    }
     pattern.len() <= 512
         && pattern.split('/').filter(|p| *p == "**").count() <= 1
         && pattern
@@ -283,18 +354,32 @@ impl Lock {
         {
             return Err(PnpmError::Lock);
         }
-        let mut parts = snapshot.split('(');
-        let version = parts.next().ok_or(PnpmError::Lock)?;
+        let split = snapshot.find('(').unwrap_or(snapshot.len());
+        let (version, suffix) = snapshot.split_at(split);
         self.registry_package(name, version)?;
-        // Support flat peer suffixes, rejecting opaque redirects and patched identities.
-        for part in parts {
-            let (peer, version) = part
-                .strip_suffix(')')
-                .and_then(|id| id.rsplit_once('@'))
-                .ok_or(PnpmError::Lock)?;
-            self.registry_package(peer, version)?;
+        if !self.validate_peers(suffix, 0)?.is_empty() {
+            return Err(PnpmError::Lock);
         }
         Ok(version)
+    }
+
+    // Nested peer contexts retain the exact outer snapshot identity. Validate
+    // every named registry package and reject opaque or unbalanced suffixes.
+    fn validate_peers<'a>(&self, mut suffix: &'a str, depth: u8) -> Result<&'a str> {
+        while let Some(peer) = suffix.strip_prefix('(') {
+            if depth >= 32 {
+                return Err(PnpmError::Lock);
+            }
+            let end = peer.find(['(', ')']).ok_or(PnpmError::Lock)?;
+            let (identity, nested) = peer.split_at(end);
+            let (name, version) = identity.rsplit_once('@').ok_or(PnpmError::Lock)?;
+            self.registry_package(name, version)?;
+            suffix = self
+                .validate_peers(nested, depth + 1)?
+                .strip_prefix(')')
+                .ok_or(PnpmError::Lock)?;
+        }
+        Ok(suffix)
     }
 
     fn registry_package(&self, name: &str, version: &str) -> Result<()> {

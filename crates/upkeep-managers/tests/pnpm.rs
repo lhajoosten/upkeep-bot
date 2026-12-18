@@ -229,6 +229,14 @@ fn peer_suffixes_require_matching_packages_and_snapshot_identity() {
         pnpm_inventory(dir.path()).unwrap().dependencies[4].version,
         "1.1.0"
     );
+    let nested = peer.replace("(helper@2.0.0)", "(helper@2.0.0(utility@1.1.0))");
+    fs::write(&path, &nested).unwrap();
+    assert_eq!(
+        pnpm_inventory(dir.path()).unwrap().dependencies[4].version,
+        "1.1.0"
+    );
+    fs::write(&path, nested.replace("utility@1.1.0))", "utility@1.9.9))")).unwrap();
+    assert_eq!(pnpm_inventory(dir.path()).unwrap_err(), PnpmError::Lock);
     for invalid in ["(helper@2.0.1)", "(file:outside)", "(helper@2.0.0"] {
         fs::write(&path, peer.replace("(helper@2.0.0)", invalid)).unwrap();
         assert_eq!(pnpm_inventory(dir.path()).unwrap_err(), PnpmError::Lock);
@@ -245,4 +253,80 @@ fn required_files_are_bounded_and_missing_members_fail_closed() {
         pnpm_inventory(dir.path()).unwrap_err(),
         PnpmError::Discovery
     );
+}
+
+#[test]
+fn standalone_pnpm_requires_one_root_importer_without_competing_lockfiles() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"dependencies":{"utility":"1.1.0"}}"#,
+    )
+    .unwrap();
+    let lock = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utility: {specifier: 1.1.0, version: 1.1.0}\npackages:\n  utility@1.1.0: {resolution: {integrity: sha512-YQ==}}\nsnapshots:\n  utility@1.1.0: {}\n";
+    fs::write(dir.path().join("pnpm-lock.yaml"), lock).unwrap();
+    let report = pnpm_inventory(dir.path()).unwrap();
+    assert_eq!(report.manifests, ["package.json"]);
+    assert_eq!(report.input_sha256.len(), 2);
+    assert_eq!(report.dependencies[0].version, "1.1.0");
+    fs::write(dir.path().join("package-lock.json"), "{}").unwrap();
+    assert_eq!(pnpm_inventory(dir.path()).unwrap_err(), PnpmError::Lock);
+    fs::remove_file(dir.path().join("package-lock.json")).unwrap();
+    fs::write(
+        dir.path().join("pnpm-lock.yaml"),
+        lock.replace("packages:", "  nested: {}\npackages:"),
+    )
+    .unwrap();
+    assert_eq!(pnpm_inventory(dir.path()).unwrap_err(), PnpmError::Lock);
+}
+
+#[test]
+fn workspace_settings_preserve_inventory_and_restrict_skill_linking_preparation() {
+    let dir = fixture();
+    let settings = "engineStrict: true\nsaveExact: true\nallowBuilds:\n  esbuild: false\nminimumReleaseAgeExclude:\n  - utility@1.1.0\n";
+    fs::write(
+        dir.path().join("pnpm-workspace.yaml"),
+        format!("{WORKSPACE}\n{settings}"),
+    )
+    .unwrap();
+    assert_eq!(pnpm_inventory(dir.path()).unwrap().dependencies.len(), 5);
+    upkeep_managers::pnpm_preparation_workspace(&format!("{WORKSPACE}\n{settings}")).unwrap();
+    let skills =
+        "permissions:\n  utility:\n    skills: [guide]\nskills:\n  dirs: [.agents/skills]\n";
+    let text = format!("{WORKSPACE}\n{settings}{skills}");
+    fs::write(dir.path().join("pnpm-workspace.yaml"), &text).unwrap();
+    assert_eq!(pnpm_inventory(dir.path()).unwrap().dependencies.len(), 5);
+    assert_eq!(
+        upkeep_managers::pnpm_preparation_workspace(&text),
+        Err(PnpmError::Workspace)
+    );
+    let invalid = format!("{WORKSPACE}\noverrides: {{utility: 2.0.0}}");
+    fs::write(dir.path().join("pnpm-workspace.yaml"), invalid).unwrap();
+    assert_eq!(
+        pnpm_inventory(dir.path()).unwrap_err(),
+        PnpmError::Workspace
+    );
+}
+
+#[test]
+fn dot_or_omitted_packages_are_root_only() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("package.json"), "{}").unwrap();
+    fs::write(
+        dir.path().join("pnpm-lock.yaml"),
+        "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("unrelated")).unwrap();
+    fs::write(dir.path().join("unrelated/package.json"), "invalid").unwrap();
+    for workspace in [
+        "packages: ['.']\nengineStrict: true",
+        "allowBuilds: {esbuild: false}",
+    ] {
+        fs::write(dir.path().join("pnpm-workspace.yaml"), workspace).unwrap();
+        assert_eq!(
+            pnpm_inventory(dir.path()).unwrap().manifests,
+            ["package.json"]
+        );
+    }
 }

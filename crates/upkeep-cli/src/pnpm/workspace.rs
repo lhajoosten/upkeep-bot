@@ -73,7 +73,8 @@ impl Prepare {
         let inventory = load(checkout)?;
         let bytes = serde_json::to_vec_pretty(&inventory)
             .map_err(|_| fail("cannot serialize inventory"))?;
-        if inventory.input_sha256.len() > 512
+        if !inventory.input_sha256.contains_key(WORKSPACE)
+            || inventory.input_sha256.len() > 512
             || bytes != pr_context::read(&self.inventory, 32 * 1024 * 1024)?
         {
             return Err(fail(
@@ -199,6 +200,11 @@ fn stage(report: &Prepared, checkout: &Path, scratch: &Path) -> Result<(), Failu
         let data = delivery_files::base_blob(checkout, report, path, &mut total)?;
         if path.ends_with("package.json") {
             check_manifest(path, &data)?;
+        } else if path == Path::new(WORKSPACE) {
+            let text =
+                std::str::from_utf8(&data).map_err(|_| fail("invalid workspace encoding"))?;
+            upkeep_managers::pnpm_preparation_workspace(text)
+                .map_err(|_| fail("unsupported pnpm workspace preparation settings"))?;
         }
         for side in ["a", "b"] {
             let file = scratch.join(side).join(path);

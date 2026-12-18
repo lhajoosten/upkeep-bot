@@ -214,29 +214,36 @@ def check(upkeep: str, consumer: Path, command: str, target: str,
 
 
 def pnpm_workspace_roots(consumer: Path) -> list[Path]:
-    """Find committed workspace definitions without walking untrusted directories."""
+    """Find committed pnpm roots without walking untrusted directories."""
     result = subprocess.run(
         ["git", "-C", str(consumer), "ls-files", "-z", "--",
-         "pnpm-workspace.yaml", ":(glob)**/pnpm-workspace.yaml"],
+         "pnpm-workspace.yaml", ":(glob)**/pnpm-workspace.yaml",
+         "pnpm-lock.yaml", ":(glob)**/pnpm-lock.yaml"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         timeout=30,
         check=False,
     )
     if result.returncode or len(result.stdout) > MAX_RESPONSE:
-        raise SchedulerError("Could not enumerate pnpm workspace definitions.")
-    roots = [consumer / Path(os.fsdecode(path)).parent for path in result.stdout.split(b"\0") if path]
+        raise SchedulerError("Could not enumerate pnpm roots.")
+    roots = sorted({consumer / Path(os.fsdecode(path)).parent for path in result.stdout.split(b"\0") if path})
     if len(roots) > 128:
         raise SchedulerError("pnpm workspace count exceeded its limit.")
     return roots
+
+
+def pnpm_root_excluded(root: Path, consumer: Path, exclude_paths: tuple[Path, ...]) -> bool:
+    relative = root.relative_to(consumer)
+    inputs = {relative / name for name in ("pnpm-workspace.yaml", "pnpm-lock.yaml", "package.json")
+              if os.path.lexists(root / name)}
+    return any(relative.is_relative_to(path) or path in inputs for path in exclude_paths)
 
 
 def check_pnpm_workspaces(upkeep: str, consumer: Path, target: str,
                           exclude_paths: tuple[Path, ...] = ()) -> str | None:
     roots = [
         root for root in pnpm_workspace_roots(consumer)
-        if not any((root / "pnpm-workspace.yaml").relative_to(consumer).is_relative_to(path)
-                   for path in exclude_paths)
+        if not pnpm_root_excluded(root, consumer, exclude_paths)
     ]
     if not roots:
         return None
