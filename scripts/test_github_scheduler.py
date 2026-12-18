@@ -1,0 +1,111 @@
+"""Exercise scheduler permission, privacy and isolation behavior."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import github_scheduler as scheduler
+
+
+class SchedulerTests(unittest.TestCase):
+    def test_private_consumer_skips_online_monitor_and_revokes_before_scan(self):
+        repo = {"id": 42, "private": True}
+        calls = []
+        with (
+            patch.object(scheduler, "jwt", return_value="app"),
+            patch.object(scheduler, "mint", return_value="single-repo-token") as mint,
+            patch.object(scheduler, "list_items", return_value=[{"id": 42}]),
+            patch.object(scheduler, "checkout", side_effect=lambda *args: calls.append("checkout")),
+            patch.object(scheduler, "revoke", side_effect=lambda *args: calls.append("revoke")),
+            patch.object(scheduler, "check", side_effect=lambda _, __, cmd: calls.append(cmd) or "complete"),
+        ):
+            results = scheduler.run_consumer(repo, 7, 8, "key", "upkeep")
+        mint.assert_called_once_with(7, "app", {"contents": "read"}, 42)
+        self.assertEqual(calls, ["checkout", "revoke", "scan", "inventory", "workflow-pins"])
+        self.assertEqual(set(results), {"scan", "inventory", "workflow-pins"})
+
+    def test_rejects_wider_token_before_checkout(self):
+        with (
+            patch.object(scheduler, "jwt", return_value="app"),
+            patch.object(scheduler, "mint", return_value="token"),
+            patch.object(scheduler, "list_items", return_value=[{"id": 2}, {"id": 3}]),
+            patch.object(scheduler, "checkout") as checkout,
+            patch.object(scheduler, "revoke") as revoke,
+        ):
+            with self.assertRaises(scheduler.SchedulerError):
+                scheduler.run_consumer({"id": 2, "private": False}, 7, 8, "key", "upkeep")
+        revoke.assert_called_once_with("token")
+        checkout.assert_not_called()
+
+    def test_unexpected_token_permissions_are_revoked(self):
+        with (
+            patch.object(scheduler, "api", return_value={"token": "token", "permissions": {"contents": "write"}}),
+            patch.object(scheduler, "revoke") as revoke,
+        ):
+            with self.assertRaises(scheduler.SchedulerError):
+                scheduler.mint(7, "app", {"contents": "read"}, 2)
+        revoke.assert_called_once_with("token")
+
+    def test_checkout_failure_revokes_token(self):
+        with (
+            patch.object(scheduler, "jwt", return_value="app"),
+            patch.object(scheduler, "mint", return_value="token"),
+            patch.object(scheduler, "list_items", return_value=[{"id": 2}]),
+            patch.object(scheduler, "checkout", side_effect=scheduler.SchedulerError("failed")),
+            patch.object(scheduler, "revoke") as revoke,
+            patch.object(scheduler, "check") as check,
+        ):
+            with self.assertRaises(scheduler.SchedulerError):
+                scheduler.run_consumer({"id": 2, "private": False}, 7, 8, "key", "upkeep")
+        revoke.assert_called_once_with("token")
+        check.assert_not_called()
+
+    def test_public_summary_omits_private_repository_names_and_errors(self):
+        repos = [
+            {"id": 1, "private": True, "archived": False, "owner": {"login": "owner"}, "full_name": "owner/private-name"},
+            {"id": 2, "private": False, "archived": False, "owner": {"login": "owner"}, "full_name": "owner/public"},
+        ]
+        output = io.StringIO()
+        with (
+            patch.dict(os.environ, {"UPKEEP_APP_ID": "8", "UPKEEP_OWNER": "owner", "UPKEEP_BINARY": "upkeep", "UPKEEP_PRIVATE_KEY": "key"}),
+            patch.object(scheduler, "jwt", return_value="jwt"),
+            patch.object(scheduler, "api", return_value={"id": 8, "owner": {"login": "owner"}}),
+            patch.object(scheduler, "list_items", return_value=[{"id": 7, "account": {"login": "owner"}}]),
+            patch.object(scheduler, "installation_repositories", return_value=repos),
+            patch.object(scheduler, "run_consumer", side_effect=[
+                scheduler.SchedulerError("private-name secret diagnostic"), {"monitor": "updates_available"}]),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(scheduler.main(), 1)
+            self.assertNotIn("UPKEEP_PRIVATE_KEY", os.environ)
+        self.assertNotIn("private-name", output.getvalue())
+        self.assertNotIn("secret diagnostic", output.getvalue())
+        self.assertIn("monitor updates_available: 1", output.getvalue())
+        self.assertIn("consumer failed: 1", output.getvalue())
+
+    def test_jwt_signature_is_valid(self):
+        key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
+                                      stderr=subprocess.DEVNULL).decode()
+        token = scheduler.jwt(42, key)
+        header, claims, signature = token.split(".")
+        import base64
+        parsed = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
+        self.assertEqual(parsed["iss"], "42")
+        self.assertLessEqual(parsed["exp"] - parsed["iat"], 600)
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            pub = Path(directory) / "public.pem"
+            sig = Path(directory) / "signature"
+            pub.write_bytes(subprocess.check_output(["openssl", "pkey", "-pubout"], input=key.encode()))
+            sig.write_bytes(base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4)))
+            result = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(sig)],
+                                    input=f"{header}.{claims}".encode(), capture_output=True)
+            self.assertEqual(result.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Run report-only Upkeep checks across an approved GitHub App installation.
+
+The hosting repository is public. Consumer identifiers, report bodies and
+child-process diagnostics must never be written to workflow logs or artifacts.
+"""
+from __future__ import annotations
+
+import base64
+import collections
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+API = "https://api.github.com"
+MAX_RESPONSE = 8 * 1024 * 1024
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+
+class SchedulerError(Exception):
+    """A failure whose message contains no consumer-specific information."""
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise SchedulerError("Unexpected GitHub API redirect.")
+
+
+def api(path: str, token: str, method: str = "GET", data: dict | None = None) -> Any:
+    request = urllib.request.Request(
+        API + path,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method=method,
+        data=json.dumps(data).encode() if data is not None else None,
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
+            content = response.read(MAX_RESPONSE + 1)
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise SchedulerError("GitHub API request failed.") from error
+    if len(content) > MAX_RESPONSE:
+        raise SchedulerError("GitHub API response exceeded its limit.")
+    return json.loads(content) if content else None
+
+
+def b64(data: bytes) -> bytes:
+    return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+
+def jwt(app_id: int, private_key: str) -> str:
+    now = int(time.time())
+    header = b64(b'{"alg":"RS256","typ":"JWT"}')
+    claims = b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}).encode())
+    signing_input = header + b"." + claims
+    # Keep the private key in an anonymous Linux file descriptor. It never
+    # enters the checkout, a command line, an artifact, or a child environment.
+    fd = os.memfd_create("upkeep-app-key", os.MFD_CLOEXEC)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(private_key.encode())
+        os.lseek(fd, 0, os.SEEK_SET)
+        signed = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", f"/proc/self/fd/{fd}"],
+            input=signing_input,
+            capture_output=True,
+            pass_fds=(fd,),
+            timeout=10,
+            check=False,
+        )
+        if signed.returncode:
+            raise SchedulerError("Could not sign GitHub App token.")
+    finally:
+        os.close(fd)
+    return (signing_input + b"." + b64(signed.stdout)).decode("ascii")
+
+
+def list_items(path: str, token: str, key: str | None = None) -> list[dict]:
+    items = []
+    for page in range(1, 21):
+        response = api(f"{path}?per_page=100&page={page}", token)
+        batch = response[key] if key else response
+        if not isinstance(batch, list):
+            raise SchedulerError("Unexpected GitHub listing.")
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+    raise SchedulerError("GitHub listing exceeded its limit.")
+
+
+def mint(installation: int, app_token: str, permissions: dict, repository_id: int | None = None) -> str:
+    data: dict = {"permissions": permissions}
+    if repository_id is not None:
+        data["repository_ids"] = [repository_id]
+    result = api(f"/app/installations/{installation}/access_tokens", app_token, "POST", data)
+    token = result["token"]
+    # GitHub implicitly grants metadata read, which may be omitted from
+    # the token response. No other implicit privilege is accepted.
+    expected = {"metadata": "read", **permissions}
+    actual = {"metadata": "read", **result["permissions"]}
+    if actual != expected:
+        revoke(token)
+        raise SchedulerError("Unexpected installation token permissions.")
+    return token
+
+
+def revoke(token: str) -> None:
+    api("/installation/token", token, "DELETE")
+
+
+def installation_repositories(installation: int, app_id: int, key: str) -> list[dict]:
+    token = mint(installation, jwt(app_id, key), {"metadata": "read"})
+    try:
+        return list_items("/installation/repositories", token, "repositories")
+    finally:
+        revoke(token)
+
+
+def checkout(repository: dict, token: str, destination: Path) -> None:
+    name = repository["full_name"]
+    if not REPOSITORY.fullmatch(name) or repository["default_branch"] != "main":
+        raise SchedulerError("Unexpected consumer repository or default branch.")
+    auth = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {auth}",
+        "GIT_CONFIG_KEY_1": "core.hooksPath",
+        "GIT_CONFIG_VALUE_1": "/dev/null",
+        "GIT_CONFIG_KEY_2": "http.followRedirects",
+        "GIT_CONFIG_VALUE_2": "false",
+    }
+    result = subprocess.run(
+        ["git", "clone", "--quiet", "--depth=1", "--single-branch", "--no-tags",
+         "--no-recurse-submodules", "--branch", "main", f"https://github.com/{name}.git", str(destination)],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+    if result.returncode:
+        raise SchedulerError("Consumer checkout failed.")
+
+
+def check(upkeep: str, consumer: Path, command: str) -> str:
+    args = [upkeep, command, "--path", str(consumer)]
+    if command == "scan":
+        args += ["--format", "json"]
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(
+            args, stdout=output, stderr=subprocess.DEVNULL, timeout=180, check=False
+        )
+        if result.returncode == 4:
+            return "partial"
+        if result.returncode != 0:
+            return "failed"
+        if command == "monitor":
+            output.seek(0)
+            report = output.read(MAX_RESPONSE + 1)
+            if len(report) > MAX_RESPONSE:
+                return "failed"
+            status = json.loads(report).get("status")
+            return status if status in {"updates_available", "no_updates"} else "failed"
+        return "complete"
+
+
+def run_consumer(repo: dict, installation: int, app_id: int, key: str, upkeep: str) -> dict[str, str]:
+    with tempfile.TemporaryDirectory(prefix="upkeep-consumer-") as directory:
+        consumer = Path(directory) / "checkout"
+        token = mint(installation, jwt(app_id, key), {"contents": "read"}, repo["id"])
+        try:
+            accessible = list_items("/installation/repositories", token, "repositories")
+            if [entry["id"] for entry in accessible] != [repo["id"]]:
+                raise SchedulerError("Installation token has an unexpected repository scope.")
+            checkout(repo, token, consumer)
+        finally:
+            revoke(token)
+        commands = ["scan", "inventory", "workflow-pins"]
+        # Private consumer package names must not be sent to a public registry
+        # until an operator has configured and reviewed feed routing.
+        if not repo["private"]:
+            commands.append("monitor")
+        return {command: check(upkeep, consumer, command) for command in commands}
+
+
+def discover_installation(app_id: int, owner: str, key: str) -> int:
+    app_token = jwt(app_id, key)
+    app = api("/app", app_token)
+    if app["id"] != app_id or app["owner"]["login"] != owner:
+        raise SchedulerError("Unexpected GitHub App identity.")
+    matches = [
+        item for item in list_items("/app/installations", app_token)
+        if item["account"]["login"] == owner and not item.get("suspended_at")
+    ]
+    if len(matches) != 1:
+        raise SchedulerError("Expected one active installation for the configured account.")
+    return matches[0]["id"]
+
+
+def collect_results(active: list[dict], installation: int, app_id: int, key: str, upkeep: str) -> collections.Counter:
+    summary = collections.Counter()
+    for repo in active:
+        try:
+            statuses = run_consumer(repo, installation, app_id, key, upkeep)
+        except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
+            summary["consumer failed"] += 1
+            continue
+        for command, status in statuses.items():
+            summary[f"{command} {status}"] += 1
+    return summary
+
+
+def main() -> int:
+    # Remove the key from the process environment before launching child tools.
+    key = os.environ.pop("UPKEEP_PRIVATE_KEY", "")
+    try:
+        app_id = int(os.environ["UPKEEP_APP_ID"])
+        owner = os.environ["UPKEEP_OWNER"]
+        upkeep = os.environ["UPKEEP_BINARY"]
+        if not key:
+            raise SchedulerError("Missing GitHub App key.")
+        installation = discover_installation(app_id, owner, key)
+        repositories = installation_repositories(installation, app_id, key)
+        active = [repo for repo in repositories if not repo["archived"] and repo["owner"]["login"] == owner]
+        if not active:
+            raise SchedulerError("No active repositories installed.")
+        summary = collect_results(active, installation, app_id, key, upkeep)
+        # Aggregate counts are intentionally the entire public output.
+        print(f"Active repositories checked: {len(active)}")
+        for label, count in sorted(summary.items()):
+            print(f"{label}: {count}")
+        return int(any("failed" in label for label in summary))
+    except (SchedulerError, KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+        print("Upkeep scheduler could not establish a verified installation or complete the run.")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
