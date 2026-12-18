@@ -532,3 +532,46 @@ fn configured_exclusion_skips_fixture_subtrees_without_hiding_neighboring_projec
             .contains("plan configuration changed")
     );
 }
+
+#[test]
+fn excluding_an_adjacent_lockfile_never_resolves_or_fingerprints_it() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package.json"),
+        r#"{"dependencies":{"tool":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        "invalid lockfile must not be read",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("upkeep.yaml"),
+        "version: 1\nexclude_paths: [package-lock.json]\n",
+    )
+    .unwrap();
+    let result = inventory(root.path(), 4);
+    assert_eq!(result["lockfiles"], json!([]));
+    assert_eq!(result["resolved"], json!([]));
+    assert_eq!(result["diagnostics"][0]["code"], "missing_lockfile");
+    assert!(
+        result["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("excluded by configuration")
+    );
+    let monitor = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["monitor", "--target", "fixture", "--stdin"])
+        .write_stdin(r#"{"npm":{"tool":{"name":"tool","versions":{"1.0.1":{}}, "time":{}}}}"#)
+        .assert()
+        .code(4);
+    let monitor: Value = serde_json::from_slice(&monitor.get_output().stdout).unwrap();
+    assert!(
+        monitor["plan"]["input_sha256"]
+            .get("package-lock.json")
+            .is_none()
+    );
+    assert_eq!(monitor["status"], "partial");
+}

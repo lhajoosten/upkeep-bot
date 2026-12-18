@@ -230,6 +230,10 @@ fn scan_limit_reached(visited: usize, report: &mut ScanReport) -> bool {
     false
 }
 
+fn excluded_path(path: &Path, exclusions: &[PathBuf]) -> bool {
+    exclusions.iter().any(|excluded| path.starts_with(excluded))
+}
+
 fn inspect_entry(
     parent: &Path,
     entry: io::Result<DirEntry>,
@@ -249,10 +253,7 @@ fn inspect_entry(
         }
     };
     let relative = parent.join(entry.file_name());
-    if exclusions
-        .iter()
-        .any(|excluded| relative.starts_with(excluded))
-    {
+    if excluded_path(&relative, exclusions) {
         return None;
     }
     if relative.to_str().is_none() {
