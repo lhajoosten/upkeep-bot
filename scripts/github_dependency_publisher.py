@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
-from github_pin_publisher import Runner, command_json, open_proposals, target_descriptor, write_json
+from github_pin_publisher import (PublicationFailure, Runner, SHA, command_json, open_proposals,
+                                  target_descriptor, write_json)
 
 IMAGE = re.compile(r"ghcr\.io/lhajoosten/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}")
 RESOLVER_IMAGE = re.compile(r"ghcr\.io/(?:lhajoosten/[a-z0-9][a-z0-9._/-]*|astral-sh/uv)@sha256:[0-9a-f]{64}")
@@ -29,12 +30,16 @@ class Policy:
     configuration: dict | None = None
     allow_public_registry: bool = False
     candidate: dict | None = None
+    approved_base: str | None = None
 
     def validate(self) -> None:
         if type(self.repository_id) is not int or self.repository_id <= 0:
             raise SchedulerError("Invalid consumer identity.")
         if not RESOLVER_IMAGE.fullmatch(self.resolver_image) or not IMAGE.fullmatch(self.cache_image):
             raise SchedulerError("Resolver and cache must be approved immutable GHCR images.")
+        self.validate_approval()
+
+    def validate_approval(self) -> None:
         if self.feed_policy is not None and not isinstance(self.feed_policy, dict):
             raise SchedulerError("Invalid approved feed routing.")
         if self.configuration is not None and not isinstance(self.configuration, dict):
@@ -43,6 +48,8 @@ class Policy:
             raise SchedulerError("Invalid private registry authorization.")
         if self.candidate is not None:
             selection_args(self.candidate)
+        if self.approved_base is not None and not SHA.fullmatch(self.approved_base):
+            raise SchedulerError("Invalid approved consumer revision.")
 
 
 def policies(raw: str) -> dict[int, Policy]:
@@ -133,37 +140,78 @@ def policy_options(policy: Policy, workspace: Path) -> tuple[list[str], list[str
     return config_options, options
 
 
-def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path) -> str:
-    config_options, options = policy_options(policy, workspace)
+def select_plan(runner: Runner, repo: dict, approved_candidate: dict | None, workspace: Path, consumer: Path,
+                config_options: list[str], options: list[str]) -> tuple[Path, list[dict]] | None:
     status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), *config_options, *options])
     if status != 0 or monitor["plan"]["complete"] is not True:
-        return "partial"
+        return None
     plan = workspace / "plan.json"
     write_json(plan, monitor["plan"])
     _, selection = command_json([runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "10", *config_options])
     candidates = selection["candidates"]
-    if policy.candidate is not None:
-        candidates = [candidate for candidate in candidates if candidate == policy.candidate]
+    if approved_candidate is not None:
+        candidates = [candidate for candidate in candidates if candidate == approved_candidate]
+    return plan, candidates
+
+
+@dataclass(frozen=True)
+class Preparation:
+    runner: Runner
+    repo: dict
+    consumer: Path
+    plan: Path
+    resolver: str
+    cache: Path
+    options: list[str]
+    reconcile_only: bool
+
+    def publish(self, workspace: Path, candidate: dict) -> str:
+        workspace.mkdir()
+        patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
+        args = [self.runner.upkeep, "prepare", "--path", str(self.consumer), "--plan", str(self.plan),
+                "--resolver-image", self.resolver, "--resolver-cache", str(self.cache), "--delivery-report",
+                "--output", str(patch), *self.options, *selection_args(candidate)]
+        status, evidence = command_json(args)
+        if status != 0:
+            return "partial"
+        write_json(report, evidence)
+        write_json(target, target_descriptor(self.repo, self.runner.app_id, self.runner.bot_id))
+        delivery = ["--path", str(self.consumer), "--target", str(target), "--report", str(report), "--patch", str(patch)]
+        status, preview = command_json([self.runner.upkeep, "github-preview", *delivery])
+        if status != 0 or preview["publication"] != "eligible":
+            return "deferred"
+        if self.reconcile_only:
+            delivery.append("--reconcile-only")
+        return self.runner.invoke_publication(self.repo, [self.runner.upkeep, "github-publish", *delivery])
+
+
+def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
+            reconcile_only: bool = False) -> str:
+    config_options, options = policy_options(policy, workspace)
+    result = select_plan(runner, repo, policy.candidate, workspace, consumer, config_options, options)
+    if result is None:
+        return "partial"
+    plan, candidates = result
     if not candidates:
-        return "no_candidate"
+        return "capacity_deferred" if reconcile_only else "no_candidate"
     resolver = pull(policy.resolver_image)
     cache_image = pull(policy.cache_image)
     cache = workspace / "cache"
     copy_cache(cache_image, cache)
-    patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
-    args = [runner.upkeep, "prepare", "--path", str(consumer), "--plan", str(plan),
-            "--resolver-image", resolver, "--resolver-cache", str(cache), "--delivery-report",
-            "--output", str(patch), *config_options, *options, *selection_args(candidates[0])]
-    status, evidence = command_json(args)
-    if status != 0:
-        return "partial"
-    write_json(report, evidence)
-    write_json(target, target_descriptor(repo, runner.app_id, runner.bot_id))
-    delivery = ["--path", str(consumer), "--target", str(target), "--report", str(report), "--patch", str(patch)]
-    status, preview = command_json([runner.upkeep, "github-preview", *delivery])
-    if status != 0 or preview["publication"] != "eligible":
-        return "deferred"
-    return runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
+    preparation = Preparation(runner, repo, consumer, plan, resolver, cache, [*config_options, *options], reconcile_only)
+    for index, candidate in enumerate(candidates):
+        outcome = preparation.publish(workspace / f"candidate-{index}", candidate)
+        if outcome not in {"closed_review", "capacity"}:
+            return outcome
+    return "capacity_deferred" if reconcile_only else "closed_review"
+
+
+def current_revision(consumer: Path) -> str:
+    revision = subprocess.check_output(["git", "-C", str(consumer), "rev-parse", "--verify", "HEAD"],
+                                       stderr=subprocess.DEVNULL, timeout=30, text=True).strip()
+    if not SHA.fullmatch(revision):
+        raise SchedulerError("Invalid consumer checkout revision.")
+    return revision
 
 
 def run_consumer(runner: Runner, repo: dict, policy: Policy) -> str:
@@ -174,12 +222,16 @@ def run_consumer(runner: Runner, repo: dict, policy: Policy) -> str:
         consumer = workspace / "checkout"
         token = runner.token(repo["id"], {"contents": "read", "pull_requests": "read"})
         try:
-            if open_proposals(repo, token):
+            proposals = open_proposals(repo, token)
+            original = runner.recovery_revision(repo, token, proposals)
+            if proposals and original is None:
                 return "capacity_deferred"
-            checkout(repo, token, consumer)
+            checkout(repo, token, consumer, original)
         finally:
             revoke(token)
-        return prepare(runner, repo, policy, workspace, consumer)
+        if policy.approved_base is not None and current_revision(consumer) != policy.approved_base:
+            return "policy_revision_changed"
+        return prepare(runner, repo, policy, workspace, consumer, bool(proposals))
 
 
 def collect_results(active: list[dict], approved: dict[int, Policy], runner: Runner) -> collections.Counter:
@@ -190,6 +242,9 @@ def collect_results(active: list[dict], approved: dict[int, Policy], runner: Run
             continue
         try:
             summary[run_consumer(runner, repo, approved[repo["id"]])] += 1
+        except PublicationFailure as error:
+            summary["failed"] += 1
+            summary[f"failure_{error.category}"] += 1
         except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
             summary["failed"] += 1
     return summary
