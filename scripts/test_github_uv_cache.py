@@ -20,10 +20,31 @@ class CacheTests(unittest.TestCase):
     def test_seed_policy_is_bound_to_an_exact_root_python_candidate_and_resolver(self):
         self.assertEqual(cache.approved_policy(json.dumps(POLICY)), POLICY)
         for invalid in ({**POLICY, "resolver_image": "node:latest"},
-                        {**POLICY, "candidate": {**POLICY["candidate"], "manifest": "src/pyproject.toml"}},
+                        {**POLICY, "candidate": {**POLICY["candidate"], "manifest": "../src/pyproject.toml"}},
                         {**POLICY, "candidate": {**POLICY["candidate"], "kind": "group"}}):
             with self.assertRaises(cache.SchedulerError):
                 cache.approved_policy(json.dumps(invalid))
+
+    def test_nested_manifest_has_an_exact_path_and_no_symlink_parents(self):
+        policy = {**POLICY, "candidate": {**POLICY["candidate"], "manifest": "backend/pyproject.toml"}}
+        self.assertEqual(cache.approved_policy(json.dumps(policy)), policy)
+        for raw in ("/backend/pyproject.toml", "backend/../pyproject.toml", "backend//pyproject.toml", "backend\\pyproject.toml"):
+            with self.assertRaises(cache.SchedulerError):
+                cache.manifest_path(raw)
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            (checkout / "real").mkdir()
+            (checkout / "backend").symlink_to(checkout / "real", target_is_directory=True)
+            with self.assertRaises(cache.SchedulerError):
+                cache.project_directory(checkout, cache.manifest_path("backend/pyproject.toml"))
+
+    def test_only_approved_nonrouting_uv_packaging_settings_are_accepted(self):
+        cache.validate_uv_settings({"package": False})
+        cache.validate_uv_settings({"build-backend": {"module-root": ""}})
+        for invalid in ({"index": [{"url": "https://other.invalid"}]},
+                        {"build-backend": {"module-root": "../other"}}, {"package": "false"}):
+            with self.assertRaises(cache.SchedulerError):
+                cache.validate_uv_settings(invalid)
 
     def test_registry_and_artifact_origins_must_be_public_pypi(self):
         package = {"source": {"registry": cache.PYPI}, "wheels": [{"url": "https://files.pythonhosted.org/packages/widget.whl"}]}
@@ -48,13 +69,13 @@ class CacheTests(unittest.TestCase):
             workspace = Path(directory)
             with (patch.object(cache.subprocess, "check_output", return_value=b"pyproject.toml\0nested/pyproject.toml\0"),
                   patch.object(cache, "command_json", return_value=(0, {"manifests": ["pyproject.toml"]})) as scan):
-                config = cache.root_project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace)
+                config = cache.project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace, "pyproject.toml")
             self.assertEqual(json.loads(config.read_text())["exclude_paths"], ["nested/pyproject.toml"])
             self.assertIn("scan", scan.call_args.args[0])
             with (patch.object(cache.subprocess, "check_output", return_value=b"pyproject.toml\0nested/pyproject.toml\0"),
                   patch.object(cache, "command_json", return_value=(0, {"manifests": ["pyproject.toml", "nested/pyproject.toml"]}))):
                 with self.assertRaises(cache.SchedulerError):
-                    cache.root_project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace)
+                    cache.project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace, "pyproject.toml")
 
     def test_anonymous_access_must_be_explicitly_denied(self):
         forbidden = urllib.error.HTTPError("https://ghcr.io/token", 403, "Forbidden", {}, None)

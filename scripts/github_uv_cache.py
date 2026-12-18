@@ -13,7 +13,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from github_scheduler import SchedulerError, NoRedirect, checkout, discover_installation, installation_repositories, revoke
 from github_dependency_publisher import RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
@@ -38,9 +38,26 @@ def approved_policy(raw: str) -> dict:
         raise SchedulerError("Cache resolver must be immutable and approved.")
     candidate = policy["candidate"]
     selection_args(candidate)
-    if candidate["kind"] != "individual" or candidate["manifest"] != "pyproject.toml":
-        raise SchedulerError("Cache builder requires one Python root declaration.")
+    if candidate["kind"] != "individual":
+        raise SchedulerError("Cache builder requires one Python declaration.")
+    manifest_path(candidate["manifest"])
     return policy
+
+
+def manifest_path(raw: str) -> PurePosixPath:
+    path = PurePosixPath(raw)
+    if (path.is_absolute() or path.name != "pyproject.toml" or path.as_posix() != raw
+            or "\\" in raw or any(part.startswith(".") for part in path.parts)):
+        raise SchedulerError("Invalid approved Python manifest path.")
+    return path
+
+
+def project_directory(consumer: Path, manifest: PurePosixPath) -> Path:
+    checkout = consumer.resolve(strict=True)
+    directory = checkout.joinpath(*manifest.parent.parts)
+    if directory.resolve(strict=True) != directory:
+        raise SchedulerError("Approved Python project directory must not follow symlinks.")
+    return directory
 
 
 def bounded_toml(path: Path) -> dict:
@@ -51,10 +68,22 @@ def bounded_toml(path: Path) -> dict:
         return tomllib.load(stream)
 
 
+def validate_uv_settings(settings: dict) -> None:
+    if set(settings) - {"package", "build-backend"}:
+        raise SchedulerError("Unapproved uv project configuration.")
+    if "package" in settings and type(settings["package"]) is not bool:
+        raise SchedulerError("Invalid uv package setting.")
+    backend = settings.get("build-backend", {})
+    if not isinstance(backend, dict) or set(backend) - {"module-root"}:
+        raise SchedulerError("Unapproved uv build backend settings.")
+    module_root = backend.get("module-root", "")
+    if not isinstance(module_root, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)?", module_root):
+        raise SchedulerError("Invalid uv module root.")
+
+
 def validate_inputs(project: Path) -> None:
     manifest = bounded_toml(project / "pyproject.toml")
-    if manifest.get("tool", {}).get("uv"):
-        raise SchedulerError("Unapproved uv project configuration.")
+    validate_uv_settings(manifest.get("tool", {}).get("uv", {}))
     lock = bounded_toml(project / "uv.lock")
     for package in lock["package"]:
         validate_package_source(package)
@@ -139,22 +168,22 @@ def publish_cache(cache: Path, context: Path, run_id: str) -> str:
         return push_image(context, f"seed-{run_id}")
 
 
-def root_project_config(runner: Runner, consumer: Path, workspace: Path) -> Path:
+def project_config(runner: Runner, consumer: Path, workspace: Path, manifest: str) -> Path:
     tracked = subprocess.check_output(["git", "-C", str(consumer), "ls-files", "-z", "--", ":(glob)**/pyproject.toml", "pyproject.toml"],
                                       stderr=subprocess.DEVNULL, timeout=30)
     if len(tracked) > 1024 * 1024:
         raise SchedulerError("Python manifest listing exceeds its limit.")
     manifests = {os.fsdecode(path) for path in tracked.split(b"\0") if path}
-    if "pyproject.toml" not in manifests:
-        raise SchedulerError("Approved Python root manifest is absent.")
+    if manifest not in manifests:
+        raise SchedulerError("Approved Python manifest is absent.")
     configuration = {"version": 1, "managers": ["python"]}
-    if manifests - {"pyproject.toml"}:
-        configuration["exclude_paths"] = sorted(manifests - {"pyproject.toml"})
+    if manifests - {manifest}:
+        configuration["exclude_paths"] = sorted(manifests - {manifest})
     config = workspace / "config.json"
     write_json(config, configuration)
     status, inventory = command_json([runner.upkeep, "scan", "--path", str(consumer), "--config", str(config), "--format", "json"])
-    if status != 0 or inventory["manifests"] != ["pyproject.toml"]:
-        raise SchedulerError("Cache monitoring must discover only the approved root project.")
+    if status != 0 or inventory["manifests"] != [manifest]:
+        raise SchedulerError("Cache monitoring must discover only the approved project.")
     return config
 
 
@@ -167,11 +196,13 @@ def prepare_cache(runner: Runner, repo: dict, policy: dict, workspace: Path) -> 
             checkout(repo, token, consumer)
     finally:
         revoke(token)
-    with stage("root_project"):
+    with stage("approved_project"):
         if current_revision(consumer) != policy["approved_base"]:
             raise SchedulerError("Approved consumer revision changed.")
-        validate_inputs(consumer)
-        config = root_project_config(runner, consumer, workspace)
+        candidate_manifest = manifest_path(policy["candidate"]["manifest"])
+        project = project_directory(consumer, candidate_manifest)
+        validate_inputs(project)
+        config = project_config(runner, consumer, workspace, candidate_manifest.as_posix())
     with stage("candidate_selection"):
         selected = select_plan(runner, repo, policy["candidate"], workspace, consumer,
                                ["--config", str(config)], [], seed_manifest=True)
@@ -181,7 +212,7 @@ def prepare_cache(runner: Runner, repo: dict, policy: dict, workspace: Path) -> 
         resolver = pull(policy["resolver_image"])
     cache = workspace / "cache"
     with stage("seed_resolution"):
-        seed(resolver, consumer, workspace / "seed-project", cache, policy["candidate"], selected[2])
+        seed(resolver, project, workspace / "seed-project", cache, policy["candidate"], selected[2])
     # Verify a real offline preparation before publishing credential-free data.
     args = [runner.upkeep, "prepare", "--path", str(consumer), "--config", str(config), "--plan", str(selected[0]),
             "--resolver-image", resolver, "--resolver-cache", str(cache), "--output", str(workspace / "candidate.patch"),
