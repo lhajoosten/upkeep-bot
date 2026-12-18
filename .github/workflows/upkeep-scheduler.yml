@@ -1,0 +1,50 @@
+name: Upkeep scheduler
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: upkeep-scheduler
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: github.repository == 'lhajoosten/upkeep-bot' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      UPKEEP_IMAGE: ghcr.io/lhajoosten/upkeep-bot@sha256:d44c06b9a65dfb2c90a9713fee79b4f98c77e3dcef726dbc28ada2dd68184314 # v0.8.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Extract verified Upkeep release
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          UPKEEP_BINARY: ${{ runner.temp }}/upkeep-scheduler-bin
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+          docker pull --platform linux/amd64 "$UPKEEP_IMAGE" >/dev/null
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$UPKEEP_IMAGE")" = linux/amd64
+          container="$(docker create --platform linux/amd64 "$UPKEEP_IMAGE")"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+          docker cp "$container:/usr/local/bin/upkeep" "$UPKEEP_BINARY"
+          chmod 700 "$UPKEEP_BINARY"
+          "$UPKEEP_BINARY" --version
+      - name: Check enrolled repositories
+        env:
+          UPKEEP_APP_ID: ${{ vars.UPKEEP_APP_ID }}
+          UPKEEP_OWNER: lhajoosten
+          UPKEEP_BINARY: ${{ runner.temp }}/upkeep-scheduler-bin
+          UPKEEP_PRIVATE_KEY: ${{ secrets.UPKEEP_PRIVATE_KEY || secrets.UPKEEP_BOT_PRIVATE_KEY }}
+        run: python3 -B scripts/github_scheduler.py
