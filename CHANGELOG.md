@@ -2,6 +2,14 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.10.0
+
+### ✨ Features
+
+- schedule version-bound dependency drafts ([#244](https://github.com/lhajoosten/upkeep-bot/pull/244)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.9.0...v0.10.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.9.0...v0.10.0)
+
 ## v0.9.0
 
 ### ✨ Features
