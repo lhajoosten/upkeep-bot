@@ -1,45 +1,93 @@
 {
   "schema": 1,
-  "producer": "c596f6b0964957b0d01a9fd62cf9c3d1f802fba2",
+  "producer": "98d74f7baf4977d3275f63a4dea05804e6fe2d80",
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "044e9ea729b03831a057dea8a228ad7d23d8f79b",
-  "source": "0886b2502963ecb93fed9d37d14cb871179207d5",
-  "previousVersion": "0.8.0",
+  "baseline": "da9d6a416480e476cfb7b039c3e04852f26b3c73",
+  "source": "066d93741a71422254b23c1ee694599eb239882a",
+  "previousVersion": "0.8.1",
   "changes": [
     {
-      "number": 203,
-      "title": "ci(titles): require scoped pull request titles",
+      "number": 207,
+      "title": "chore(ci): pin Rolling Release workflows to v1.1.0",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 204,
-      "title": "fix(ci): migrate bot secrets and publish lint checks",
+      "number": 208,
+      "title": "chore(ci): pin Lint Gate v0.8.0 and report nesting and parameter counts",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 205,
-      "title": "ci(release): pin Rolling Release workflows to v0.12.1",
+      "number": 211,
+      "title": "feat(github): centralize Upkeep monitoring and branch policy",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 217,
+      "title": "fix(github): inventory pnpm workspaces in scheduler",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 221,
+      "title": "feat(github): persist protected publication receipt state",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 222,
+      "title": "feat(discovery): support explicit path exclusions",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 224,
+      "title": "feat(github): schedule approved workflow draft publication",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 225,
+      "title": "feat(python): support PEP 735 dependency groups",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 227,
+      "title": "fix(github): classify redacted publisher failures",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 228,
+      "title": "feat(pnpm): cover standalone projects and workspace settings",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 229,
+      "title": "feat(github): schedule dependency drafts with private caches",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.8.1",
+  "version": "0.9.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "a9dddc9bc6f0edca4ef1bb25ffa9ee1aa536435cf9042c1ace6ea13858e04498"
+      "sha256": "8deff4c57eef5c9b70f6877e91fe774e586ba3d4bd756b959141d8fe200c3206"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "b7e5b535e19e8ca168006022bb91a460edbc7d8c3aa45eb20d1a42b538f64cd0"
+      "sha256": "9b52590c866c6dee4d9618163da3948887190871ea2d29b8fe869c61459cedbc"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "71f969ffacd67c2300d81d1734a3723445637caaafcb5263c0ef0d9046f67c7e"
+      "sha256": "35fe97b0687a03dfb05bf7b52785eaf12c347e875a3ca24566ea0c79834158bf"
     }
   ]
 }
