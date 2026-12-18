@@ -51,6 +51,8 @@ pub struct Source {
 pub enum Status {
     /// Literal full commit.
     Pinned,
+    /// Literal, verified same-repository reusable workflow call.
+    Local,
     /// Branch, tag or implicit default.
     Floating,
     /// Unknown, indirect, computed or ambiguous reference.
@@ -64,6 +66,9 @@ pub struct Pin {
     pub line: Option<u64>,
     /// Resolved source, absent for unsupported forms.
     pub source: Option<Source>,
+    /// Repository-relative target of a verified local call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<String>,
     /// Whether this pin admits a dry run.
     pub status: Status,
     /// Full commit of a pinned source.
@@ -161,7 +166,7 @@ fn inspect(dir: &Dir, path: &str, azure: bool) -> Result<Workflow, PinError> {
     let mut pins = if azure {
         azure_pins(&text)?
     } else {
-        github_pins(&text)?
+        github_pins(dir, &text)?
     };
     if pins.len() > 256 {
         return Err(PinError::Discovery);
@@ -216,13 +221,16 @@ fn explicit_call<'de, D: serde::Deserializer<'de>>(
     Spanned::<String>::deserialize(de).map(Some)
 }
 
-fn github_pins(text: &str) -> Result<Vec<Pin>, PinError> {
+fn github_pins(dir: &Dir, text: &str) -> Result<Vec<Pin>, PinError> {
     let workflow: GitHub = parse(text)?;
     Ok(workflow
         .jobs
         .into_values()
         .filter_map(|job| job.uses)
         .map(|call| {
+            if let Some(local) = local_github_call(dir, text, &call) {
+                return local;
+            }
             let target = call.value.rsplit_once('@').and_then(|(path, reference)| {
                 let (owner, file) = path.split_once("/.github/workflows/")?;
                 if !repo(owner) || !part(file) || !yaml(file) {
@@ -243,6 +251,28 @@ fn github_pins(text: &str) -> Result<Vec<Pin>, PinError> {
             }
         })
         .collect())
+}
+
+fn local_github_call(dir: &Dir, text: &str, call: &Spanned<String>) -> Option<Pin> {
+    let file = call.value.strip_prefix("./.github/workflows/")?;
+    if !part(file) || !yaml(file) || offset(text, call, &call.value).is_none() {
+        return None;
+    }
+    let path = format!("{WORKFLOWS}/{file}");
+    if !dir
+        .symlink_metadata(&path)
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        return None;
+    }
+    Some(Pin {
+        line: Some(call.referenced.line()),
+        source: None,
+        local_path: Some(path),
+        status: Status::Local,
+        commit: None,
+        offset: None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -401,6 +431,7 @@ fn pin(
     let mut result = Pin {
         line: scalar.map(|s| s.referenced.line()),
         source,
+        local_path: None,
         status: Status::Unsupported,
         commit: None,
         offset: None,
