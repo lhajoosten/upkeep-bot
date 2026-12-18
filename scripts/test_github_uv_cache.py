@@ -38,6 +38,14 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(cache.SchedulerError):
                 cache.project_directory(checkout, cache.manifest_path("backend/pyproject.toml"))
 
+    def test_only_approved_nonrouting_uv_packaging_settings_are_accepted(self):
+        cache.validate_uv_settings({"package": False})
+        cache.validate_uv_settings({"build-backend": {"module-root": ""}})
+        for invalid in ({"index": [{"url": "https://other.invalid"}]},
+                        {"build-backend": {"module-root": "../other"}}, {"package": "false"}):
+            with self.assertRaises(cache.SchedulerError):
+                cache.validate_uv_settings(invalid)
+
     def test_registry_and_artifact_origins_must_be_public_pypi(self):
         package = {"source": {"registry": cache.PYPI}, "wheels": [{"url": "https://files.pythonhosted.org/packages/widget.whl"}]}
         cache.validate_package_source(package)

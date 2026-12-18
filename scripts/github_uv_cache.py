@@ -68,10 +68,22 @@ def bounded_toml(path: Path) -> dict:
         return tomllib.load(stream)
 
 
+def validate_uv_settings(settings: dict) -> None:
+    if set(settings) - {"package", "build-backend"}:
+        raise SchedulerError("Unapproved uv project configuration.")
+    if "package" in settings and type(settings["package"]) is not bool:
+        raise SchedulerError("Invalid uv package setting.")
+    backend = settings.get("build-backend", {})
+    if not isinstance(backend, dict) or set(backend) - {"module-root"}:
+        raise SchedulerError("Unapproved uv build backend settings.")
+    module_root = backend.get("module-root", "")
+    if not isinstance(module_root, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)?", module_root):
+        raise SchedulerError("Invalid uv module root.")
+
+
 def validate_inputs(project: Path) -> None:
     manifest = bounded_toml(project / "pyproject.toml")
-    if manifest.get("tool", {}).get("uv"):
-        raise SchedulerError("Unapproved uv project configuration.")
+    validate_uv_settings(manifest.get("tool", {}).get("uv", {}))
     lock = bounded_toml(project / "uv.lock")
     for package in lock["package"]:
         validate_package_source(package)
