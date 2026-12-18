@@ -8,6 +8,7 @@ from pathlib import Path
 from github_cargo import group as cargo_group
 from github_dependency_publisher import select_plan
 from github_pin_publisher import Runner
+from github_pnpm import matching_react_pins, react_partner
 from github_recurring_policy import MINIMUM_DAYS, Scope
 from github_scheduler import SchedulerError
 from github_uv_cache import manifest_path, project_config, project_directory, validate_inputs
@@ -144,6 +145,29 @@ def workspace_candidate(cli: str, scope: Scope, checkout: Path, dep: dict, versi
             "package": dep["name"], "target": target}
 
 
+def recurring_workspace_candidate(runner: Runner, scope: Scope, checkout: Path, dep: dict, metadata: MetadataCache, dependencies: list[dict]) -> dict | None:
+    if scope.ecosystem == "pnpm":
+        partners = react_partner(dependencies, dep)
+        if partners:
+            return react_group_candidate(dep, partners, metadata)
+    versions = metadata.versions(dep["name"], dep["version"])
+    return workspace_candidate(runner.upkeep, scope, checkout, dep, versions)
+
+
+def react_group_candidate(dep: dict, partners: list[dict], metadata: MetadataCache) -> dict | None:
+    if not matching_react_pins(dep, partners) or metadata.full("react-dom"):
+        return None
+    versions = metadata.versions("react", dep["version"])
+    if metadata.full("react-dom"):
+        return None
+    other = set(metadata.versions("react-dom", dep["version"]))
+    target = next((version for version in versions if version in other), None)
+    if target is None:
+        return None
+    return {"kind": "pnpm_group", "manifest": dep["manifest"], "group": dep["group"],
+            "package": "react", "target": target}
+
+
 def workspace_candidates(runner: Runner, scope: Scope, checkout: Path, workspace: Path) -> Search:
     report = workspace_inventory(runner.upkeep, scope, checkout)
     if sorted(report["manifests"]) != sorted(scope.manifests):
@@ -155,8 +179,7 @@ def workspace_candidates(runner: Runner, scope: Scope, checkout: Path, workspace
         name = dep["name"]
         if metadata.full(name):
             return Search(candidates, False)
-        versions = metadata.versions(name, dep["version"])
-        candidate = workspace_candidate(runner.upkeep, scope, checkout, dep, versions)
+        candidate = recurring_workspace_candidate(runner, scope, checkout, dep, metadata, report["dependencies"])
         if candidate is None:
             continue
         candidates.append(candidate)

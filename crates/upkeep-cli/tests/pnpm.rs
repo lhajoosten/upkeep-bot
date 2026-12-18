@@ -153,3 +153,56 @@ fn compatible_range_keeps_the_manifest_unchanged() -> Result<(), Box<dyn std::er
     assert_eq!(std::fs::read_to_string(owner)?, ranged);
     Ok(())
 }
+
+#[test]
+fn react_pair_requires_one_exact_group() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let manifest = r#"{"name":"fixture","packageManager":"pnpm@12.29.0","dependencies":{"react":"19.2.0","react-dom":"19.2.0"}}"#;
+    std::fs::write(temp.path().join("package.json"), manifest)?;
+    std::fs::write(
+        temp.path().join("pnpm-lock.yaml"),
+        r#"lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      react:
+        specifier: 19.2.0
+        version: 19.2.0
+      react-dom:
+        specifier: 19.2.0
+        version: 19.2.0(react@19.2.0)
+packages:
+  react@19.2.0:
+    resolution: {integrity: sha512-tmbWg6W31tQLeB5cdIBOicJDJRR2KzXsV7uSK9iNfLWQ5bIZfxuPEHp7M8wiHyHnn0DD1i7w3Zmin0FtkrwoCQ==}
+  react-dom@19.2.0:
+    resolution: {integrity: sha512-UlbRu4cAiGaIewkPyiRGJk0imDN2T3JjieT6spoL2UeSf5od4n5LB/mQ4ejmxhCFT1tYe8IvaFulzynWovsEFQ==}
+snapshots:
+  react@19.2.0: {}
+  react-dom@19.2.0(react@19.2.0): {}
+"#,
+    )?;
+    let edit = |package, grouped| {
+        let mut command = cargo_bin_cmd!("upkeep");
+        command.current_dir(temp.path()).args([
+            "pnpm-edit",
+            "--manifest",
+            "package.json",
+            "--package",
+            package,
+            "--from",
+            "19.2.0",
+            "--to",
+            "19.3.1",
+        ]);
+        if grouped {
+            command.arg("--react-group");
+        }
+        command.assert()
+    };
+    edit("react", false).code(5).stdout("");
+    edit("react-dom", false).code(5).stdout("");
+    edit("react", true)
+        .success()
+        .stdout(manifest.replace("19.2.0", "19.3.1"));
+    Ok(())
+}

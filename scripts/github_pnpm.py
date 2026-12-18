@@ -26,8 +26,10 @@ def read_input(path: Path) -> bytes:
 
 def validate_policy(root: str, candidate: dict | None) -> None:
     workspace = relative(root, root_allowed=True)
-    if not candidate or candidate.get("kind") != "individual":
-        raise SchedulerError("Pnpm publication requires one approved individual candidate.")
+    if not candidate or candidate.get("kind") not in {"individual", "pnpm_group"}:
+        raise SchedulerError("Pnpm publication requires an approved candidate.")
+    if candidate["kind"] == "pnpm_group" and (set(candidate) != {"kind", "manifest", "group", "package", "target"} or candidate["package"] != "react"):
+        raise SchedulerError("Invalid pnpm React group selection.")
     manifest = relative(candidate["manifest"])
     if manifest.name != "package.json" or not manifest.is_relative_to(workspace):
         raise SchedulerError("Candidate is outside the approved pnpm workspace.")
@@ -46,6 +48,7 @@ class Project:
     dependency: dict
     target: str
     version: str
+    react_group: bool = False
 
     @classmethod
     def select(cls, cli: str, checkout: Path, root: str, workspace: Path, candidate: dict,
@@ -68,17 +71,27 @@ class Project:
         version = pin.removeprefix("pnpm@")
         if version not in TOOLCHAINS or pin != f"pnpm@{version}":
             raise SchedulerError("Unsupported pnpm package-manager pin.")
-        result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version)
-        if result.lock_only:
-            native([cli, "pnpm-edit", "--path", str(project), *result.update_args()], 1024 * 1024)
+        grouped = candidate["kind"] == "pnpm_group"
+        if not valid_react_selection(report["dependencies"], selected, grouped):
+            return None
+        result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version, grouped)
+        result.validate_edit()
         return result if result.eligible(workspace) else None
+
+    def validate_edit(self) -> None:
+        if self.lock_only or self.react_group:
+            native([self.cli, "pnpm-edit", "--path", str(self.path), *self.update_args()], 1024 * 1024)
 
     def eligible(self, workspace: Path) -> bool:
         # Runner-controlled routing prevents consumer configuration from changing registry origin.
         config, feed = workspace / "pnpm-config.json", workspace / "pnpm-feed.json"
         config.write_text('{"version":1,"managers":["npm"]}')
         feed.write_text('{"feeds":{}}')
-        releases = json.loads(native([self.cli, "--config", str(config), "inspect", "npm", self.dependency["name"],
+        packages = ["react", "react-dom"] if self.react_group else [self.dependency["name"]]
+        return all(self.eligible_release(config, feed, name) for name in packages)
+
+    def eligible_release(self, config: Path, feed: Path, name: str) -> bool:
+        releases = json.loads(native([self.cli, "--config", str(config), "inspect", "npm", name,
                                       "--path", str(self.checkout), "--feed-policy", str(feed), "--minimum-days", "7"]))
         return any(row["version"] == self.target and row["age"] == "eligible"
                    and row["availability"] == "available" and row["feed"] == "public" for row in releases)
@@ -92,6 +105,8 @@ class Project:
                 "--package", self.dependency["name"], "--from", self.dependency["version"], "--to", self.target]
         if self.lock_only:
             args.append("--lockfile-only")
+        if self.react_group:
+            args.append("--react-group")
         return args
 
     def stage(self, project: Path) -> None:
@@ -132,3 +147,25 @@ def select_dependency(dependencies: list[dict], manifest: str, candidate: dict) 
     old = tuple(map(int, dep["version"].split(".")))
     new = tuple(map(int, candidate["target"].split(".")))
     return dep if old[0] == new[0] and old < new else None
+
+
+def react_partner(dependencies: list[dict], dep: dict) -> list[dict]:
+    partner = {"react": "react-dom", "react-dom": "react"}.get(dep["name"])
+    owners = {dep["manifest"]}
+    if dep["catalog"] is not None:
+        owners.update(other["manifest"] for other in dependencies if other["name"] == dep["name"] and other["catalog"] == dep["catalog"])
+    return [other for other in dependencies if other["name"] == partner and other["manifest"] in owners]
+
+
+def matching_react_pins(dep: dict, partners: list[dict]) -> bool:
+    if dep["name"] != "react" or len(partners) != 1:
+        return False
+    partner = partners[0]
+    return (dep["group"] == partner["group"] and dep["catalog"] is None and partner["catalog"] is None
+            and dep["workspace"] is None and partner["workspace"] is None
+            and dep["constraint"] == dep["version"] == partner["constraint"] == partner["version"])
+
+
+def valid_react_selection(dependencies: list[dict], dep: dict, grouped: bool) -> bool:
+    paired = react_partner(dependencies, dep)
+    return grouped == bool(paired) and (not grouped or matching_react_pins(dep, paired))

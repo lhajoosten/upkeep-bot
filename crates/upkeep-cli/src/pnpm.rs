@@ -31,6 +31,9 @@ pub(super) struct Edit {
     /// Update a compatible direct range without changing the manifest.
     #[arg(long)]
     lockfile_only: bool,
+    /// Update the same-importer React and React DOM exact pins together.
+    #[arg(long, conflicts_with = "lockfile_only")]
+    react_group: bool,
 }
 
 fn load(path: &Path) -> Result<upkeep_managers::PnpmInventory, Failure> {
@@ -48,8 +51,8 @@ pub(super) fn inventory(path: &Path, preparation: bool) -> Result<(), Failure> {
 
 pub(super) fn edit(args: Edit) -> Result<(), Failure> {
     let report = load(&args.path)?;
-    let dep = select(&report, &args)?;
-    let (_, updated) = changed_owner(&args, &report, dep)?;
+    let selected = select_updates(&report, &args)?;
+    let (_, updated) = changed_owner(&args, &report, &selected)?;
     io::stdout()
         .lock()
         .write_all(updated.as_bytes())
@@ -85,6 +88,70 @@ fn select<'a>(
     Ok(dep)
 }
 
+fn select_updates<'a>(
+    report: &'a upkeep_managers::PnpmInventory,
+    args: &Edit,
+) -> Result<Vec<&'a upkeep_managers::PnpmDependency>, Failure> {
+    let dep = select(report, args)?;
+    let partner = match dep.name.as_str() {
+        "react" => "react-dom",
+        "react-dom" => "react",
+        _ => "",
+    };
+    let paired: Vec<_> = report
+        .dependencies
+        .iter()
+        .filter(|other| other.name == partner && shares_react_owner(report, dep, other))
+        .collect();
+    if paired.is_empty() && !args.react_group {
+        return Ok(vec![dep]);
+    }
+    let [other] = paired.as_slice() else {
+        return Err(Failure::new(
+            5,
+            "React group requires exactly two direct pins",
+        ));
+    };
+    if !args.react_group
+        || args.package != "react"
+        || args.lockfile_only
+        || !matching_react_pins(dep, other, &args.from)
+    {
+        return Err(Failure::new(
+            5,
+            "React and React DOM must update together from matching exact pins",
+        ));
+    }
+    Ok(vec![dep, *other])
+}
+
+fn shares_react_owner(
+    report: &upkeep_managers::PnpmInventory,
+    dep: &upkeep_managers::PnpmDependency,
+    partner: &upkeep_managers::PnpmDependency,
+) -> bool {
+    dep.manifest == partner.manifest
+        || (dep.catalog.is_some()
+            && report.dependencies.iter().any(|consumer| {
+                consumer.name == dep.name
+                    && consumer.catalog == dep.catalog
+                    && consumer.manifest == partner.manifest
+            }))
+}
+
+fn matching_react_pins(
+    dep: &upkeep_managers::PnpmDependency,
+    other: &upkeep_managers::PnpmDependency,
+    from: &str,
+) -> bool {
+    dep.catalog.is_none()
+        && other.catalog.is_none()
+        && other.workspace.is_none()
+        && other.group == dep.group
+        && other.version == from
+        && other.constraint == from
+}
+
 fn validate_range(dep: &upkeep_managers::PnpmDependency, args: &Edit) -> Result<(), Failure> {
     let range = node_semver::Range::parse(&dep.constraint)
         .map_err(|_| Failure::new(5, "invalid pnpm range"))?;
@@ -108,8 +175,9 @@ fn validate_range(dep: &upkeep_managers::PnpmDependency, args: &Edit) -> Result<
 fn changed_owner<'a>(
     args: &Edit,
     report: &upkeep_managers::PnpmInventory,
-    dep: &'a upkeep_managers::PnpmDependency,
+    selected: &[&'a upkeep_managers::PnpmDependency],
 ) -> Result<(&'a str, String), Failure> {
+    let dep = selected[0];
     let file = if dep.catalog.is_some() {
         "pnpm-workspace.yaml"
     } else {
@@ -124,16 +192,28 @@ fn changed_owner<'a>(
     if args.lockfile_only {
         return Ok((file, source));
     }
-    let updated = match &dep.catalog {
+    let mut updated = source;
+    for dep in selected {
+        updated = edit_pin(args, dep, &updated)?;
+    }
+    Ok((file, updated))
+}
+
+fn edit_pin(
+    args: &Edit,
+    dep: &upkeep_managers::PnpmDependency,
+    source: &str,
+) -> Result<String, Failure> {
+    match &dep.catalog {
         Some(name) => {
-            upkeep_edit::update_catalog_pin(&source, name, &args.package, &args.from, &args.to)
+            upkeep_edit::update_catalog_pin(source, name, &dep.name, &args.from, &args.to)
         }
         None => upkeep_edit::update_pin(
-            &source,
+            source,
             &Dependency {
-                manifest: args.manifest.clone().into(),
-                group: args.group.clone(),
-                name: args.package.clone(),
+                manifest: dep.manifest.clone().into(),
+                group: dep.group.clone(),
+                name: dep.name.clone(),
                 ecosystem: Ecosystem::Npm,
                 requirement: dep.requirement.clone(),
                 constraint: Some(dep.constraint.clone()),
@@ -142,6 +222,5 @@ fn changed_owner<'a>(
             &args.to,
         ),
     }
-    .map_err(|error| Failure::new(5, error.to_string()))?;
-    Ok((file, updated))
+    .map_err(|error| Failure::new(5, error.to_string()))
 }

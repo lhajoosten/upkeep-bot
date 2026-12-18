@@ -15,6 +15,8 @@ upkeep pnpm-edit --manifest apps/web/package.json --package ms \
 
 These are independent previews. A catalog edit emits the updated workspace YAML and preserves every consumer reference. A direct edit emits only the updated package manifest. Never redirect stdout to the source file. Pin edits require an exact current pin and a newer exact registry version. For a direct compatible range, pass `--lockfile-only` and the current locked version to select a newer exact version satisfying the unchanged range. Catalog ranges are unsupported. Local links stay local. Inventory failures return 4. A rejected edit returns 5 without emitting partial output.
 
+When an importer declares both `react` and `react-dom`, the scheduler selects a common eligible stable release and prepares one group using `--package react --react-group`. Both exact direct pins must start at the same locked version and belong to the same dependency section. The report verifies both members and the shared lockfile. Unsupported paired declarations are deferred.
+
 ## Prepare a verified patch
 
 Use a clean checkout at the reviewed commit, a non-root Linux account with access to local Docker, and an operator-approved image containing the exact supported pnpm version (11.25.0, 12.14.0 or 12.29.0), a POSIX shell and GNU diffutils. The project root manifest must pin the corresponding exact `packageManager` version. Supply a separate, trusted, credential-free seed containing the store and registry metadata for every required version. No provider credentials are needed during preparation.
