@@ -1,6 +1,6 @@
 # Centralized GitHub scheduling
 
-The [Upkeep scheduler](../.github/workflows/upkeep-scheduler.yml) runs weekly on Monday at 05:23 UTC and can also be started manually. Its first rollout is report-only. It uses the approved, digest-pinned release image and runs only on protected `main` in the provider repository.
+The [Upkeep scheduler](../.github/workflows/upkeep-scheduler.yml) runs weekly on Monday at 05:23 UTC and can also be started manually. Its first rollout is report-only. It builds the locked CLI from the reviewed protected `main` revision in the provider repository before injecting App credentials, so merged discovery coverage changes are available immediately.
 
 Register a private GitHub App under the account that owns the consumer repositories. The App needs metadata read, contents write and pull requests write for eventual draft delivery. Workflow updates also require workflows write. Disable webhooks when the App only runs scheduled checks. Install it on the active repositories you intend to maintain.
 

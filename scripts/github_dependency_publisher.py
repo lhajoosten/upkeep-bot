@@ -73,16 +73,15 @@ def pull(image: str) -> str:
 
 def validate_cache(cache: Path) -> None:
     total = count = 0
-    for root, dirs, files in os.walk(cache, followlinks=False):
-        for name in dirs + files:
-            metadata = (Path(root) / name).lstat()
-            if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
-                raise SchedulerError("Approved cache contains a nonregular entry.")
-            if stat.S_ISREG(metadata.st_mode):
-                total += metadata.st_size
-            count += 1
-            if count > 100_000 or total > 2 * 1024**3:
-                raise SchedulerError("Approved cache exceeds its bounds.")
+    for path in cache.rglob("*"):
+        metadata = path.lstat()
+        if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
+            raise SchedulerError("Approved cache contains a nonregular entry.")
+        if stat.S_ISREG(metadata.st_mode):
+            total += metadata.st_size
+        count += 1
+        if count > 100_000 or total > 2 * 1024**3:
+            raise SchedulerError("Approved cache exceeds its bounds.")
     if not count:
         raise SchedulerError("Approved cache is empty.")
 
