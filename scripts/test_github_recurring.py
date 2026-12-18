@@ -55,10 +55,18 @@ class RecurringPolicyTests(unittest.TestCase):
                 return ["19.3.2", "19.3.1"] if name == "first" else ["19.3.1"]
         result = selection.grouped_candidate("runtime", members, [first, second], Metadata())
         self.assertEqual(result, {"kind": "pnpm_group", "manifest": "package.json", "group": "dependencies", "package": "first", "target": "19.3.1", "update_group": "runtime", "packages": ["first", "second"]})
-        self.assertIsNone(selection.grouped_candidate("runtime", members, [first], Metadata()))
+        incomplete = Metadata()
+        self.assertIsNone(selection.grouped_candidate("runtime", members, [first], incomplete))
+        self.assertFalse(incomplete.complete)
         self.assertIsNone(selection.grouped_candidate("runtime", members, [first, {**second, "constraint": "^19.2.0"}], Metadata()))
         scope = policy.Scope("pnpm", SCOPE.resolver_image, ["package.json"], "")
         self.assertEqual(scope.seed_policy(REPOSITORY, BASE, result)["candidate"], result)
+        from github_uv_cache import approved_policy
+        from github_dependency_publisher import Policy
+        cache = {"repository_id": 42, "resolver_image": SCOPE.resolver_image, "candidate": result, "approved_base": BASE,
+                 "pnpm_workspace": "", "approved_manifests": ["package.json"], "allow_public_registry": True}
+        self.assertEqual(approved_policy(json.dumps(cache))["candidate"], result)
+        Policy(cache_image="ghcr.io/lhajoosten/cache@sha256:" + "b" * 64, **cache).validate()
 
     def test_workspace_scope_mismatch_precedes_metadata(self):
         runner = publisher.Runner(8, 9, 7, "secret", "upkeep")

@@ -165,9 +165,12 @@ impl Prepare {
             category: category(&self.edit)?,
             baseline: self.edit.from.clone(),
             target: self.edit.to.clone(),
-            release_notes: self
-                .notes
-                .match_target(checkout, &dep.name, &self.edit.to)?,
+            release_notes: if dep.name == self.edit.package {
+                self.notes
+                    .match_target(checkout, &dep.name, &self.edit.to)?
+            } else {
+                None
+            },
             lockfile: self.workspace.join(LOCK),
             lockfile_only: self.edit.lockfile_only,
         })

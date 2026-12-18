@@ -148,9 +148,11 @@ def workspace_candidate(cli: str, scope: Scope, checkout: Path, dep: dict, versi
 def grouped_candidate(name: str, members: list[dict], dependencies: list[dict], metadata: MetadataCache) -> dict | None:
     selected = group_members(dependencies, members)
     if not matching_group_pins(selected, len(members)):
+        metadata.complete = False
         return None
     packages = sorted(dep["name"] for dep in selected)
     if len(set(packages)) != len(packages):
+        metadata.complete = False
         return None
     first = selected[0]
     versions = common_versions(metadata, packages, first["version"])

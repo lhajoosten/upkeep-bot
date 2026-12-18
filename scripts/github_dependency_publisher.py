@@ -51,7 +51,7 @@ class Policy:
             raise SchedulerError("Invalid approved consumer configuration.")
         if type(self.allow_public_registry) is not bool:
             raise SchedulerError("Invalid private registry authorization.")
-        if self.candidate is not None:
+        if self.candidate is not None and not (self.pnpm_workspace is not None and self.candidate.get("kind") == "pnpm_group"):
             selection_args(self.candidate)
         if self.approved_base is not None and not SHA.fullmatch(self.approved_base):
             raise SchedulerError("Invalid approved consumer revision.")

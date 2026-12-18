@@ -56,7 +56,7 @@ upkeep pnpm-prepare --inventory "$bundle/inventory.json" --base "$(cat "$bundle/
 
 Supply the full public npm package response for the selected name, including `versions` and `time`, and the [GitHub evidence snapshot](pr-context.md) from approved repositories. The runner must establish provenance and protect both inputs. Use bounded regular files outside the checkout, without symlinks or parent traversal. Preparation reads the files locally and never requests URLs from the package or snapshot.
 
-The target record must identify the exact name and version and use the canonical public npm tarball URL. Invalid evidence, private routes and mismatched targets stop preparation. A validated package changelog takes precedence over an unambiguous GitHub match. With neither flag, or when no validated link matches, the report leaves `release_notes` empty. The link affects the report and draft text only. The workspace patch stays the same.
+The target record must identify the exact name and version and use the canonical public npm tarball URL. Invalid evidence, private routes and mismatched targets stop preparation. A validated package changelog takes precedence over an unambiguous GitHub match. With neither flag, or when no validated link matches, the report leaves `release_notes` empty. For a group, these single-package evidence flags apply only to the package identified by `--package`; other members have no release-notes link. The link affects the report and draft text only. The workspace patch stays the same.
 
 ## Reproduce the offline rehearsal
 
