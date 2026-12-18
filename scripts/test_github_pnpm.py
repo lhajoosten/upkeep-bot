@@ -29,9 +29,11 @@ class PnpmPolicyTests(unittest.TestCase):
         with self.assertRaises(pnpm.SchedulerError):
             publisher.Policy(**{**publication, "approved_manifests": None}).validate()
 
-    def test_pin_must_be_exact_stable_and_advance_in_same_major(self):
+    def test_pin_or_direct_range_must_advance_to_stable_same_major(self):
         self.assertEqual(pnpm.select_dependency([DEPENDENCY], "package.json", CANDIDATE), DEPENDENCY)
-        for invalid in ({**DEPENDENCY, "constraint": "^2.1.2"}, {**DEPENDENCY, "workspace": "local"}):
+        ranged = {**DEPENDENCY, "constraint": "^2.1.2"}
+        self.assertEqual(pnpm.select_dependency([ranged], "package.json", CANDIDATE), ranged)
+        for invalid in ({**ranged, "catalog": "default"}, {**DEPENDENCY, "workspace": "local"}):
             self.assertIsNone(pnpm.select_dependency([invalid], "package.json", CANDIDATE))
         self.assertIsNone(pnpm.select_dependency([DEPENDENCY], "package.json", {**CANDIDATE, "target": "3.0.0"}))
         self.assertIsNone(pnpm.select_dependency([DEPENDENCY], "package.json", {**CANDIDATE, "target": "2.1.1"}))

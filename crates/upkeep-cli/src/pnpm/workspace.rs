@@ -127,8 +127,12 @@ impl Prepare {
             manifest: self.workspace.join(owner),
             ecosystem: Ecosystem::Npm,
             name: dep.name.clone(),
-            requirement: self.edit.from.clone(),
-            constraint: Some(self.edit.from.clone()),
+            requirement: if self.edit.lockfile_only {
+                dep.requirement.clone()
+            } else {
+                self.edit.from.clone()
+            },
+            constraint: Some(dep.constraint.clone()),
             group: dep
                 .catalog
                 .as_ref()
@@ -143,7 +147,7 @@ impl Prepare {
                 .notes
                 .match_target(checkout, &dep.name, &self.edit.to)?,
             lockfile: self.workspace.join(LOCK),
-            lockfile_only: false,
+            lockfile_only: self.edit.lockfile_only,
         };
         Ok(Prepared {
             files,
@@ -182,6 +186,12 @@ fn reject_hooks(checkout: &Path, inventory: &PnpmInventory) -> Result<(), Failur
             "pnpmfile.js",
             ".npmrc",
         ] {
+            if hook == ".npmrc"
+                && parent.as_os_str().is_empty()
+                && inventory.input_sha256.contains_key(".npmrc")
+            {
+                continue;
+            }
             match dir.symlink_metadata(parent.join(hook)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 _ => return Err(fail("unsupported pnpm hook or registry configuration")),
@@ -215,7 +225,9 @@ fn validate_input(path: &Path, data: &[u8]) -> Result<Option<String>, Failure> {
         return check_manifest(path, data);
     }
     let text = std::str::from_utf8(data).map_err(|_| fail("invalid pnpm input encoding"))?;
-    if path == Path::new(WORKSPACE) {
+    if path == Path::new(".npmrc") {
+        validate_release_age_config(text)?;
+    } else if path == Path::new(WORKSPACE) {
         upkeep_managers::pnpm_preparation_workspace(text)
             .map_err(|_| fail("unsupported pnpm workspace preparation settings"))?;
     } else if path == Path::new(LOCK) {
@@ -225,6 +237,23 @@ fn validate_input(path: &Path, data: &[u8]) -> Result<Option<String>, Failure> {
         return Err(fail("unexpected pnpm preparation input"));
     }
     Ok(None)
+}
+
+fn validate_release_age_config(text: &str) -> Result<(), Failure> {
+    let mut settings = text.lines().filter(|line| !line.trim().is_empty());
+    let line = settings
+        .next()
+        .ok_or_else(|| fail("unsupported pnpm project configuration"))?;
+    let (key, value) = line
+        .split_once('=')
+        .ok_or_else(|| fail("unsupported pnpm project configuration"))?;
+    if key.trim() != "minimum-release-age"
+        || value.trim().parse::<u32>().is_err()
+        || settings.next().is_some()
+    {
+        return Err(fail("unsupported pnpm project configuration"));
+    }
+    Ok(())
 }
 
 fn resolve(
@@ -241,11 +270,35 @@ fn resolve(
     let version = stage(&report, checkout, scratch, &args.workspace)?;
     fs::write(work.join(owner), &updated).map_err(|_| fail("cannot stage pnpm edit"))?;
     let lock = work.join(LOCK);
-    resolver::pnpm(&work, cache, &args.resolver_image, &lock, &version)?;
+    let range = range_update(&args.edit, dep)?;
+    resolver::pnpm(
+        &work,
+        cache,
+        &args.resolver_image,
+        &lock,
+        &version,
+        range
+            .as_ref()
+            .map(|(directory, selector)| (directory.as_str(), selector.as_str())),
+    )?;
     let after = load(&work)?;
     check_resolution(before, &after, dep, &args.edit.to)?;
     bind_changes(&mut report, &after, &args.workspace, owner, &updated)?;
     Ok(report)
+}
+
+fn range_update(edit: &Edit, dep: &PnpmDependency) -> Result<Option<(String, String)>, Failure> {
+    if !edit.lockfile_only {
+        return Ok(None);
+    }
+    let directory = Path::new(&dep.manifest)
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or_else(|| fail("invalid pnpm importer path"))?;
+    Ok(Some((
+        directory.to_owned(),
+        format!("{}@{}", dep.name, edit.to),
+    )))
 }
 
 fn stage(
@@ -316,9 +369,11 @@ fn check_resolution(
             && original.name == selected.name;
         if original == selected || shared {
             expected.version = target.into();
-            expected.constraint = target.into();
-            if !shared {
-                expected.requirement = target.into();
+            if selected.constraint == selected.version {
+                expected.constraint = target.into();
+                if !shared {
+                    expected.requirement = target.into();
+                }
             }
         }
         if expected != *resolved {
@@ -364,7 +419,7 @@ pub(crate) fn delivery_paths(
         .parent()
         .ok_or_else(|| fail("invalid pnpm lockfile path"))?;
     if member.declaration.ecosystem != Ecosystem::Npm
-        || member.lockfile_only
+        || (member.lockfile_only && member.declaration.group.starts_with("catalog:"))
         || report.update_group.is_some()
         || !resolver::valid_image_id(&report.resolver_image)
         || !valid_owner(member, root)
@@ -376,7 +431,7 @@ pub(crate) fn delivery_paths(
     {
         return Err(fail("invalid pnpm preparation evidence"));
     }
-    validate_edits(report, owner, root)?;
+    validate_edits(report, owner, root, member.lockfile_only)?;
     Ok(paths)
 }
 
@@ -389,16 +444,22 @@ fn valid_owner(member: &Member, root: &Path) -> bool {
     }
 }
 
-fn validate_edits(report: &Prepared, owner: &Path, root: &Path) -> Result<(), Failure> {
+fn validate_edits(
+    report: &Prepared,
+    owner: &Path,
+    root: &Path,
+    lock_only: bool,
+) -> Result<(), Failure> {
     for (path, file) in &report.files {
         let relative = path
             .strip_prefix(root)
             .map_err(|_| fail("pnpm file outside workspace"))?;
-        let changed = path == owner || relative == Path::new(LOCK);
+        let changed = (path == owner && !lock_only) || relative == Path::new(LOCK);
         if file.content.is_some()
             || changed != (file.before != file.after)
             || !(relative == Path::new(LOCK)
                 || relative == Path::new(WORKSPACE)
+                || relative == Path::new(".npmrc")
                 || relative.ends_with("package.json"))
         {
             return Err(fail("unexpected pnpm file or edit"));
@@ -437,8 +498,13 @@ pub(crate) fn verify_delivery(
         same_owner
             && dep.name == update.name
             && dep.workspace.is_none()
-            && dep.constraint == member.target
             && dep.version == member.target
+            && if member.lockfile_only {
+                dep.requirement == update.requirement
+                    && Some(&dep.constraint) == update.constraint.as_ref()
+            } else {
+                dep.constraint == member.target
+            }
     });
     if !matches {
         return Err(fail("pnpm target differs from the patch"));

@@ -22,12 +22,15 @@ pub(super) struct Edit {
     /// Registry package name.
     #[arg(long)]
     package: String,
-    /// Exact current pin.
+    /// Exact current locked version.
     #[arg(long)]
     from: String,
     /// Approved newer exact version.
     #[arg(long)]
     to: String,
+    /// Update a compatible direct range without changing the manifest.
+    #[arg(long)]
+    lockfile_only: bool,
 }
 
 fn load(path: &Path) -> Result<upkeep_managers::PnpmInventory, Failure> {
@@ -70,13 +73,36 @@ fn select<'a>(
             "expected one registry dependency, not a local link",
         ));
     }
-    if dep.constraint != args.from || dep.version != args.from {
+    if dep.version != args.from || (!args.lockfile_only && dep.constraint != args.from) {
         return Err(Failure::new(
             5,
             "expected the exact current declaration and locked version",
         ));
     }
+    if args.lockfile_only {
+        validate_range(dep, args)?;
+    }
     Ok(dep)
+}
+
+fn validate_range(dep: &upkeep_managers::PnpmDependency, args: &Edit) -> Result<(), Failure> {
+    let range = node_semver::Range::parse(&dep.constraint)
+        .map_err(|_| Failure::new(5, "invalid pnpm range"))?;
+    let from = node_semver::Version::parse(&args.from)
+        .map_err(|_| Failure::new(5, "invalid pnpm baseline"))?;
+    let target = node_semver::Version::parse(&args.to)
+        .map_err(|_| Failure::new(5, "invalid pnpm target"))?;
+    if dep.catalog.is_some()
+        || dep.constraint == args.from
+        || target <= from
+        || !target.satisfies(&range)
+    {
+        return Err(Failure::new(
+            5,
+            "expected a compatible direct pnpm range update",
+        ));
+    }
+    Ok(())
 }
 
 fn changed_owner<'a>(
@@ -94,6 +120,9 @@ fn changed_owner<'a>(
     let source = prepare::read(&root, Path::new(file))?;
     if report.input_sha256.get(file) != Some(&digest_bytes(source.as_bytes())) {
         return Err(Failure::new(5, "workspace changed during preparation"));
+    }
+    if args.lockfile_only {
+        return Ok((file, source));
     }
     let updated = match &dep.catalog {
         Some(name) => {

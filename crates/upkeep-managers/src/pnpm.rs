@@ -76,6 +76,7 @@ pub fn pnpm_inventory(root: &Path) -> Result<PnpmInventory> {
     let (path, dir) = super::open_root(root).map_err(|_| PnpmError::Discovery)?;
     let mut hashes = BTreeMap::new();
     let (workspace, paths) = workspace_inputs(path, &dir, &mut hashes)?;
+    optional_npmrc(&dir, &mut hashes)?;
     let lock = Lock::parse(&read(&dir, "pnpm-lock.yaml", &mut hashes)?)?;
     let mut manifests = BTreeMap::new();
     let mut bytes = 0;
@@ -94,6 +95,17 @@ pub fn pnpm_inventory(root: &Path) -> Result<PnpmInventory> {
         dependencies,
         input_sha256: hashes,
     })
+}
+
+fn optional_npmrc(dir: &Dir, hashes: &mut BTreeMap<String, String>) -> Result<()> {
+    match dir.symlink_metadata(".npmrc") {
+        Ok(_) => {
+            read(dir, ".npmrc", hashes)?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(PnpmError::Discovery),
+    }
 }
 
 fn workspace_inputs(

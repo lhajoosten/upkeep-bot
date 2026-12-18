@@ -165,8 +165,8 @@ def policy_options(policy: Policy, workspace: Path) -> tuple[list[str], list[str
 
 
 def select_plan(runner: Runner, repo: dict, approved_candidate: dict | None, workspace: Path, consumer: Path,
-                config_options: list[str], options: list[str], seed_manifest: bool = False) -> tuple[Path, list[dict], str | None] | None:
-    status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), *config_options, *options])
+                config_options: list[str], options: list[str], seed_manifest: bool = False, minimum_days: int = 0) -> tuple[Path, list[dict], str | None] | None:
+    status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), "--minimum-days", str(minimum_days), *config_options, *options])
     if status != 0 or monitor["plan"]["complete"] is not True:
         return None
     plan = workspace / "plan.json"

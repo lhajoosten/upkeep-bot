@@ -363,6 +363,7 @@ pub(super) fn pnpm(
     image: &str,
     lock: &Path,
     version: &str,
+    range_update: Option<(&str, &str)>,
 ) -> Result<(), Failure> {
     let mut create = isolated(work, image, true, WORKSPACE_LIMITS)?;
     create.args([
@@ -378,6 +379,9 @@ pub(super) fn pnpm(
         "resolve",
         version,
     ]);
+    if let Some((directory, selector)) = range_update {
+        create.args([directory, selector]);
+    }
     execute(
         create,
         "isolated pnpm resolution failed; check the pinned image and offline seed",

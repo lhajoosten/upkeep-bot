@@ -213,8 +213,13 @@ def seed_pnpm(resolver: str, project: Project, root: Path, cache: Path) -> None:
     # Verify both committed and updated locks online. Pnpm retains native
     # content-hash and policy-bound verification evidence for offline replay.
     run_seed(args + ["install", "--lockfile-only", "--frozen-lockfile", *options])
-    project.apply_edit(root)
-    run_seed(args + ["install", "--lockfile-only", "--no-frozen-lockfile", *options])
+    if project.lock_only:
+        directory = Path(project.dependency["manifest"]).parent.as_posix()
+        selector = f'{project.dependency["name"]}@{project.target}'
+        run_seed(args + ["--dir", f"/project/{directory}", "update", "--no-save", "--lockfile-only", *options, "--", selector])
+    else:
+        project.apply_edit(root)
+        run_seed(args + ["install", "--lockfile-only", "--no-frozen-lockfile", *options])
     # Revalidate every resolved origin before materializing package bytes.
     run_seed([project.cli, "pnpm-inventory", "--path", str(root), "--preparation"])
     run_seed(args + ["install", "--frozen-lockfile", *options])
@@ -256,7 +261,7 @@ def approved_pnpm_seed(runner: Runner, consumer: Path, policy: dict, workspace: 
     with stage("seed_resolution"):
         seed_pnpm(resolver, project, workspace / "seed-project", cache)
     with stage("offline_preparation"):
-        run_seed(project.prepare_args(resolver, cache, policy["approved_base"], workspace / "candidate.patch"))
+        verify_seed(project.prepare_args(resolver, cache, policy["approved_base"], workspace / "candidate.patch"), workspace)
     return cache
 
 
@@ -293,7 +298,7 @@ def approved_cargo_seed(runner: Runner, consumer: Path, policy: dict, workspace:
     with stage("seed_resolution"):
         seed_cargo(resolver, project, workspace / "seed-project", cache, policy["approved_base"])
     with stage("offline_preparation"):
-        run_seed(project.prepare_args(resolver, cache, policy["approved_base"], workspace / "candidate.patch"))
+        verify_seed(project.prepare_args(resolver, cache, policy["approved_base"], workspace / "candidate.patch"), workspace)
     return cache
 
 
@@ -399,13 +404,13 @@ def prepare_registry_cache(runner: Runner, repo: dict, policy: dict, workspace: 
     with stage("approved_project"):
         candidate_manifest = manifest_path(policy["candidate"]["manifest"])
         project = project_directory(consumer, candidate_manifest)
-        if repo["private"] and candidate_manifest.name == "package.json":
+        if repo["private"] and candidate_manifest.name == "package.json" and not policy.get("allow_public_registry", False):
             raise SchedulerError("Private npm cache seeding is not approved.")
         validate_inputs(project, candidate_manifest.name)
         config = project_config(runner, consumer, workspace, candidate_manifest.as_posix())
     with stage("candidate_selection"):
         selected = select_plan(runner, repo, policy["candidate"], workspace, consumer,
-                               ["--config", str(config)], [], seed_manifest=True)
+                               ["--config", str(config)], [], seed_manifest=True, minimum_days=policy.get("minimum_days", 0))
         if selected is None or selected[1] != [policy["candidate"]] or not isinstance(selected[2], str):
             raise SchedulerError("Approved candidate is no longer eligible.")
     with stage("resolver_pull"):
@@ -418,10 +423,15 @@ def prepare_registry_cache(runner: Runner, repo: dict, policy: dict, workspace: 
             "--resolver-image", resolver, "--resolver-cache", str(cache), "--output", str(workspace / "candidate.patch"),
             *selection_args(policy["candidate"])]
     with stage("offline_preparation"):
-        result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=False)
-        if result.returncode:
-            raise SchedulerError("Seed did not pass offline patch preparation.")
+        verify_seed(args, workspace)
     return cache
+
+
+def verify_seed(args: list[str], workspace: Path) -> None:
+    status, evidence = command_json(args)
+    if status != 0:
+        raise SchedulerError("Seed did not pass offline patch preparation.")
+    write_json(workspace / "prepared.json", evidence)
 
 
 def run() -> int:
