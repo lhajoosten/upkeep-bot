@@ -575,3 +575,36 @@ fn excluding_an_adjacent_lockfile_never_resolves_or_fingerprints_it() {
     );
     assert_eq!(monitor["status"], "partial");
 }
+
+#[test]
+fn uv_dependency_group_includes_associate_only_source_declarations() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = "[project]\nname='example'\nversion='0.1.0'\nrequires-python='>=3.12'\n[dependency-groups]\nTest_Tools=['idna==3.10']\nall=[{include-group='test-tools'}]\n";
+    let lock = "version=1\nrevision=5\nrequires-python='>=3.12'\n[[package]]\nname='example'\nversion='0.1.0'\nsource={virtual='.'}\n[package.dev-dependencies]\nall=[{name='idna'}]\ntest-tools=[{name='idna'}]\n[package.metadata.requires-dev]\nall=[{name='idna',specifier='==3.10'}]\ntest-tools=[{name='idna',specifier='==3.10'}]\n[[package]]\nname='idna'\nversion='3.10'\nsource={registry='https://pypi.org/simple'}\n";
+    fs::write(root.path().join("pyproject.toml"), manifest).unwrap();
+    fs::write(root.path().join("uv.lock"), lock).unwrap();
+    let report = inventory(root.path(), 0);
+    assert_eq!(report["summary"]["declarations"], 1);
+    assert_eq!(
+        report["resolved"][0]["declarations"][0]["group"],
+        "dependency-group:Test_Tools"
+    );
+    assert_eq!(
+        report["resolved"][0]["declarations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for stale in [
+        lock.replacen("all=[{name='idna'}]", "all=[]", 1),
+        lock.replacen(
+            "all=[{name='idna',specifier='==3.10'}]",
+            "all=[{name='idna',specifier='==3.9'}]",
+            1,
+        ),
+    ] {
+        fs::write(root.path().join("uv.lock"), stale).unwrap();
+        assert_eq!(inventory(root.path(), 4)["resolved"], json!([]));
+    }
+}

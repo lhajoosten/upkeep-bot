@@ -29,6 +29,7 @@ pub(super) fn parse_manifest(contents: &str, path: &Path, report: &mut ScanRepor
         }
     };
     report_unsupported_sections(&document, path, report);
+    extract_groups(&document, path, report);
     let Some(project) = document.get("project") else {
         return;
     };
@@ -68,15 +69,23 @@ pub(super) fn parse_manifest(contents: &str, path: &Path, report: &mut ScanRepor
     }
 }
 
-fn report_unsupported_sections(document: &toml::Table, path: &Path, report: &mut ScanReport) {
-    if document.contains_key("dependency-groups") {
-        diagnostic(
-            report,
-            path,
-            DiagnosticCode::Unsupported,
-            "PEP 735 dependency-groups are not supported yet; only PEP 621 sections are scanned",
-        );
+fn extract_groups(document: &toml::Table, path: &Path, report: &mut ScanReport) {
+    match super::python_groups::parse(document) {
+        Ok(groups) => {
+            for group in groups.declared.into_values() {
+                extract(
+                    group.requirements,
+                    &format!("dependency-group:{}", group.name),
+                    path,
+                    report,
+                );
+            }
+        }
+        Err(message) => diagnostic(report, path, DiagnosticCode::InvalidManifest, message),
     }
+}
+
+fn report_unsupported_sections(document: &toml::Table, path: &Path, report: &mut ScanReport) {
     if let Some(tool) = document.get("tool").and_then(toml::Value::as_table) {
         for name in ["poetry", "pdm", "uv"] {
             if let Some(value) = tool.get(name) {

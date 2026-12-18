@@ -26,6 +26,8 @@ struct Package {
     #[serde(default)]
     optional_dependencies: BTreeMap<ExtraName, Vec<Edge>>,
     #[serde(default)]
+    dev_dependencies: BTreeMap<String, Vec<Edge>>,
+    #[serde(default)]
     metadata: Metadata,
 }
 #[derive(Deserialize)]
@@ -40,6 +42,8 @@ struct Edge {
 struct Metadata {
     #[serde(default, rename = "requires-dist")]
     requirements: Vec<LockedRequirement>,
+    #[serde(default, rename = "requires-dev")]
+    dev_requirements: BTreeMap<String, Vec<LockedRequirement>>,
 }
 
 #[derive(Deserialize)]
@@ -78,28 +82,25 @@ pub(super) fn parse(
     let owner = project_owner(path, &lock, &project)?;
     let environment = python_environment(path, &project)?;
     check_root_edges(path, owner, deps)?;
-    let mut matched_requirements = std::collections::BTreeSet::new();
     let mut associations_left = remaining;
     let mut records = registry_records(path, &lock)?;
-    for dep in deps {
-        let (index, range, marker) = match_requirement(path, owner, dep)?;
-        matched_requirements.insert(index);
-        if marker.is_disjoint(&environment) {
-            continue;
-        }
-        associate_edges(
-            path,
-            owner,
-            dep,
-            &range,
-            &marker,
-            &mut records,
-            &mut associations_left,
-        )?;
-    }
-    if matched_requirements.len() != owner.metadata.requirements.len() {
-        return Err(invalid("uv.lock contains stale declaration metadata"));
-    }
+    check_regular_groups(
+        path,
+        owner,
+        deps,
+        &environment,
+        &mut records,
+        &mut associations_left,
+    )?;
+    check_dev_groups(
+        path,
+        owner,
+        &project,
+        deps,
+        &environment,
+        &mut records,
+        &mut associations_left,
+    )?;
     Ok(records
         .into_iter()
         .flat_map(|(name, versions)| {
@@ -114,6 +115,41 @@ pub(super) fn parse(
                 })
         })
         .collect())
+}
+
+fn check_regular_groups(
+    path: &Path,
+    owner: &Package,
+    deps: &[&Dependency],
+    environment: &MarkerTree,
+    records: &mut Records<'_>,
+    associations_left: &mut usize,
+) -> Result<(), Diagnostic> {
+    let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
+    let mut matched_requirements = std::collections::BTreeSet::new();
+    for dep in deps
+        .iter()
+        .filter(|dep| !dep.group.starts_with("dependency-group:"))
+    {
+        let (index, range, marker) = match_requirement(path, &owner.metadata.requirements, dep)?;
+        matched_requirements.insert(index);
+        if marker.is_disjoint(environment) {
+            continue;
+        }
+        associate_edges(
+            path,
+            regular_edges(path, owner, dep)?,
+            dep,
+            &range,
+            &marker,
+            records,
+            associations_left,
+        )?;
+    }
+    if matched_requirements.len() != owner.metadata.requirements.len() {
+        return Err(invalid("uv.lock contains stale declaration metadata"));
+    }
+    Ok(())
 }
 
 fn read_lock(path: &Path, body: &str, remaining: usize) -> Result<Lock, Diagnostic> {
@@ -246,7 +282,7 @@ fn registry_records<'a>(path: &Path, lock: &'a Lock) -> Result<Records<'a>, Diag
 
 fn match_requirement(
     path: &Path,
-    owner: &Package,
+    requirements: &[LockedRequirement],
     dep: &Dependency,
 ) -> Result<(usize, VersionSpecifiers, MarkerTree), Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
@@ -270,9 +306,7 @@ fn match_requirement(
         );
     }
     let extras = req.extras.into_iter().collect();
-    let index = owner
-        .metadata
-        .requirements
+    let index = requirements
         .iter()
         .position(|r| {
             r.name == req.name
@@ -284,16 +318,115 @@ fn match_requirement(
     Ok((index, range, req.marker))
 }
 
-fn associate_edges(
+fn check_dev_groups(
     path: &Path,
     owner: &Package,
-    dep: &Dependency,
-    range: &VersionSpecifiers,
-    marker: &MarkerTree,
+    project: &toml::Table,
+    deps: &[&Dependency],
+    environment: &MarkerTree,
     records: &mut Records<'_>,
     associations_left: &mut usize,
 ) -> Result<(), Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
+    let groups = super::python_groups::parse(project).map_err(invalid)?;
+    for key in owner
+        .dev_dependencies
+        .keys()
+        .chain(owner.metadata.dev_requirements.keys())
+    {
+        let normalized = key
+            .parse::<ExtraName>()
+            .map_err(|_| invalid("invalid uv dependency group name"))?;
+        if normalized.as_ref() != key || !groups.declared.contains_key(&normalized) {
+            return Err(invalid("uv.lock has a stale dependency group"));
+        }
+    }
+    let mut by_group: BTreeMap<&str, Vec<&Dependency>> = BTreeMap::new();
+    for dep in deps {
+        if let Some(group) = dep.group.strip_prefix("dependency-group:") {
+            by_group.entry(group).or_default().push(dep);
+        }
+    }
+    for (name, members) in &groups.members {
+        let declarations: Vec<_> = members
+            .iter()
+            .flat_map(|member| {
+                let group = &groups.declared[member];
+                by_group
+                    .get(group.name.as_str())
+                    .into_iter()
+                    .flatten()
+                    .copied()
+            })
+            .collect();
+        let requirements = owner
+            .metadata
+            .dev_requirements
+            .get(name.as_ref())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let edges = owner
+            .dev_dependencies
+            .get(name.as_ref())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        verify_dev_group(
+            path,
+            &declarations,
+            requirements,
+            edges,
+            environment,
+            records,
+            associations_left,
+        )?;
+    }
+    Ok(())
+}
+
+fn verify_dev_group(
+    path: &Path,
+    declarations: &[&Dependency],
+    requirements: &[LockedRequirement],
+    edges: &[Edge],
+    environment: &MarkerTree,
+    records: &mut Records<'_>,
+    associations_left: &mut usize,
+) -> Result<(), Diagnostic> {
+    let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
+    if edges.iter().any(|edge| {
+        !declarations
+            .iter()
+            .any(|dep| dep.name == edge.name.as_ref())
+    }) {
+        return Err(invalid("uv.lock has a stale dependency group edge"));
+    }
+    let mut matched = std::collections::BTreeSet::new();
+    for dep in declarations {
+        let (index, range, marker) = match_requirement(path, requirements, dep)?;
+        matched.insert(index);
+        if !marker.is_disjoint(environment) {
+            associate_edges(
+                path,
+                edges,
+                dep,
+                &range,
+                &marker,
+                records,
+                associations_left,
+            )?;
+        }
+    }
+    if matched.len() != requirements.len() {
+        return Err(invalid("uv.lock has stale dependency group metadata"));
+    }
+    Ok(())
+}
+
+fn regular_edges<'a>(
+    path: &Path,
+    owner: &'a Package,
+    dep: &Dependency,
+) -> Result<&'a [Edge], Diagnostic> {
     let edges = if dep.group == "project" {
         Some(&owner.dependencies)
     } else {
@@ -302,8 +435,25 @@ fn associate_edges(
             .and_then(|g| g.parse::<ExtraName>().ok())
             .and_then(|g| owner.optional_dependencies.get(&g))
     };
+    edges.map(Vec::as_slice).ok_or_else(|| {
+        issue(
+            path,
+            DiagnosticCode::InvalidManifest,
+            "uv.lock lacks the declaration group",
+        )
+    })
+}
 
-    let edges = edges.ok_or_else(|| invalid("uv.lock lacks the declaration group"))?;
+fn associate_edges(
+    path: &Path,
+    edges: &[Edge],
+    dep: &Dependency,
+    range: &VersionSpecifiers,
+    marker: &MarkerTree,
+    records: &mut Records<'_>,
+    associations_left: &mut usize,
+) -> Result<(), Diagnostic> {
+    let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
     let mut matched = false;
     for edge in edges
         .iter()

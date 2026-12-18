@@ -2,7 +2,7 @@
 
 ## Discovery
 
-Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies/optional groups use PEP 508/440 semantics. TypeScript and JavaScript package.json dependencies/devDependencies/peerDependencies/optionalDependencies use npm range semantics. Sorted JSON preserves source paths, groups, and original declarations. Unsupported/dynamic inputs produce explicit diagnostics and exit 4. No registries, scripts, file updates, or pull-request automation run during scanning.
+Discovery is recursive, bounded, and read-only. Python PEP 621 dependencies and optional groups, as well as PEP 735 dependency groups, use PEP 508/440 semantics. TypeScript and JavaScript package.json dependencies/devDependencies/peerDependencies/optionalDependencies use npm range semantics. Sorted JSON preserves source paths, groups, and original declarations. Unsupported/dynamic inputs produce explicit diagnostics and exit 4. No registries, scripts, file updates, or pull-request automation run during scanning.
 
 The offline `scan`, `inventory`, and recorded-metadata `plan` commands have CI coverage configured for Linux, macOS, and Windows. Their JSON repository paths use forward slashes as separators. A literal backslash in a Unix filename remains a literal character. JSON paths must be valid UTF-8. Native preparation and delivery workflows and container execution are not covered by those platform checks.
 
