@@ -10,11 +10,11 @@ See [release proposal previews](docs/releasing.md) for release-log onboarding an
 
 ## Lint Gate
 
-Install the same Lint Gate v0.5.0 revision as CI with Rust and a C compiler.
+Install the same Lint Gate v0.8.0 revision as CI with Rust and a C compiler.
 Run these commands from the repository root.
 
 ```sh
-cargo install --locked --git https://github.com/lhajoosten/lint-gate --rev c256846c48e2afee65cbd5478041bb8b6ab7e0bd lint-gate
+cargo install --locked --git https://github.com/lhajoosten/lint-gate --rev 9d31705b5de3a2829b42fd2be9bda4894845a9e3 lint-gate
 lint-gate validate --root .
 lint-gate scan --root . --format text
 ```
@@ -22,12 +22,13 @@ lint-gate scan --root . --format text
 Rust CI requires the read-only scanner to succeed for `quality`. Pull requests
 use the base policy and validate the candidate policy separately. Review
 `.lint-gate/policy.json` changes alongside local results. Run the proposed policy locally before
-merging a policy change. Strict mode blocks every enabled rule at error
-severity. Rust and Python cyclomatic complexity and Python cognitive
+merging a policy change. Strict mode blocks findings at error severity.
+Rust and Python cyclomatic complexity and Python cognitive
 complexity must each be at most 12. Python empty exception handlers and
 control flow leaving finally blocks also block the check. Fix the source
-and rerun the scan. Duplication analysis in this version supports TypeScript
-and TSX only. The npm fixtures are data.
+and rerun the scan. Rust and Python callables with nesting deeper than
+three levels or more than five parameters produce nonblocking warnings.
+The npm fixtures are data.
 
 ## Pull request titles
 
