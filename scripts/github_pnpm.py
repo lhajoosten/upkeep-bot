@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -28,13 +29,58 @@ def validate_policy(root: str, candidate: dict | None) -> None:
     workspace = relative(root, root_allowed=True)
     if not candidate or candidate.get("kind") not in {"individual", "pnpm_group"}:
         raise SchedulerError("Pnpm publication requires an approved candidate.")
-    if candidate["kind"] == "pnpm_group" and (set(candidate) != {"kind", "manifest", "group", "package", "target"} or candidate["package"] != "react"):
-        raise SchedulerError("Invalid pnpm React group selection.")
+    if candidate["kind"] == "pnpm_group":
+        validate_group_candidate(candidate)
     manifest = relative(candidate["manifest"])
     if manifest.name != "package.json" or not manifest.is_relative_to(workspace):
         raise SchedulerError("Candidate is outside the approved pnpm workspace.")
     if not VERSION.fullmatch(candidate["target"]):
         raise SchedulerError("Pnpm publication requires an exact stable target.")
+
+
+def validate_group_candidate(candidate: dict) -> None:
+    if set(candidate) != {"kind", "manifest", "group", "package", "target", "update_group", "packages"}:
+        raise SchedulerError("Invalid pnpm group selection.")
+    packages = candidate["packages"]
+    name = candidate["update_group"]
+    if not isinstance(packages, list) or not 2 <= len(packages) <= 32 or packages != sorted(set(packages)):
+        raise SchedulerError("Invalid pnpm group members.")
+    if candidate["package"] != packages[0] or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name):
+        raise SchedulerError("Invalid pnpm group name or anchor.")
+
+
+def configured_groups(cli: str, checkout: Path, workspace: str) -> dict:
+    return json.loads(native([cli, "pnpm-inventory", "--groups", "--path", str(checkout), "--workspace", workspace or "."]))
+
+
+def member_identity(dep: dict) -> dict:
+    return {key: dep[key] for key in ("manifest", "group", "name")}
+
+
+def group_members(dependencies: list[dict], members: list[dict]) -> list[dict]:
+    return [dep for dep in dependencies if member_identity(dep) in members]
+
+
+def matching_group_pins(members: list[dict], expected: int) -> bool:
+    if len(members) != expected or not 2 <= len(members) <= 32:
+        return False
+    first = members[0]
+    return all(member["manifest"] == first["manifest"] and member["group"] == first["group"]
+               and member["catalog"] is None and member["workspace"] is None
+               and member["constraint"] == member["version"] == first["version"] for member in members)
+
+
+def validate_group_membership(cli: str, checkout: Path, workspace: str, candidate: dict, dependencies: list[dict]) -> bool:
+    groups = configured_groups(cli, checkout, workspace)
+    prefix = relative(workspace, root_allowed=True)
+    identities = [{**member_identity(dep), "manifest": (prefix / relative(dep["manifest"])).as_posix()} for dep in dependencies]
+    anchor = {"manifest": candidate["manifest"], "group": candidate["group"], "name": candidate["package"]}
+    matches = {name: members for name, members in groups.items() if anchor in members}
+    if candidate["kind"] == "individual":
+        return not matches
+    members = matches.get(candidate["update_group"], [])
+    selected = [dep for dep, identity in zip(dependencies, identities) if identity in members]
+    return matching_group_pins(selected, len(members)) and sorted(dep["name"] for dep in selected) == candidate["packages"]
 
 
 @dataclass(frozen=True)
@@ -48,7 +94,8 @@ class Project:
     dependency: dict
     target: str
     version: str
-    react_group: bool = False
+    update_group: str | None = None
+    packages: tuple[str, ...] = ()
 
     @classmethod
     def select(cls, cli: str, checkout: Path, root: str, workspace: Path, candidate: dict,
@@ -71,15 +118,15 @@ class Project:
         version = pin.removeprefix("pnpm@")
         if version not in TOOLCHAINS or pin != f"pnpm@{version}":
             raise SchedulerError("Unsupported pnpm package-manager pin.")
-        grouped = candidate["kind"] == "pnpm_group"
-        if not valid_react_selection(report["dependencies"], selected, grouped):
+        if not validate_group_membership(cli, checkout, root, candidate, report["dependencies"]):
             return None
-        result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version, grouped)
+        result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version,
+                     candidate.get("update_group"), tuple(candidate.get("packages", ())))
         result.validate_edit()
         return result if result.eligible(workspace) else None
 
     def validate_edit(self) -> None:
-        if self.lock_only or self.react_group:
+        if self.lock_only or self.update_group:
             native([self.cli, "pnpm-edit", "--path", str(self.path), *self.update_args()], 1024 * 1024)
 
     def eligible(self, workspace: Path) -> bool:
@@ -87,7 +134,7 @@ class Project:
         config, feed = workspace / "pnpm-config.json", workspace / "pnpm-feed.json"
         config.write_text('{"version":1,"managers":["npm"]}')
         feed.write_text('{"feeds":{}}')
-        packages = ["react", "react-dom"] if self.react_group else [self.dependency["name"]]
+        packages = self.packages or (self.dependency["name"],)
         return all(self.eligible_release(config, feed, name) for name in packages)
 
     def eligible_release(self, config: Path, feed: Path, name: str) -> bool:
@@ -105,8 +152,10 @@ class Project:
                 "--package", self.dependency["name"], "--from", self.dependency["version"], "--to", self.target]
         if self.lock_only:
             args.append("--lockfile-only")
-        if self.react_group:
-            args.append("--react-group")
+        if self.update_group is not None:
+            args.extend(["--update-group", self.update_group])
+            for name in self.packages[1:]:
+                args.extend(["--with-package", name])
         return args
 
     def stage(self, project: Path) -> None:
@@ -147,25 +196,3 @@ def select_dependency(dependencies: list[dict], manifest: str, candidate: dict) 
     old = tuple(map(int, dep["version"].split(".")))
     new = tuple(map(int, candidate["target"].split(".")))
     return dep if old[0] == new[0] and old < new else None
-
-
-def react_partner(dependencies: list[dict], dep: dict) -> list[dict]:
-    partner = {"react": "react-dom", "react-dom": "react"}.get(dep["name"])
-    owners = {dep["manifest"]}
-    if dep["catalog"] is not None:
-        owners.update(other["manifest"] for other in dependencies if other["name"] == dep["name"] and other["catalog"] == dep["catalog"])
-    return [other for other in dependencies if other["name"] == partner and other["manifest"] in owners]
-
-
-def matching_react_pins(dep: dict, partners: list[dict]) -> bool:
-    if dep["name"] != "react" or len(partners) != 1:
-        return False
-    partner = partners[0]
-    return (dep["group"] == partner["group"] and dep["catalog"] is None and partner["catalog"] is None
-            and dep["workspace"] is None and partner["workspace"] is None
-            and dep["constraint"] == dep["version"] == partner["constraint"] == partner["version"])
-
-
-def valid_react_selection(dependencies: list[dict], dep: dict, grouped: bool) -> bool:
-    paired = react_partner(dependencies, dep)
-    return grouped == bool(paired) and (not grouped or matching_react_pins(dep, paired))

@@ -134,10 +134,7 @@ impl Prepare {
             base_revision: self.base.clone(),
             resolver_image: self.resolver_image.clone(),
             patch_sha256: String::new(),
-            update_group: self
-                .edit
-                .react_group
-                .then(|| react_group_name(&self.workspace.join(owner))),
+            update_group: self.edit.update_group.clone(),
             security: None,
             runtime: false,
         })
@@ -403,10 +400,6 @@ fn shared_catalog(selected: &PnpmDependency, original: &PnpmDependency) -> bool 
         && original.name == selected.name
 }
 
-fn react_group_name(owner: &Path) -> String {
-    format!("react ({})", owner.to_string_lossy().replace('\\', "/"))
-}
-
 fn bind_changes(
     report: &mut Prepared,
     after: &PnpmInventory,
@@ -459,27 +452,37 @@ pub(crate) fn delivery_paths(
 fn valid_group(report: &Prepared) -> bool {
     match (&report.update_group, report.updates.as_slice()) {
         (None, [_]) => true,
-        (Some(name), [react, dom]) => {
-            let owner = &react.declaration.manifest;
-            name == &react_group_name(owner)
-                && react.declaration.name == "react"
-                && dom.declaration.name == "react-dom"
-                && matching_group_members(react, dom)
+        (Some(name), [first, remaining @ ..]) => {
+            super::valid_group_name(name)
+                && (1..32).contains(&remaining.len())
+                && !first.lockfile_only
+                && !first.declaration.group.starts_with("catalog:")
+                && distinct_members(&report.updates)
+                && remaining
+                    .iter()
+                    .all(|member| matching_group_members(first, member))
         }
         _ => false,
     }
 }
 
-fn matching_group_members(react: &Member, dom: &Member) -> bool {
-    dom.declaration.ecosystem == Ecosystem::Npm
-        && dom.declaration.manifest == react.declaration.manifest
-        && dom.declaration.group == react.declaration.group
-        && !react.declaration.group.starts_with("catalog:")
-        && react.lockfile == dom.lockfile
-        && react.baseline == dom.baseline
-        && react.target == dom.target
-        && !react.lockfile_only
-        && !dom.lockfile_only
+fn distinct_members(members: &[Member]) -> bool {
+    members
+        .iter()
+        .map(|member| &member.declaration.name)
+        .collect::<BTreeSet<_>>()
+        .len()
+        == members.len()
+}
+
+fn matching_group_members(first: &Member, member: &Member) -> bool {
+    member.declaration.ecosystem == Ecosystem::Npm
+        && member.declaration.manifest == first.declaration.manifest
+        && member.declaration.group == first.declaration.group
+        && first.lockfile == member.lockfile
+        && first.baseline == member.baseline
+        && first.target == member.target
+        && !member.lockfile_only
 }
 
 fn valid_owner(member: &Member, root: &Path) -> bool {

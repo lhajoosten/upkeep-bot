@@ -44,18 +44,19 @@ class RecurringPolicyTests(unittest.TestCase):
         self.assertEqual(selection.compatible_versions(rows, "1.2.3"), ["1.3.0", "1.2.4"])
         self.assertEqual(selection.compatible_versions([row("0.3.0"), row("0.2.4")], "0.2.3"), ["0.2.4"])
 
-    def test_react_group_uses_a_shared_eligible_target(self):
-        react = {"name": "react", "manifest": "package.json", "group": "dependencies", "version": "19.2.0", "constraint": "19.2.0", "catalog": None, "workspace": None}
-        dom = {**react, "name": "react-dom"}
+    def test_declared_group_uses_a_shared_eligible_target(self):
+        first = {"name": "first", "manifest": "package.json", "group": "dependencies", "version": "19.2.0", "constraint": "19.2.0", "catalog": None, "workspace": None}
+        second = {**first, "name": "second"}
+        members = [selection.member_identity(dep) for dep in (first, second)]
         class Metadata:
             def full(self, name):
                 return False
             def versions(self, name, baseline):
-                return ["19.3.2", "19.3.1"] if name == "react" else ["19.3.1"]
-        result = selection.react_group_candidate(react, [dom], Metadata())
-        self.assertEqual(result, {"kind": "pnpm_group", "manifest": "package.json", "group": "dependencies", "package": "react", "target": "19.3.1"})
-        self.assertIsNone(selection.react_group_candidate(dom, [react], Metadata()))
-        self.assertIsNone(selection.react_group_candidate(react, [{**dom, "constraint": "^19.2.0"}], Metadata()))
+                return ["19.3.2", "19.3.1"] if name == "first" else ["19.3.1"]
+        result = selection.grouped_candidate("runtime", members, [first, second], Metadata())
+        self.assertEqual(result, {"kind": "pnpm_group", "manifest": "package.json", "group": "dependencies", "package": "first", "target": "19.3.1", "update_group": "runtime", "packages": ["first", "second"]})
+        self.assertIsNone(selection.grouped_candidate("runtime", members, [first], Metadata()))
+        self.assertIsNone(selection.grouped_candidate("runtime", members, [first, {**second, "constraint": "^19.2.0"}], Metadata()))
         scope = policy.Scope("pnpm", SCOPE.resolver_image, ["package.json"], "")
         self.assertEqual(scope.seed_policy(REPOSITORY, BASE, result)["candidate"], result)
 

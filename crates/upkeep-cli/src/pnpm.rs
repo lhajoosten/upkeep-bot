@@ -31,9 +31,12 @@ pub(super) struct Edit {
     /// Update a compatible direct range without changing the manifest.
     #[arg(long)]
     lockfile_only: bool,
-    /// Update the same-importer React and React DOM exact pins together.
-    #[arg(long, conflicts_with = "lockfile_only")]
-    react_group: bool,
+    /// Caller-defined name for a same-version dependency group.
+    #[arg(long, conflicts_with = "lockfile_only", requires = "with_package")]
+    update_group: Option<String>,
+    /// Additional exact direct package in the same importer and dependency section.
+    #[arg(long, requires = "update_group")]
+    with_package: Vec<String>,
 }
 
 fn load(path: &Path) -> Result<upkeep_managers::PnpmInventory, Failure> {
@@ -47,6 +50,67 @@ pub(super) fn inventory(path: &Path, preparation: bool) -> Result<(), Failure> {
     }
     serde_json::to_writer_pretty(io::stdout().lock(), &report)
         .map_err(|_| Failure::new(5, "cannot write pnpm inventory"))
+}
+
+pub(super) fn inventory_or_groups(
+    path: &Path,
+    preparation: bool,
+    list_groups: bool,
+    workspace: &Path,
+    config: Option<&Path>,
+) -> Result<(), Failure> {
+    if list_groups {
+        groups(path, workspace, config)
+    } else {
+        inventory(path, preparation)
+    }
+}
+
+pub(super) fn groups(
+    repository: &Path,
+    workspace: &Path,
+    config: Option<&Path>,
+) -> Result<(), Failure> {
+    let root = repository
+        .canonicalize()
+        .map_err(|_| Failure::new(5, "cannot access pnpm repository"))?;
+    let workspace = if workspace == Path::new(".") {
+        Path::new("")
+    } else {
+        workspace
+    };
+    if !workspace
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(Failure::new(5, "invalid pnpm workspace path"));
+    }
+    let project = root.join(workspace);
+    if project.canonicalize().ok().as_deref() != Some(&project) {
+        return Err(Failure::new(5, "pnpm workspace must not follow symlinks"));
+    }
+    let default = root.join("upkeep.yaml");
+    let (config, _) = super::config_snapshot(config.unwrap_or(&default), config.is_none())?;
+    let inventory = load(&project)?;
+    let mut groups = std::collections::BTreeMap::<String, Vec<serde_json::Value>>::new();
+    for dep in &inventory.dependencies {
+        let manifest = workspace
+            .join(&dep.manifest)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let names = config.update_groups("npm", &dep.name, &manifest);
+        if names.len() > 1 {
+            return Err(Failure::new(5, "ambiguous pnpm update group"));
+        }
+        if let Some(name) = names.first() {
+            groups
+                .entry((*name).to_owned())
+                .or_default()
+                .push(serde_json::json!({"manifest":manifest,"group":dep.group,"name":dep.name}));
+        }
+    }
+    serde_json::to_writer_pretty(io::stdout().lock(), &groups)
+        .map_err(|_| Failure::new(5, "cannot write pnpm group membership"))
 }
 
 pub(super) fn edit(args: Edit) -> Result<(), Failure> {
@@ -93,63 +157,59 @@ fn select_updates<'a>(
     args: &Edit,
 ) -> Result<Vec<&'a upkeep_managers::PnpmDependency>, Failure> {
     let dep = select(report, args)?;
-    let partner = match dep.name.as_str() {
-        "react" => "react-dom",
-        "react-dom" => "react",
-        _ => "",
-    };
-    let paired: Vec<_> = report
-        .dependencies
-        .iter()
-        .filter(|other| other.name == partner && shares_react_owner(report, dep, other))
-        .collect();
-    if paired.is_empty() && !args.react_group {
+    if args.update_group.is_none() {
         return Ok(vec![dep]);
     }
-    let [other] = paired.as_slice() else {
-        return Err(Failure::new(
-            5,
-            "React group requires exactly two direct pins",
-        ));
-    };
-    if !args.react_group
-        || args.package != "react"
-        || args.lockfile_only
-        || !matching_react_pins(dep, other, &args.from)
+    let mut names = std::collections::BTreeSet::from([args.package.as_str()]);
+    for name in &args.with_package {
+        if !names.insert(name) {
+            return Err(Failure::new(5, "duplicate pnpm group member"));
+        }
+    }
+    if names.len() < 2
+        || names.len() > 32
+        || !valid_group_name(args.update_group.as_deref().unwrap_or_default())
+    {
+        return Err(Failure::new(5, "invalid pnpm group name or size"));
+    }
+    names
+        .into_iter()
+        .map(|name| group_member(report, args, name))
+        .collect()
+}
+
+fn group_member<'a>(
+    report: &'a upkeep_managers::PnpmInventory,
+    args: &Edit,
+    name: &str,
+) -> Result<&'a upkeep_managers::PnpmDependency, Failure> {
+    let mut matches = report
+        .dependencies
+        .iter()
+        .filter(|dep| dep.manifest == args.manifest && dep.group == args.group && dep.name == name);
+    let dep = matches
+        .next()
+        .ok_or_else(|| Failure::new(5, "missing pnpm group member"))?;
+    if matches.next().is_some()
+        || dep.catalog.is_some()
+        || dep.workspace.is_some()
+        || dep.constraint != args.from
+        || dep.version != args.from
     {
         return Err(Failure::new(
             5,
-            "React and React DOM must update together from matching exact pins",
+            "pnpm group requires matching exact direct pins",
         ));
     }
-    Ok(vec![dep, *other])
+    Ok(dep)
 }
 
-fn shares_react_owner(
-    report: &upkeep_managers::PnpmInventory,
-    dep: &upkeep_managers::PnpmDependency,
-    partner: &upkeep_managers::PnpmDependency,
-) -> bool {
-    dep.manifest == partner.manifest
-        || (dep.catalog.is_some()
-            && report.dependencies.iter().any(|consumer| {
-                consumer.name == dep.name
-                    && consumer.catalog == dep.catalog
-                    && consumer.manifest == partner.manifest
-            }))
-}
-
-fn matching_react_pins(
-    dep: &upkeep_managers::PnpmDependency,
-    other: &upkeep_managers::PnpmDependency,
-    from: &str,
-) -> bool {
-    dep.catalog.is_none()
-        && other.catalog.is_none()
-        && other.workspace.is_none()
-        && other.group == dep.group
-        && other.version == from
-        && other.constraint == from
+fn valid_group_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
 fn validate_range(dep: &upkeep_managers::PnpmDependency, args: &Edit) -> Result<(), Failure> {

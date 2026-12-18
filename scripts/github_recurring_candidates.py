@@ -8,7 +8,7 @@ from pathlib import Path
 from github_cargo import group as cargo_group
 from github_dependency_publisher import select_plan
 from github_pin_publisher import Runner
-from github_pnpm import matching_react_pins, react_partner
+from github_pnpm import configured_groups, group_members, matching_group_pins, member_identity
 from github_recurring_policy import MINIMUM_DAYS, Scope
 from github_scheduler import SchedulerError
 from github_uv_cache import manifest_path, project_config, project_directory, validate_inputs
@@ -145,27 +145,41 @@ def workspace_candidate(cli: str, scope: Scope, checkout: Path, dep: dict, versi
             "package": dep["name"], "target": target}
 
 
-def recurring_workspace_candidate(runner: Runner, scope: Scope, checkout: Path, dep: dict, metadata: MetadataCache, dependencies: list[dict]) -> dict | None:
-    if scope.ecosystem == "pnpm":
-        partners = react_partner(dependencies, dep)
-        if partners:
-            return react_group_candidate(dep, partners, metadata)
-    versions = metadata.versions(dep["name"], dep["version"])
-    return workspace_candidate(runner.upkeep, scope, checkout, dep, versions)
+def grouped_candidate(name: str, members: list[dict], dependencies: list[dict], metadata: MetadataCache) -> dict | None:
+    selected = group_members(dependencies, members)
+    if not matching_group_pins(selected, len(members)):
+        return None
+    packages = sorted(dep["name"] for dep in selected)
+    if len(set(packages)) != len(packages):
+        return None
+    first = selected[0]
+    versions = common_versions(metadata, packages, first["version"])
+    if not versions:
+        return None
+    return {"kind": "pnpm_group", "manifest": first["manifest"], "group": first["group"],
+            "package": packages[0], "target": versions[0], "update_group": name, "packages": packages}
 
 
-def react_group_candidate(dep: dict, partners: list[dict], metadata: MetadataCache) -> dict | None:
-    if not matching_react_pins(dep, partners) or metadata.full("react-dom"):
-        return None
-    versions = metadata.versions("react", dep["version"])
-    if metadata.full("react-dom"):
-        return None
-    other = set(metadata.versions("react-dom", dep["version"]))
-    target = next((version for version in versions if version in other), None)
-    if target is None:
-        return None
-    return {"kind": "pnpm_group", "manifest": dep["manifest"], "group": dep["group"],
-            "package": "react", "target": target}
+def common_versions(metadata: MetadataCache, packages: list[str], baseline: str) -> list[str]:
+    versions = []
+    for name in packages:
+        if metadata.full(name):
+            metadata.complete = False
+            return []
+        versions.append(metadata.versions(name, baseline))
+    first, *others = versions
+    return [version for version in first if all(version in other for other in others)]
+
+
+def configured_candidates(groups: dict, dependencies: list[dict], metadata: MetadataCache) -> list[dict]:
+    candidates = []
+    for name, members in sorted(groups.items()):
+        candidate = grouped_candidate(name, members, dependencies, metadata)
+        if candidate is not None:
+            candidates.append(candidate)
+        if len(candidates) >= MAX_CANDIDATES:
+            break
+    return candidates
 
 
 def workspace_candidates(runner: Runner, scope: Scope, checkout: Path, workspace: Path) -> Search:
@@ -174,17 +188,24 @@ def workspace_candidates(runner: Runner, scope: Scope, checkout: Path, workspace
         return Search([], False)
     lookup = npm_lookup_args(runner.upkeep, checkout, workspace) if scope.ecosystem == "pnpm" else [runner.upkeep, "inspect", "crates-io", "--minimum-days", str(MINIMUM_DAYS)]
     metadata = MetadataCache(lookup)
-    candidates = []
-    for dep in workspace_declarations(report, scope.ecosystem):
+    groups = configured_groups(runner.upkeep, checkout, scope.workspace) if scope.ecosystem == "pnpm" else {}
+    candidates = configured_candidates(groups, report["dependencies"], metadata)
+    grouped = [member for members in groups.values() for member in members]
+    declarations = [dep for dep in workspace_declarations(report, scope.ecosystem) if member_identity(dep) not in grouped]
+    return individual_candidates(runner, scope, checkout, metadata, candidates, declarations)
+
+
+def individual_candidates(runner: Runner, scope: Scope, checkout: Path, metadata: MetadataCache, candidates: list[dict], declarations: list[dict]) -> Search:
+    for dep in declarations:
+        if len(candidates) >= MAX_CANDIDATES:
+            break
         name = dep["name"]
         if metadata.full(name):
             return Search(candidates, False)
-        candidate = recurring_workspace_candidate(runner, scope, checkout, dep, metadata, report["dependencies"])
-        if candidate is None:
-            continue
-        candidates.append(candidate)
-        if len(candidates) >= MAX_CANDIDATES:
-            break
+        versions = metadata.versions(name, dep["version"])
+        candidate = workspace_candidate(runner.upkeep, scope, checkout, dep, versions)
+        if candidate is not None:
+            candidates.append(candidate)
     return Search(candidates, metadata.complete)
 
 

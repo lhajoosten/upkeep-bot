@@ -59,6 +59,12 @@ enum Command {
         /// Validate registry and toolchain inputs for preparation.
         #[arg(long)]
         preparation: bool,
+        /// Return configured group membership instead of inventory.
+        #[arg(long, conflicts_with = "preparation")]
+        groups: bool,
+        /// Workspace directory relative to the repository when listing groups.
+        #[arg(long, default_value = ".", requires = "groups")]
+        workspace: PathBuf,
     },
     /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
     PnpmEdit(pnpm::Edit),
@@ -193,7 +199,18 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::WorkflowPins(args) => workflow_pins::run(args),
-        Command::PnpmInventory { path, preparation } => pnpm::inventory(&path, preparation),
+        Command::PnpmInventory {
+            path,
+            preparation,
+            groups,
+            workspace,
+        } => pnpm::inventory_or_groups(
+            &path,
+            preparation,
+            groups,
+            &workspace,
+            cli.config.as_deref(),
+        ),
         Command::PnpmEdit(args) => pnpm::edit(args),
         Command::PnpmPrepare(args) => pnpm::prepare_workspace(args),
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),

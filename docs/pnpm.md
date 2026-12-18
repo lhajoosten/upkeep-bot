@@ -15,7 +15,7 @@ upkeep pnpm-edit --manifest apps/web/package.json --package ms \
 
 These are independent previews. A catalog edit emits the updated workspace YAML and preserves every consumer reference. A direct edit emits only the updated package manifest. Never redirect stdout to the source file. Pin edits require an exact current pin and a newer exact registry version. For a direct compatible range, pass `--lockfile-only` and the current locked version to select a newer exact version satisfying the unchanged range. Catalog ranges are unsupported. Local links stay local. Inventory failures return 4. A rejected edit returns 5 without emitting partial output.
 
-When an importer declares both `react` and `react-dom`, the scheduler selects a common eligible stable release and prepares one group using `--package react --react-group`. Both exact direct pins must start at the same locked version and belong to the same dependency section. The report verifies both members and the shared lockfile. Unsupported paired declarations are deferred.
+Consumers can define dependency groups using the existing `updates.groups` configuration in their repository's `upkeep.yaml`. The scheduler selects a common eligible stable release for a configured group whose members are matching exact direct pins in one importer and dependency section. A group is supplied to native preparation with `--update-group <name>` and repeated `--with-package <name>` arguments alongside the first selected package. The report verifies every member and the shared lockfile. Unsupported group shapes are deferred; undeclared packages remain individual candidates.
 
 ## Prepare a verified patch
 

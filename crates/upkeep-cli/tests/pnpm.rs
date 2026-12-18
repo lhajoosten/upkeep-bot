@@ -155,7 +155,8 @@ fn compatible_range_keeps_the_manifest_unchanged() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-fn react_pair_requires_one_exact_group() -> Result<(), Box<dyn std::error::Error>> {
+fn caller_declared_group_preserves_individual_edit_contract()
+-> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let manifest = r#"{"name":"fixture","packageManager":"pnpm@12.29.0","dependencies":{"react":"19.2.0","react-dom":"19.2.0"}}"#;
     std::fs::write(temp.path().join("package.json"), manifest)?;
@@ -181,6 +182,20 @@ snapshots:
   react-dom@19.2.0(react@19.2.0): {}
 "#,
     )?;
+    let memberships = || {
+        cargo_bin_cmd!("upkeep")
+            .current_dir(temp.path())
+            .args(["pnpm-inventory", "--groups"])
+            .assert()
+    };
+    memberships().success().stdout("{}");
+    std::fs::write(
+        temp.path().join("upkeep.yaml"),
+        "version: 1\nupdates:\n  groups:\n    frontend-runtime:\n      ecosystem: npm\n      packages: [react, react-dom]\n      manifests: [package.json]\n",
+    )?;
+    let result = memberships().success();
+    let groups: serde_json::Value = serde_json::from_slice(&result.get_output().stdout)?;
+    assert_eq!(groups["frontend-runtime"].as_array().map(Vec::len), Some(2));
     let edit = |package, grouped| {
         let mut command = cargo_bin_cmd!("upkeep");
         command.current_dir(temp.path()).args([
@@ -195,12 +210,19 @@ snapshots:
             "19.3.1",
         ]);
         if grouped {
-            command.arg("--react-group");
+            command.args([
+                "--update-group",
+                "frontend-runtime",
+                "--with-package",
+                "react-dom",
+            ]);
         }
         command.assert()
     };
-    edit("react", false).code(5).stdout("");
-    edit("react-dom", false).code(5).stdout("");
+    edit("react", false)
+        .success()
+        .stdout(manifest.replacen("19.2.0", "19.3.1", 1));
+    edit("react-dom", true).code(5).stdout("");
     edit("react", true)
         .success()
         .stdout(manifest.replace("19.2.0", "19.3.1"));
