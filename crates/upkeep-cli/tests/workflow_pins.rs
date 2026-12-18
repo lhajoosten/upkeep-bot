@@ -371,3 +371,34 @@ fn azure_git_endpoints_block_approvals_for_an_identically_named_repository() {
 
 #[path = "workflow_pins/delivery.rs"]
 mod delivery;
+
+#[test]
+fn literal_same_repository_workflow_calls_complete_inventory_without_external_pins() {
+    let dir = fixture();
+    let root = dir.path().join("repo");
+    let local = ".github/workflows/local.yml";
+    fs::write(
+        root.join(local),
+        "jobs:\n  example:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(WORKFLOW),
+        format!("jobs:\n  local:\n    uses: './{local}'\n"),
+    )
+    .unwrap();
+    let report = inventory(dir.path());
+    let pin = &report["files"][WORKFLOW]["pins"][0];
+    assert_eq!(pin["status"], "local");
+    assert_eq!(pin["local_path"], local);
+    assert!(pin["commit"].is_null());
+    assert!(pin["source"].is_null());
+    assert!(pin["offset"].is_null());
+    fs::remove_file(root.join(local)).unwrap();
+    let output = cli(dir.path()).assert().code(4);
+    let report: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(
+        report["files"][WORKFLOW]["pins"][0]["status"],
+        "unsupported"
+    );
+}
