@@ -53,7 +53,7 @@ fn relative(path: &Path) -> Result<&str, Failure> {
 
 fn expected(report: &Prepared) -> Result<BTreeSet<PathBuf>, Failure> {
     if let [member] = &report.updates[..]
-        && member.lockfile == Path::new("pnpm-lock.yaml")
+        && member.lockfile.ends_with("pnpm-lock.yaml")
     {
         for path in report.files.keys() {
             relative(path)?;
@@ -161,7 +161,7 @@ pub(crate) fn apply(
 
 fn verify_workspace(work: &Path, report: &Prepared) -> Result<(), Failure> {
     if let [member] = &report.updates[..]
-        && member.lockfile == Path::new("pnpm-lock.yaml")
+        && member.lockfile.ends_with("pnpm-lock.yaml")
     {
         super::pnpm::verify_delivery(work, report, member)?;
     }

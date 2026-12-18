@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
+from github_pnpm import Project, validate_policy as validate_pnpm_policy
 from github_pin_publisher import (PublicationFailure, Runner, SHA, command_json, open_proposals,
                                   target_descriptor, write_json)
 
@@ -32,6 +33,7 @@ class Policy:
     candidate: dict | None = None
     approved_base: str | None = None
     approved_manifests: list[str] | None = None
+    pnpm_workspace: str | None = None
 
     def validate(self) -> None:
         if type(self.repository_id) is not int or self.repository_id <= 0:
@@ -52,6 +54,10 @@ class Policy:
         if self.approved_base is not None and not SHA.fullmatch(self.approved_base):
             raise SchedulerError("Invalid approved consumer revision.")
         self.validate_manifest_scope()
+        if self.pnpm_workspace is not None:
+            validate_pnpm_policy(self.pnpm_workspace, self.candidate)
+            if self.approved_base is None or self.approved_manifests is None:
+                raise SchedulerError("Pnpm publication requires a reviewed base and manifest scope.")
 
     def validate_manifest_scope(self) -> None:
         if self.approved_manifests is not None:
@@ -182,18 +188,23 @@ class Preparation:
         args = [self.runner.upkeep, "prepare", "--path", str(self.consumer), "--plan", str(self.plan),
                 "--resolver-image", self.resolver, "--resolver-cache", str(self.cache), "--delivery-report",
                 "--output", str(patch), *self.options, *selection_args(candidate)]
-        status, evidence = command_json(args)
-        if status != 0:
-            return "partial"
-        write_json(report, evidence)
-        write_json(target, target_descriptor(self.repo, self.runner.app_id, self.runner.bot_id))
-        delivery = ["--path", str(self.consumer), "--target", str(target), "--report", str(report), "--patch", str(patch)]
-        status, preview = command_json([self.runner.upkeep, "github-preview", *delivery])
-        if status != 0 or preview["publication"] != "eligible":
-            return "deferred"
-        if self.reconcile_only:
-            delivery.append("--reconcile-only")
-        return self.runner.invoke_publication(self.repo, [self.runner.upkeep, "github-publish", *delivery])
+        return publish_prepared(self.runner, self.repo, self.consumer, report, patch, target, args, self.reconcile_only)
+
+
+def publish_prepared(runner: Runner, repo: dict, consumer: Path, report: Path, patch: Path, target: Path,
+                     args: list[str], reconcile_only: bool) -> str:
+    status, evidence = command_json(args)
+    if status != 0:
+        return "partial"
+    write_json(report, evidence)
+    write_json(target, target_descriptor(repo, runner.app_id, runner.bot_id))
+    delivery = ["--path", str(consumer), "--target", str(target), "--report", str(report), "--patch", str(patch)]
+    status, preview = command_json([runner.upkeep, "github-preview", *delivery])
+    if status != 0 or preview["publication"] != "eligible":
+        return "deferred"
+    if reconcile_only:
+        delivery.append("--reconcile-only")
+    return runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
 
 
 def approved_manifest_scope(runner: Runner, consumer: Path, policy: Policy, config_options: list[str]) -> bool:
@@ -201,8 +212,25 @@ def approved_manifest_scope(runner: Runner, consumer: Path, policy: Policy, conf
     return status == 0 and sorted(inventory["manifests"]) == sorted(policy.approved_manifests or [])
 
 
+def prepare_pnpm(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
+                 reconcile_only: bool) -> str:
+    project = Project.select(runner.upkeep, consumer, policy.pnpm_workspace, workspace, policy.candidate,
+                             policy.approved_manifests)
+    if project is None:
+        return "capacity_deferred" if reconcile_only else "no_candidate"
+    resolver = pull(policy.resolver_image)
+    cache_image = pull(policy.cache_image)
+    cache = workspace / "cache"
+    copy_cache(cache_image, cache)
+    patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
+    args = project.prepare_args(resolver, cache, policy.approved_base, patch)
+    return publish_prepared(runner, repo, consumer, report, patch, target, args, reconcile_only)
+
+
 def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
             reconcile_only: bool = False) -> str:
+    if policy.pnpm_workspace is not None:
+        return prepare_pnpm(runner, repo, policy, workspace, consumer, reconcile_only)
     config_options, options = policy_options(policy, workspace)
     if repo.get("private") and not approved_manifest_scope(runner, consumer, policy, config_options):
         return "feed_review_required"

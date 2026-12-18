@@ -332,6 +332,17 @@ impl Lock {
         Ok(lock)
     }
 
+    pub fn validate_preparation(text: &str) -> Result<()> {
+        Self::parse(text)?;
+        for document in documents::<Self>(text)? {
+            for identity in document.packages.keys() {
+                let (name, version) = identity.rsplit_once('@').ok_or(PnpmError::Lock)?;
+                document.registry_package(name, version)?;
+            }
+        }
+        Ok(())
+    }
+
     fn is_manager_lock(&self) -> bool {
         let Some(root) = self.importers.get(".") else {
             return false;

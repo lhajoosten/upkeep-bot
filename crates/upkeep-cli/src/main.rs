@@ -55,6 +55,9 @@ enum Command {
         /// Directory containing pnpm-workspace.yaml and pnpm-lock.yaml.
         #[arg(long, default_value = ".")]
         path: PathBuf,
+        /// Validate registry and toolchain inputs for preparation.
+        #[arg(long)]
+        preparation: bool,
     },
     /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
     PnpmEdit(pnpm::Edit),
@@ -187,7 +190,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::WorkflowPins(args) => workflow_pins::run(args),
-        Command::PnpmInventory { path } => pnpm::inventory(&path),
+        Command::PnpmInventory { path, preparation } => pnpm::inventory(&path, preparation),
         Command::PnpmEdit(args) => pnpm::edit(args),
         Command::PnpmPrepare(args) => pnpm::prepare_workspace(args),
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),

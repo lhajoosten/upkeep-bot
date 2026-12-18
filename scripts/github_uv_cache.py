@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from github_scheduler import SchedulerError, NoRedirect, checkout, discover_installation, installation_repositories, revoke
 from github_dependency_publisher import RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
+from github_pnpm import Project, validate_policy as validate_pnpm_policy
 from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, stage, write_json
 
 CACHE_REPOSITORY = "ghcr.io/lhajoosten/upkeep-private-uv-cache"
@@ -29,7 +30,8 @@ def approved_policy(raw: str) -> dict:
     if len(raw.encode()) > 8192:
         raise SchedulerError("Cache policy exceeds its limit.")
     policy = json.loads(raw)
-    if set(policy) != {"repository_id", "resolver_image", "candidate", "approved_base"}:
+    required = {"repository_id", "resolver_image", "candidate", "approved_base"}
+    if set(policy) not in (required, required | {"pnpm_workspace", "approved_manifests", "allow_public_registry"}):
         raise SchedulerError("Invalid cache policy.")
     if type(policy["repository_id"]) is not int or policy["repository_id"] <= 0:
         raise SchedulerError("Invalid cache consumer identity.")
@@ -42,7 +44,18 @@ def approved_policy(raw: str) -> dict:
     if candidate["kind"] != "individual":
         raise SchedulerError("Cache builder requires one individual declaration.")
     manifest_path(candidate["manifest"])
+    if "pnpm_workspace" in policy:
+        validate_pnpm_seed_policy(policy)
     return policy
+
+
+def validate_pnpm_seed_policy(policy: dict) -> None:
+    validate_pnpm_policy(policy["pnpm_workspace"], policy["candidate"])
+    manifests = policy["approved_manifests"]
+    if type(policy["allow_public_registry"]) is not bool:
+        raise SchedulerError("Invalid approved pnpm registry authorization.")
+    if not isinstance(manifests, list) or not manifests or not all(isinstance(manifest, str) for manifest in manifests):
+        raise SchedulerError("Pnpm seed requires an explicit approved manifest scope.")
 
 
 def manifest_path(raw: str) -> PurePosixPath:
@@ -183,6 +196,64 @@ def seed_npm(resolver: str, project: Path, cache: Path) -> None:
         shutil.rmtree(cache / "_logs")
 
 
+def seed_pnpm(resolver: str, project: Project, root: Path, cache: Path) -> None:
+    project.stage(root)
+    cache.mkdir()
+    args = seed_container(root, cache) + ["-e", "XDG_CACHE_HOME=/seed/cache", "-e", "CI=true",
+        "--entrypoint", "/bin/sh", resolver, "-ec",
+        'test "$(pnpm --version)" = "$1"; shift; exec pnpm "$@"', "seed", project.version]
+    options = ["--ignore-scripts", "--ignore-pnpmfile", "--store-dir=/seed/store", "--registry", NPM,
+               "--config.trust-lockfile=false"]
+    # Verify both committed and updated locks online. Pnpm retains native
+    # content-hash and policy-bound verification evidence for offline replay.
+    run_seed(args + ["install", "--lockfile-only", "--frozen-lockfile", *options])
+    project.apply_edit(root)
+    run_seed(args + ["install", "--lockfile-only", "--no-frozen-lockfile", *options])
+    # Revalidate every resolved origin before materializing package bytes.
+    run_seed([project.cli, "pnpm-inventory", "--path", str(root), "--preparation"])
+    run_seed(args + ["install", "--frozen-lockfile", *options])
+    clean_pnpm_cache(cache, project.version)
+
+
+def clean_pnpm_cache(cache: Path, version: str) -> None:
+    # Keep only the versioned registry metadata and content-addressed store.
+    metadata = cache / "cache" / "pnpm"
+    versioned = f"v{version.split('.')[0]}"
+    if not (metadata / versioned).is_dir():
+        raise SchedulerError("Unexpected pnpm registry cache layout.")
+    for entry in metadata.iterdir():
+        if entry.name not in {versioned, "lockfile-verified.jsonl"} and entry.is_file() and not entry.is_symlink():
+            entry.unlink()
+    remove_pnpm_registrations(cache / "store")
+    validate_cache(cache)
+
+
+def remove_pnpm_registrations(store: Path) -> None:
+    # pnpm 12.9+ records a disposable project symlink in its content store.
+    # The frozen-store resolver does not need these registrations.
+    for store_version in store.iterdir():
+        if store_version.is_dir() and not store_version.is_symlink():
+            registrations = store_version / "projects"
+            if registrations.is_dir() and not registrations.is_symlink():
+                shutil.rmtree(registrations)
+
+
+def approved_pnpm_seed(runner: Runner, consumer: Path, policy: dict, workspace: Path) -> Path:
+    with stage("pnpm_candidate_selection"):
+        project = Project.select(runner.upkeep, consumer, policy["pnpm_workspace"], workspace,
+                                 policy["candidate"], policy["approved_manifests"])
+        if project is None:
+            raise SchedulerError("Approved pnpm candidate is no longer eligible.")
+    with stage("resolver_pull"):
+        resolver = pull(policy["resolver_image"])
+    cache = workspace / "cache"
+    with stage("seed_resolution"):
+        seed_pnpm(resolver, project, workspace / "seed-project", cache)
+    with stage("offline_preparation"):
+        run_seed(project.prepare_args(resolver, cache, policy["approved_base"], workspace / "candidate.patch"))
+    return cache
+
+
 def verify_no_anonymous_pull() -> None:
     repository = CACHE_REPOSITORY.removeprefix("ghcr.io/")
     query = urllib.parse.urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:pull"})
@@ -263,6 +334,10 @@ def prepare_cache(runner: Runner, repo: dict, policy: dict, workspace: Path) -> 
     with stage("approved_project"):
         if current_revision(consumer) != policy["approved_base"]:
             raise SchedulerError("Approved consumer revision changed.")
+        if "pnpm_workspace" in policy:
+            if repo["private"] and not policy["allow_public_registry"]:
+                raise SchedulerError("Private pnpm registry seeding is not approved.")
+            return approved_pnpm_seed(runner, consumer, policy, workspace)
         candidate_manifest = manifest_path(policy["candidate"]["manifest"])
         project = project_directory(consumer, candidate_manifest)
         if repo["private"] and candidate_manifest.name == "package.json":

@@ -124,6 +124,12 @@ pub fn pnpm_preparation_workspace(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Ensure every locked package has a canonical public-registry identity and integrity.
+/// Unlike inventory this validates transitive and package-manager lock entries too.
+pub fn pnpm_preparation_lock(text: &str) -> Result<()> {
+    Lock::validate_preparation(text)
+}
+
 fn verify_standalone(dir: &Dir) -> Result<()> {
     for competing in [
         "package-lock.json",
