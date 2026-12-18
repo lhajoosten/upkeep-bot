@@ -35,6 +35,13 @@ def upkeep_rulesets(app_id: int) -> list[dict[str, Any]]:
             "bypass_actors": [],
             "rules": [{"type": "non_fast_forward"}],
         },
+        {
+            **base,
+            "name": "Upkeep publication state retention",
+            "conditions": {"ref_name": {"exclude": [], "include": ["refs/heads/upkeep/state"]}},
+            "bypass_actors": [],
+            "rules": [{"type": "deletion"}],
+        },
     ]
 
 

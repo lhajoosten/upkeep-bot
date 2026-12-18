@@ -54,12 +54,13 @@ impl PinRequest<'_> {
         path: &Path,
         port: Option<u16>,
         options: &branch_handoff::Args,
+        persist_state: bool,
     ) -> Result<Value, Failure> {
         let target = self.authorize(path)?;
         if let Some(reason) = target.rollout.deferral(None, ["workflow"].into_iter()) {
             return Ok(json!({"outcome": "deferred", "reason": reason}));
         }
-        let candidate = Candidate::workflow(
+        let mut candidate = Candidate::workflow(
             (&target, target.app_id, port.is_some()),
             self.tool,
             self.current,
@@ -71,12 +72,15 @@ impl PinRequest<'_> {
             options,
             &target,
             port,
-            &candidate,
-            self.base,
-            &changes,
-            &self.title,
-            &self.body,
-            Some((self.file, self.original)),
+            &mut candidate,
+            publish::Publication {
+                base: self.base,
+                changes: &changes,
+                title: &self.title,
+                body: &self.body,
+                pin_input: Some((self.file, self.original)),
+                persist_state,
+            },
         )
     }
 }

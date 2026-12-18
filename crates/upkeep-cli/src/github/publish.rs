@@ -1,4 +1,5 @@
 //! Create-only publication. Occupied refs require independently verifiable PR provenance.
+mod state;
 use super::{Failure, Remote, Target, sha};
 use crate::branch_handoff::{self, Handoff};
 use crate::review::{Candidate, Review};
@@ -22,13 +23,24 @@ type Tree = BTreeMap<String, (String, String, String)>;
 
 impl Remote {
     fn post(&self, path: &str, body: &Value) -> Result<Value, Failure> {
-        let mut req = self
-            .agent
-            .post(format!("{}{path}", self.repository))
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "upkeep-bot")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("Content-Type", "application/json");
+        self.write(path, body, false)
+    }
+
+    fn patch(&self, path: &str, body: &Value) -> Result<Value, Failure> {
+        self.write(path, body, true)
+    }
+
+    fn write(&self, path: &str, body: &Value, update: bool) -> Result<Value, Failure> {
+        let url = format!("{}{path}", self.repository);
+        let mut req = if update {
+            self.agent.patch(url)
+        } else {
+            self.agent.post(url)
+        }
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "upkeep-bot")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("Content-Type", "application/json");
         if let Some(token) = &self.token {
             req = req.header("Authorization", format!("Bearer {token}"));
         }
@@ -96,44 +108,80 @@ fn parse_tree(result: &Value) -> Result<Tree, Failure> {
     Ok(tree)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct Publication<'a> {
+    pub base: &'a str,
+    pub changes: &'a BTreeMap<PathBuf, String>,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub pin_input: Option<(&'a str, &'a str)>,
+    pub persist_state: bool,
+}
+
 pub(super) fn create(
     options: &branch_handoff::Args,
     target: &Target,
     port: Option<u16>,
-    candidate: &Candidate,
-    base: &str,
-    changes: &BTreeMap<PathBuf, String>,
-    title: &str,
-    body: &str,
-    pin_input: Option<(&str, &str)>,
+    candidate: &mut Candidate,
+    publication: Publication<'_>,
 ) -> Result<Value, Failure> {
-    let source = candidate.source.as_str();
+    let Publication {
+        base,
+        changes,
+        title,
+        body,
+        pin_input,
+        persist_state,
+    } = publication;
     authorize_runner(target)?;
     let remote = Remote::new(target, port)?;
     verify_scope(&remote, target)?;
+    let mut state = if persist_state {
+        Some(state::State::load(&remote, candidate, title, body)?)
+    } else {
+        None
+    };
+    if let Some(state) = &state {
+        candidate.prior = state.prior();
+    }
     let draft = Draft {
         candidate,
         target,
-        source,
+        source: candidate.source.as_str(),
         base,
         title,
         body,
         pin_input,
+        replay: port.is_some(),
     };
-    let (base_tree, expected, edits) = draft.prepare(&remote, changes)?;
-    if let Some(result) = draft.prior_decision(&remote, &expected)? {
-        return Ok(result);
-    }
-    draft.deliver(&remote, options, port, base_tree, expected, edits)
+    draft.run(&remote, options, changes, state.as_mut())
 }
 
 impl Draft<'_> {
+    fn run(
+        &self,
+        remote: &Remote,
+        options: &branch_handoff::Args,
+        changes: &BTreeMap<PathBuf, String>,
+        mut state: Option<&mut state::State>,
+    ) -> Result<Value, Failure> {
+        let (base_tree, expected, edits) = self.prepare(remote, changes)?;
+        if let Some(result) = self.prior_decision(remote, &expected)? {
+            return Ok(result);
+        }
+        if let Some(state) = &mut state {
+            state.reserve(remote)?;
+        }
+        let observation = self.deliver(remote, options, base_tree, expected, edits)?;
+        if let Some(state) = &mut state {
+            state.complete(remote, &observation)?;
+        }
+        Ok(observation)
+    }
+
     fn deliver(
         &self,
         remote: &Remote,
         options: &branch_handoff::Args,
-        port: Option<u16>,
         base_tree: String,
         expected: Tree,
         edits: Vec<Edit<'_>>,
@@ -151,7 +199,7 @@ impl Draft<'_> {
             candidate.prior.as_ref(),
             (
                 "github-v1",
-                port.is_some(),
+                self.replay,
                 target,
                 target.app_id,
                 source,
@@ -368,6 +416,7 @@ struct Draft<'a> {
     title: &'a str,
     body: &'a str,
     pin_input: Option<(&'a str, &'a str)>,
+    replay: bool,
 }
 
 impl Draft<'_> {

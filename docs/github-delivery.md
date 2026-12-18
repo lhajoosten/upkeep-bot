@@ -33,3 +33,18 @@ A retry accepts an existing open draft only when its author is the authorized bo
 For a recoverable handoff between branch creation and submission, use [two-step publication](branch-recovery.md) with a protected runner receipt.
 
 Use [prior publication evidence](branch-recovery.md#carry-a-previous-review-across-changed-candidates) with `--prior-publication` to defer changed candidates while a bot draft is open and honor closure of the same proposed versions after rebasing.
+
+### Durable publication state
+
+For centrally scheduled dependency publication, opt in with `--persist-state`:
+
+```sh
+upkeep github-publish --target .upkeep/github.json --report prepared.json \
+  --patch update.patch --persist-state
+```
+
+The operator must provision the App-only write and history rules for the entire `upkeep/` namespace and the no-bypass deletion rule for `upkeep/state`. The publisher verifies the active receipt branch rules and scoped installation identity before accessing state. The state branch is initialized as a separate root commit and contains only a bounded `state.json` document. It stores opaque logical update identities, pending intent fingerprints and verified review receipts. It contains no credentials, dependency patches or source files.
+
+The publisher commits a pending intent before creating a candidate source ref. On successful verified creation or reconciliation, it advances the state branch by fast-forward with the resulting review receipt. An identical candidate can reconcile an interrupted publication. A different candidate for the same update is blocked while an interrupted intent remains; replay the exact trusted preparation inputs to recover. Occupied source refs without a verified PR still fail closed. Concurrent state writes are rejected if they would move the branch non-fast-forward. The publisher independently verifies the state tree, commit parent and exact ref readback before continuing.
+
+The state mode is incompatible with `--prior-publication`, `--stage-branch` and `--resume-branch`. Do not delete the state branch or mix manual publication with state-managed publication for the same logical update. Keep preparation evidence privately until its publication is confirmed. No new draft is written for an existing active or dismissed candidate when the retained review policy defers it.

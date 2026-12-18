@@ -143,6 +143,11 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
         serde_json::from_slice::<Value>(&deferred.stdout).unwrap()["reason"],
         "report_only"
     );
+    let rejected = run(&["--persist-state"]);
+    assert_eq!(rejected.status.code(), Some(5));
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("receipt state requires publication")
+    );
     let preview = run(&[]);
     assert!(
         preview.status.success(),
@@ -394,6 +399,8 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
                     } else {
                         json!({"total_count":1,"repositories":[{"id":7,"full_name":"example/repo"}]})
                     }
+                } else if line == "GET /repos/example/repo/rules/branches/upkeep%2Fstate HTTP/1.1" {
+                    json!([])
                 } else if line.contains("GET /repos/example/repo/git/ref/heads/main ") {
                     json!({"ref":"refs/heads/main","object":{"sha":if state.5 && state.0 { "f".repeat(40) } else { base.clone() }}})
                 } else if line.contains("GET /repos/example/repo/git/ref/heads/upkeep/") {
@@ -513,6 +520,20 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
                 .unwrap()
         };
         let publish = || with_options(&[]);
+        let state_rejected = with_options(&["--persist-state"]);
+        assert_eq!(state_rejected.status.code(), Some(5));
+        assert!(
+            String::from_utf8_lossy(&state_rejected.stderr)
+                .contains("receipt state requires active")
+        );
+        assert!(
+            !state.lock().unwrap().0,
+            "missing state protection must prevent refs"
+        );
+        assert!(
+            !state.lock().unwrap().1,
+            "missing state protection must prevent drafts"
+        );
         let first = publish();
         assert!(
             first.status.success(),
