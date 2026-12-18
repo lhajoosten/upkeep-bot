@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from github_dependency_publisher import current_revision, docker
-from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, open_proposals, target_descriptor, write_json
+from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, open_proposals, stage, target_descriptor, write_json
 from github_recurring_bundle import publish_bundle, recovery_bundle
 from github_recurring_candidates import candidates
 from github_recurring_policy import Repository, Scope, policies
@@ -158,7 +158,8 @@ def verify_idle(publication: Publication, base: str) -> str | None:
             return "revision_changed"
         return None
     finally:
-        revoke(token)
+        with stage("recurring_read_revoke"):
+            revoke(token)
 
 
 def publish_attempt(publication: Publication, policy: Repository, scope: Scope, base: str, candidate: dict,
@@ -166,13 +167,16 @@ def publish_attempt(publication: Publication, policy: Repository, scope: Scope, 
     cache = prepare_attempt(publication, policy, scope, base, candidate, attempt)
     if cache is None:
         return None
-    args = publication.preview(attempt)
-    blocked = verify_idle(publication, base)
+    with stage("recurring_preview"):
+        args = publication.preview(attempt)
+    with stage("recurring_idle"):
+        blocked = verify_idle(publication, base)
     if blocked is not None:
         return blocked
     # Persist exact evidence before reserving any native publication intent.
     # The private tag can be replaced only when the receipt state is idle.
-    publish_bundle(policy, scope, base, candidate, attempt, cache)
+    with stage("recurring_bundle"):
+        publish_bundle(policy, scope, base, candidate, attempt, cache)
     return publication.publish(args)
 
 
@@ -212,8 +216,10 @@ def publish_new(publication: Publication, policy: Repository) -> str:
 
 
 def checkout_decision(publication: Publication, policy: Repository, token: str) -> tuple[str, bool]:
-    proposals = open_proposals(publication.repo, token)
-    pending = pending_intents(publication.repo, token)
+    with stage("recurring_capacity"):
+        proposals = open_proposals(publication.repo, token)
+    with stage("recurring_receipt"):
+        pending = pending_intents(publication.repo, token)
     if pending > 1:
         return "recovery_required", False
     if pending == 1:
@@ -222,7 +228,8 @@ def checkout_decision(publication: Publication, policy: Repository, token: str) 
         return "capacity_deferred", True
     if not policy.projects:
         return "no_supported_project", False
-    checkout(publication.repo, token, publication.checkout)
+    with stage("recurring_checkout"):
+        checkout(publication.repo, token, publication.checkout)
     return "new", False
 
 
@@ -234,11 +241,13 @@ def run_consumer(runner: Runner, repo: dict, policy: Repository) -> str:
     with tempfile.TemporaryDirectory(prefix="upkeep-recurring-") as directory:
         workspace = Path(directory)
         publication = Publication(runner, repo, workspace / "checkout", workspace)
-        token = runner.token(repo["id"], {"contents": "read", "pull_requests": "read"})
+        with stage("recurring_read_token"):
+            token = runner.token(repo["id"], {"contents": "read", "pull_requests": "read"})
         try:
             decision, occupied = checkout_decision(publication, policy, token)
         finally:
-            revoke(token)
+            with stage("recurring_read_revoke"):
+                revoke(token)
         if decision == "recover":
             return publication.publish(publication.preview(workspace / "recovery"), occupied)
         if decision == "new":

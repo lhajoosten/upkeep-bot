@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from github_dependency_publisher import IMAGE, docker, validate_cache
-from github_pin_publisher import SHA, write_json
+from github_pin_publisher import SHA, stage, write_json
 from github_recurring_policy import Repository, Scope
 from github_scheduler import SchedulerError
 from github_uv_cache import CACHE_REPOSITORY, push_image, verify_no_anonymous_pull
@@ -64,7 +64,8 @@ class Descriptor:
 def publish_bundle(repository: Repository, scope: Scope, base: str, candidate: dict, attempt: Path, cache: Path) -> str:
     # Bootstrap is established by the original approved seed workflow. Refuse all
     # consumer data writes if its package is absent or anonymously accessible.
-    verify_no_anonymous_pull()
+    with stage("recurring_cache_visibility"):
+        verify_no_anonymous_pull()
     context = attempt / "bundle"
     context.mkdir(mode=0o700)
     evidence = context / "evidence"
@@ -78,8 +79,10 @@ def publish_bundle(repository: Repository, scope: Scope, base: str, candidate: d
     validate_cache(cache)
     shutil.copytree(cache, context / "seed")
     (context / "Dockerfile").write_text('FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/lhajoosten/upkeep-bot"\nCOPY seed/ /seed/\nCOPY evidence/ /evidence/\n')
-    identity = push_image(context, recovery_tag(repository.repository_id))
-    verify_no_anonymous_pull()
+    with stage("recurring_cache_push"):
+        identity = push_image(context, recovery_tag(repository.repository_id))
+    with stage("recurring_cache_visibility"):
+        verify_no_anonymous_pull()
     return f"{CACHE_REPOSITORY}@{identity}"
 
 

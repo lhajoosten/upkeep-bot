@@ -166,6 +166,7 @@ class RecoveryTests(unittest.TestCase):
                   patch.object(publisher, "verify_idle", return_value=None),
                   patch.object(publisher, "publish_bundle", side_effect=SchedulerError("push denied")),
                   patch.object(publisher.Publication, "publish") as publish):
-                with self.assertRaises(SchedulerError):
+                with self.assertRaises(publisher.PublicationFailure) as failure:
                     publisher.publish_attempt(publication, REPOSITORY, SCOPE, BASE, CANDIDATE, root)
+                self.assertEqual(failure.exception.category, "recurring_bundle")
                 publish.assert_not_called()
