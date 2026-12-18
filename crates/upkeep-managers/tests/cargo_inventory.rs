@@ -114,3 +114,24 @@ fn rejects_unapproved_transitive_origin_and_missing_required_edge()
     );
     Ok(())
 }
+
+#[test]
+fn binds_exact_ancestor_rust_toolchain_to_inventory() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let toolchain = root.path().join("rust-toolchain.toml");
+    fs::write(&toolchain, "[toolchain]\nchannel = \"1.100.0\"\n")?;
+    let inventory = cargo_inventory(root.path(), Path::new("workspace"))?;
+    assert_eq!(inventory.toolchain.as_deref(), Some("1.100.0"));
+    assert!(
+        inventory
+            .input_sha256
+            .contains_key(Path::new("rust-toolchain.toml"))
+    );
+    fs::write(&toolchain, "[toolchain]\nchannel = \"nightly\"\n")?;
+    assert_eq!(
+        cargo_inventory(root.path(), Path::new("workspace")).err(),
+        Some(CargoError::Manifest)
+    );
+    Ok(())
+}

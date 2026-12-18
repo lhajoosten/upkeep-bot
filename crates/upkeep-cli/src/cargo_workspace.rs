@@ -17,23 +17,26 @@ use upkeep_managers::{CargoDependency, CargoInventory};
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
     /// Inventory a Cargo workspace and its resolved registry declarations.
-    CargoInventory(InventoryArgs),
+    #[command(name = "cargo-inventory")]
+    Inventory(InventoryArgs),
     /// Stage verified Cargo inputs for trusted online registry cache seeding.
-    CargoStage(StageArgs),
+    #[command(name = "cargo-stage")]
+    Stage(StageArgs),
     /// Prepare a verified Cargo lockfile and owner patch using an offline resolver.
-    CargoPrepare(PrepareArgs),
+    #[command(name = "cargo-prepare")]
+    Prepare(PrepareArgs),
 }
 
 pub(super) fn run(command: Command) -> Result<(), Failure> {
     match command {
-        Command::CargoInventory(args) => inventory(args),
-        Command::CargoStage(args) => stage_seed(args),
-        Command::CargoPrepare(args) => prepare_workspace(args),
+        Command::Inventory(args) => inventory(args),
+        Command::Stage(args) => stage_seed(args),
+        Command::Prepare(args) => prepare_workspace(args),
     }
 }
 
 #[derive(clap::Args)]
-pub(super) struct InventoryArgs {
+struct ProjectArgs {
     /// Repository root.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -43,9 +46,18 @@ pub(super) struct InventoryArgs {
 }
 
 #[derive(clap::Args)]
+pub(super) struct InventoryArgs {
+    #[command(flatten)]
+    project: ProjectArgs,
+    /// Reject project registry configuration before credential-free online preparation.
+    #[arg(long)]
+    preparation: bool,
+}
+
+#[derive(clap::Args)]
 struct Selection {
     #[command(flatten)]
-    project: InventoryArgs,
+    project: ProjectArgs,
     /// Unmodified Cargo inventory for the reviewed workspace.
     #[arg(long)]
     inventory: PathBuf,
@@ -103,8 +115,11 @@ fn load(path: &Path, workspace: &Path) -> Result<CargoInventory, Failure> {
 }
 
 fn inventory(args: InventoryArgs) -> Result<(), Failure> {
-    validate_workspace_path(&args.workspace)?;
-    let evidence = load(&args.path, &args.workspace)?;
+    validate_workspace_path(&args.project.workspace)?;
+    let evidence = load(&args.project.path, &args.project.workspace)?;
+    if args.preparation {
+        reject_configs(&args.project.path, &evidence)?;
+    }
     serde_json::to_writer_pretty(io::stdout().lock(), &evidence)
         .map_err(|_| fail("cannot write Cargo inventory"))
 }
@@ -340,9 +355,9 @@ fn target_path(parent: &Path, relative: &Path) -> Result<PathBuf, Failure> {
             Component::CurDir => (),
             Component::ParentDir if result.pop() => (),
             Component::Normal(name)
-                if name
-                    .to_str()
-                    .is_some_and(|s| !s.starts_with('.') && !s.contains('\\')) =>
+                if name.to_str().is_some_and(|s| {
+                    !s.starts_with('.') && !s.contains('\\') && !s.chars().any(char::is_control)
+                }) =>
             {
                 result.push(name)
             }
@@ -485,6 +500,7 @@ fn prepare_resolution(
             &review.selected.name,
             &review.selected.version,
             &review.target,
+            review.evidence.toolchain.as_deref().unwrap_or(""),
         ],
     )?;
     let after = load(&work, review.workspace()?)?;
@@ -574,7 +590,10 @@ fn validate_files(report: &Prepared, member: &Member) -> Result<(), Failure> {
         let changed = path == lock || (path == owner && !member.lockfile_only);
         if evidence.content.is_some()
             || changed != (evidence.before != evidence.after)
-            || !(path == lock || path.ends_with("Cargo.toml"))
+            || !(path == lock
+                || path.ends_with("Cargo.toml")
+                || path.ends_with("rust-toolchain")
+                || path.ends_with("rust-toolchain.toml"))
         {
             return Err(fail("unexpected Cargo evidence file or edit"));
         }

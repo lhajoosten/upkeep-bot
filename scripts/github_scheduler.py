@@ -213,23 +213,27 @@ def check(upkeep: str, consumer: Path, command: str, target: str,
         return "complete"
 
 
-def pnpm_workspace_roots(consumer: Path) -> list[Path]:
-    """Find committed pnpm roots without walking untrusted directories."""
+def workspace_roots(consumer: Path, filenames: tuple[str, ...]) -> list[Path]:
+    """Find committed workspace roots without walking untrusted directories."""
+    patterns = [pattern for name in filenames for pattern in (name, f":(glob)**/{name}")]
     result = subprocess.run(
         ["git", "-C", str(consumer), "ls-files", "-z", "--",
-         "pnpm-workspace.yaml", ":(glob)**/pnpm-workspace.yaml",
-         "pnpm-lock.yaml", ":(glob)**/pnpm-lock.yaml"],
+         *patterns],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         timeout=30,
         check=False,
     )
     if result.returncode or len(result.stdout) > MAX_RESPONSE:
-        raise SchedulerError("Could not enumerate pnpm roots.")
+        raise SchedulerError("Could not enumerate workspace roots.")
     roots = sorted({consumer / Path(os.fsdecode(path)).parent for path in result.stdout.split(b"\0") if path})
     if len(roots) > 128:
-        raise SchedulerError("pnpm workspace count exceeded its limit.")
+        raise SchedulerError("Workspace count exceeded its limit.")
     return roots
+
+
+def pnpm_workspace_roots(consumer: Path) -> list[Path]:
+    return workspace_roots(consumer, ("pnpm-workspace.yaml", "pnpm-lock.yaml"))
 
 
 def pnpm_root_excluded(root: Path, consumer: Path, exclude_paths: tuple[Path, ...]) -> bool:
@@ -251,6 +255,29 @@ def check_pnpm_workspaces(upkeep: str, consumer: Path, target: str,
     if "failed" in statuses:
         return "failed"
     return "partial" if "partial" in statuses else "complete"
+
+
+def check_cargo_workspaces(upkeep: str, consumer: Path, exclude_paths: tuple[Path, ...]) -> str | None:
+    roots = workspace_roots(consumer, ("Cargo.lock",))
+    statuses = set()
+    for root in roots:
+        relative = root.relative_to(consumer)
+        if any(relative.is_relative_to(path) or path in (relative / "Cargo.toml", relative / "Cargo.lock") for path in exclude_paths):
+            continue
+        result = subprocess.run([upkeep, "cargo-inventory", "--path", str(consumer), "--workspace", str(relative)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=False)
+        statuses.add({0: "complete", 4: "partial"}.get(result.returncode, "failed"))
+    if not statuses:
+        return None
+    if "failed" in statuses:
+        return "failed"
+    return "partial" if "partial" in statuses else "complete"
+
+
+def workspace_checks(upkeep: str, consumer: Path, target: str, exclusions: tuple[Path, ...]) -> dict[str, str]:
+    checks = {"pnpm-inventory": check_pnpm_workspaces(upkeep, consumer, target, exclusions),
+              "cargo-inventory": check_cargo_workspaces(upkeep, consumer, exclusions)}
+    return {name: status for name, status in checks.items() if status is not None}
 
 
 def run_consumer(repo: dict, installation: int, app_id: int, key: str, upkeep: str) -> dict[str, str]:
@@ -275,9 +302,7 @@ def run_consumer(repo: dict, installation: int, app_id: int, key: str, upkeep: s
         results = {"scan": scan_status, **{
             command: check(upkeep, consumer, command, target) for command in commands
         }}
-        pnpm_status = check_pnpm_workspaces(upkeep, consumer, target, tuple(exclusions))
-        if pnpm_status is not None:
-            results["pnpm-inventory"] = pnpm_status
+        results.update(workspace_checks(upkeep, consumer, target, tuple(exclusions)))
         return results
 
 

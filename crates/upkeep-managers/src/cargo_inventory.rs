@@ -62,6 +62,8 @@ pub struct CargoInventory {
     /// Repository-relative workspace lockfile.
     #[serde(serialize_with = "portable_path::path")]
     pub lockfile: PathBuf,
+    /// Exact Rust toolchain channel when pinned in the repository.
+    pub toolchain: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -533,23 +535,64 @@ impl ResolutionContext<'_> {
     }
 }
 
-/// Read an explicitly selected root or nested Cargo workspace with no process or registry I/O.
-pub fn cargo_inventory(repo: &Path, workspace: &Path) -> Result<CargoInventory> {
-    let workspace = normalize(Path::new(""), workspace)?;
-    let (_, dir) = open_root(repo).map_err(|_| CargoError::Input)?;
-    let mut inputs = Inputs {
-        dir: &dir,
-        hashes: BTreeMap::new(),
-        total: 0,
+fn toolchain(inputs: &mut Inputs<'_>, workspace: &Path) -> Result<Option<String>> {
+    for directory in workspace.ancestors() {
+        let plain = directory.join("rust-toolchain");
+        let toml = directory.join("rust-toolchain.toml");
+        let mut present = Vec::new();
+        for path in [plain, toml] {
+            match inputs.dir.symlink_metadata(&path) {
+                Ok(_) => present.push(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err(CargoError::Input),
+            }
+        }
+        match &present[..] {
+            [] => continue,
+            [path] => {
+                let text = inputs.read(path)?;
+                return parse_toolchain(path, &text);
+            }
+            _ => return Err(CargoError::Manifest),
+        }
+    }
+    Ok(None)
+}
+
+fn parse_toolchain(path: &Path, text: &str) -> Result<Option<String>> {
+    let channel = if path.ends_with("rust-toolchain.toml") {
+        let doc: Table = toml::from_str(text).map_err(|_| CargoError::Manifest)?;
+        let configured = table(&doc, "toolchain")?.ok_or(CargoError::Manifest)?;
+        if configured.contains_key("path") {
+            return Err(CargoError::Manifest);
+        }
+        configured
+            .get("channel")
+            .and_then(Value::as_str)
+            .ok_or(CargoError::Manifest)?
+            .to_owned()
+    } else {
+        text.trim().to_owned()
     };
-    let lockfile = workspace.join("Cargo.lock");
-    let lock = Lock::parse(&inputs.read(&lockfile)?)?;
-    let manifests = load_manifests(&mut inputs, &workspace)?;
-    let root_path = workspace.join("Cargo.toml");
-    let root = manifests.get(&root_path).ok_or(CargoError::Manifest)?;
+    if channel == "stable" {
+        return Ok(None);
+    }
+    let version = Version::parse(&channel).map_err(|_| CargoError::Manifest)?;
+    if !version.pre.is_empty() || !version.build.is_empty() || version.to_string() != channel {
+        return Err(CargoError::Manifest);
+    }
+    Ok(Some(channel))
+}
+
+fn collect_dependencies(
+    manifests: &BTreeMap<PathBuf, Table>,
+    root_path: &Path,
+    lock: &Lock,
+) -> Result<BTreeSet<CargoDependency>> {
+    let root = manifests.get(root_path).ok_or(CargoError::Manifest)?;
     let mut dependencies = BTreeSet::new();
-    for (path, manifest) in &manifests {
-        dependencies.extend(resolve_manifest(path, manifest, &root_path, root, &lock)?);
+    for (path, manifest) in manifests {
+        dependencies.extend(resolve_manifest(path, manifest, root_path, root, lock)?);
         if dependencies.len() > super::MAX_RECORDS {
             return Err(CargoError::Input);
         }
@@ -561,10 +604,29 @@ pub fn cargo_inventory(repo: &Path, workspace: &Path) -> Result<CargoInventory> 
             return Err(CargoError::Lock);
         }
     }
+    Ok(dependencies)
+}
+
+/// Read an explicitly selected root or nested Cargo workspace with no process or registry I/O.
+pub fn cargo_inventory(repo: &Path, workspace: &Path) -> Result<CargoInventory> {
+    let workspace = normalize(Path::new(""), workspace)?;
+    let (_, dir) = open_root(repo).map_err(|_| CargoError::Input)?;
+    let mut inputs = Inputs {
+        dir: &dir,
+        hashes: BTreeMap::new(),
+        total: 0,
+    };
+    let lockfile = workspace.join("Cargo.lock");
+    let lock = Lock::parse(&inputs.read(&lockfile)?)?;
+    let toolchain = toolchain(&mut inputs, &workspace)?;
+    let manifests = load_manifests(&mut inputs, &workspace)?;
+    let root_path = workspace.join("Cargo.toml");
+    let dependencies = collect_dependencies(&manifests, &root_path, &lock)?;
     Ok(CargoInventory {
         manifests: manifests.into_keys().collect(),
         dependencies: dependencies.into_iter().collect(),
         input_sha256: inputs.hashes,
         lockfile,
+        toolchain,
     })
 }

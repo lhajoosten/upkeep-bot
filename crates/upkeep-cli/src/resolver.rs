@@ -87,9 +87,9 @@ const DEFAULT_LIMITS: ResourceLimits = ResourceLimits {
     tmpfs: "/tmp:rw,nosuid,nodev,size=256m",
 };
 
-// Full pnpm packuments plus a materialized frontend workspace can exceed the
-// default file and temporary filesystem bounds even for modest projects.
-const PNPM_LIMITS: ResourceLimits = ResourceLimits {
+// Native workspace resolvers materialize registry metadata and artifacts that
+// can exceed the ordinary resolver bounds even for modest projects.
+const WORKSPACE_LIMITS: ResourceLimits = ResourceLimits {
     memory: "2g",
     file_size: "fsize=134217728:134217728",
     tmpfs: "/tmp:rw,nosuid,nodev,size=1g",
@@ -364,7 +364,7 @@ pub(super) fn pnpm(
     lock: &Path,
     version: &str,
 ) -> Result<(), Failure> {
-    let mut create = isolated(work, image, true, PNPM_LIMITS)?;
+    let mut create = isolated(work, image, true, WORKSPACE_LIMITS)?;
     create.args([
         "--mount",
         &mount(cache, "/seed", true)?,
@@ -390,9 +390,9 @@ pub(super) fn cargo(
     cache: &Path,
     image: &str,
     lock: &Path,
-    selection: [&str; 4],
+    selection: [&str; 5],
 ) -> Result<(), Failure> {
-    let mut create = isolated(work, image, true)?;
+    let mut create = isolated(work, image, true, WORKSPACE_LIMITS)?;
     create.args([
         "--mount",
         &mount(cache, "/seed", true)?,
