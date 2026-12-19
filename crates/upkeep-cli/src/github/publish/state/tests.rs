@@ -677,10 +677,15 @@ mod synchronization {
         );
         ambiguous.status = "503 Service Unavailable";
         steps.push(ambiguous);
-        steps.push(get(
+        // GitHub may expose both the old ref and old PR head immediately after
+        // accepting the write, then the new ref before the PR catches up.
+        steps.extend(fixture.snapshot(OLD_HEAD, true));
+        let mut lagging_pull = fixture.snapshot(OLD_HEAD, true);
+        lagging_pull[1] = get(
             &format!("/git/ref/heads/{}", fixture.review.source),
             json!({"ref":format!("refs/heads/{}",fixture.review.source),"object":{"sha":NEW_HEAD}}),
-        ));
+        );
+        steps.extend(lagging_pull);
         steps.extend(fixture.snapshot(NEW_HEAD, true));
         steps.extend(state_write(
             &fixture.document(Phase::Completed),
@@ -788,6 +793,39 @@ mod synchronization {
                 .unwrap_or_else(|e| panic!("{}", e.message))["reason"],
             "publication_pending"
         );
+        server.join().unwrap();
+    }
+    #[test]
+    fn recovery_waits_for_lagging_pull_but_rejects_an_unknown_head() {
+        let fixture = Fixture::new();
+        let mut steps = fixture.read(Phase::Reserved);
+        let mut lagging = fixture.snapshot(OLD_HEAD, true);
+        lagging[1] = fixture.snapshot(NEW_HEAD, true).remove(1);
+        steps.extend(lagging);
+        steps.push(fixture.snapshot(NEW_HEAD, true).remove(1));
+        steps.extend(plan_steps(false));
+        steps.extend(verified_sync_commit());
+        steps.extend(fixture.snapshot(NEW_HEAD, true));
+        steps.extend(state_write(
+            &fixture.document(Phase::Completed),
+            Some(RESERVED_STATE),
+            FINAL_TREE,
+            FINAL_STATE,
+        ));
+        let (remote, server) = serve(steps);
+        assert_eq!(
+            synchronize(&remote, &fixture.target, None).unwrap_or_else(|e| panic!("{}", e.message))
+                ["outcome"],
+            "reconciled"
+        );
+        server.join().unwrap();
+        let mut steps = fixture.read(Phase::Reserved);
+        steps.extend(fixture.snapshot(NEW_HEAD, true));
+        steps.extend(plan_steps(false));
+        steps.extend(verified_sync_commit());
+        steps.push(fixture.snapshot(&"f".repeat(40), true).remove(0));
+        let (remote, server) = serve(steps);
+        assert!(synchronize(&remote, &fixture.target, None).is_err());
         server.join().unwrap();
     }
 }
