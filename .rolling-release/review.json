@@ -4,72 +4,48 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "99eb58868524d094412e575d0b646e72f6e57bfc",
-  "source": "566767eddddfd53bb0e1ad685429f8f1c341949c",
-  "previousVersion": "0.10.0",
+  "baseline": "f2febe048cc844b026265b7c07ade5c3e6b8bef7",
+  "source": "ea7da74362f39f79afb84d0e0284cf4d63225e8e",
+  "previousVersion": "0.11.0",
   "changes": [
     {
-      "number": 246,
-      "title": "feat(cargo): schedule verified dependency drafts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 248,
-      "title": "feat(scheduler): refresh approved caches for recurring drafts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 250,
-      "title": "fix(scheduler): categorize recurring publication failures",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 252,
-      "title": "feat(pnpm): prepare consumer-declared dependency groups",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 255,
-      "title": "feat(github): refresh explicitly superseded stale drafts",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 256,
-      "title": "chore(deps): Update clap from 4.6.7 to 4.6.10",
+      "number": 259,
+      "title": "chore(deps): Update regex from 1.13.1 to 1.13.2",
       "author": "up-keep-bot[bot]",
       "requiredAction": null
     },
     {
-      "number": 257,
-      "title": "feat(pnpm): provision verified upstream resolvers on demand",
+      "number": 260,
+      "title": "ci(quality): enforce lint and configure dependency maintenance",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 258,
-      "title": "chore(deps): Update jiff from 1.0.3 to 1.1.1",
-      "author": "up-keep-bot[bot]",
+      "number": 261,
+      "title": "feat(workflows): publish atomic reusable workflow pin groups",
+      "author": "lhajoosten",
+      "requiredAction": null
+    },
+    {
+      "number": 263,
+      "title": "refactor(quality): resolve strict lint gate violations",
+      "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.11.0",
+  "version": "0.12.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "23e01cfaa821b58bcab59183935c2374dd1138795e4a72159f8c76d18ad2bdc0"
+      "sha256": "93a547babdbfa6de6d47876886506ecc009207af6cd74ce25ff5dcdae5811bfc"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "d40fd04905e88c3fa618a4545bd8c39e6a4a238f97986ab9a38ae96b4d08e5f3"
+      "sha256": "68f3c3b59dde93c5b16d5c8d28bcbe50d2048e7878acc62b95edb53ffd060b45"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "c1b360ae7b44ae498b677eda165ac35eec41a106f3f559530d8e0b035a840a89"
+      "sha256": "0f394b7333e706a88612ddb58d4c91dc1e015f87cb2a82ae59fb2ed3a1195385"
     }
   ]
 }
