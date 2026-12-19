@@ -31,4 +31,5 @@ jobs:
           UPKEEP_BINARY: ${{ github.workspace }}/target/release/upkeep
           UPKEEP_PRIVATE_KEY: ${{ secrets.UPKEEP_PRIVATE_KEY || secrets.UPKEEP_BOT_PRIVATE_KEY }}
           UPKEEP_PIN_POLICIES: ${{ secrets.UPKEEP_PIN_POLICIES }}
+          UPKEEP_PIN_GROUP_POLICIES: ${{ secrets.UPKEEP_PIN_GROUP_POLICIES }}
         run: python3 -B scripts/github_pin_publisher.py

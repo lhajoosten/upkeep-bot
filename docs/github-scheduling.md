@@ -30,7 +30,7 @@ The report-only scheduler runs independently of scheduled publication. Ordinary 
 
 The [workflow publisher](../.github/workflows/upkeep-publisher.yml) runs Monday at 06:23 UTC and can also be started manually on protected main. It builds the locked CLI from the reviewed provider revision before injecting GitHub App credentials. Enable the protected repository variable `UPKEEP_PIN_PUBLICATION_ENABLED` only after configuring the exact App bot user ID as `UPKEEP_BOT_ID` and reviewing the publication policies.
 
-Store explicit, operator-reviewed pin policies in the `UPKEEP_PIN_POLICIES` repository secret. Only one policy per upstream repository is accepted for a given consumer because native workflow publication identity is shared across its workflow files. Each policy binds the consumer repository ID and workflow file, the source repository and reusable workflow path, the current stable release and the approved immutable replacement release. Use the complete reviewed replacement Git tree, as required by [workflow pin approval](workflow-pins.md#full-repository-approval). Illustrative values:
+Store explicit, operator-reviewed pin policies in the `UPKEEP_PIN_POLICIES` repository secret. A legacy policy selects exactly one call. The native publication identity is shared by all calls to the same upstream repository and release within one consumer. Each policy binds the consumer repository ID and workflow file, the source repository and reusable workflow path, the current stable release and the approved immutable replacement release. Use the complete reviewed replacement Git tree, as required by [workflow pin approval](workflow-pins.md#full-repository-approval). Illustrative values:
 
 ```json
 {
@@ -48,6 +48,8 @@ Store explicit, operator-reviewed pin policies in the `UPKEEP_PIN_POLICIES` repo
   }]
 }
 ```
+
+For grouped upgrades, configure the separate `UPKEEP_PIN_GROUP_POLICIES` secret with `{"version":2,"groups":[[...]]}`. Each inner array holds pin policies with the same fields as above plus a required integer `call_count`. For example, two jobs calling the same upstream file from one consumer workflow use `call_count: 2`; a second consumer workflow calling a different upstream path uses its own policy in the same inner array. All entries must identify the same consumer, upstream repository, current release and approved replacement release and tree. The scheduler rejects a legacy and grouped policy sharing a consumer/upstream identity. Grouped policies verify every mapped current and replacement upstream workflow blob and require the complete inventory of upstream calls to match. See [grouped pin evidence](workflow-pins.md#group-multiple-github-workflow-calls) for interface checks and atomic delivery.
 
 The scheduler validates both published stable releases, verifies the approved target tree and source workflow blob, and recomputes the consumer preview at the current main checkout. It mints a single-repository write token only for the native publication command, including Workflows write permission for the workflow edit. Creation uses the protected `upkeep/state` history and retains the draft for human review. See [durable publication state](github-delivery.md#durable-publication-state).
 

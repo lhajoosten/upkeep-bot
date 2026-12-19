@@ -1,4 +1,5 @@
-//! Offline planning with separate opt-in delivery of one reviewed pin.
+//! Offline planning with separate opt-in delivery of reviewed workflow pins.
+mod group;
 use super::{Failure, digest, digest_bytes, plan::revision, pr_context::read};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ pub(super) struct Args {
     /// Repository-relative Azure pipeline YAML file, repeatable.
     #[arg(long)]
     azure: Vec<String>,
-    /// Trusted single-target release evidence outside the checkout.
+    /// Trusted release evidence outside the checkout.
     #[arg(long, requires = "repository")]
     evidence: Option<PathBuf>,
     /// Runner-confirmed consumer identity, for example owner/repo.
@@ -235,6 +236,15 @@ impl Evidence {
         evidence_sha256: String,
     ) -> Result<Preview, Failure> {
         let (pin, file) = self.selected(files)?;
+        self.preview_pin(pin, file, evidence_sha256)
+    }
+
+    fn preview_pin(
+        &self,
+        pin: &Pin,
+        file: &Workflow,
+        evidence_sha256: String,
+    ) -> Result<Preview, Failure> {
         let text = file.text();
         let release = self.reference()?;
         let approved_tree = self.approved_tree()?;
@@ -296,24 +306,50 @@ fn external(root: &Path, path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EvidenceDocument {
+    Single(Box<Evidence>),
+    Group(group::GroupEvidence),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PlanPreview {
+    Single(Preview),
+    Group(group::GroupPreview),
+}
+
 fn preview(
     args: &Args,
     files: &BTreeMap<String, Workflow>,
     base: Option<&str>,
-) -> Result<Option<Preview>, Failure> {
+) -> Result<Option<PlanPreview>, Failure> {
     let Some(path) = &args.evidence else {
         return Ok(None);
     };
     external(&args.path, path)?;
-    let bytes = read(path, 64 * 1024).map_err(|_| invalid())?;
-    let evidence: Evidence = serde_json::from_slice(&bytes).map_err(|_| {
+    let bytes = read(path, 2 * 1024 * 1024).map_err(|_| invalid())?;
+    let evidence: EvidenceDocument = serde_json::from_slice(&bytes).map_err(|_| {
         Failure::new(
             4,
             "invalid workflow evidence, expected release.tree and explicit repository_approval",
         )
     })?;
-    evidence.check(args.repository.as_deref(), base)?;
-    Ok(Some(evidence.preview(files, digest_bytes(&bytes))?))
+    let sha = digest_bytes(&bytes);
+    let planned = match evidence {
+        EvidenceDocument::Single(evidence) => {
+            if bytes.len() > 64 * 1024 {
+                return Err(invalid());
+            }
+            evidence.check(args.repository.as_deref(), base)?;
+            PlanPreview::Single(evidence.preview(files, sha)?)
+        }
+        EvidenceDocument::Group(evidence) => {
+            PlanPreview::Group(evidence.preview(files, args.repository.as_deref(), base, sha)?)
+        }
+    };
+    Ok(Some(planned))
 }
 
 #[derive(Serialize)]
@@ -330,16 +366,24 @@ struct Report<'a> {
     repository: Option<String>,
     base_revision: Option<String>,
     files: BTreeMap<&'a str, File<'a>>,
-    preview: Option<Preview>,
+    preview: Option<PlanPreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     observation: Option<serde_json::Value>,
+}
+
+struct Delivery<'a> {
+    primary: &'a Preview,
+    changes: BTreeMap<PathBuf, String>,
+    originals: BTreeMap<String, &'a str>,
+    result: &'a str,
+    body: String,
 }
 
 fn publish(
     args: &Args,
     files: &BTreeMap<String, Workflow>,
     base: Option<&str>,
-    preview: &Preview,
+    preview: &PlanPreview,
     path: &Path,
 ) -> Result<serde_json::Value, Failure> {
     external(&args.path, path)?;
@@ -347,31 +391,54 @@ fn publish(
     if let Some(path) = &args.handoff.prior_publication {
         external(&args.path, path)?;
     }
+    let Delivery {
+        primary,
+        changes,
+        originals,
+        result,
+        body,
+    } = match preview {
+        PlanPreview::Single(preview) => {
+            let originals = BTreeMap::from([(
+                preview.file.clone(),
+                files.get(&preview.file).ok_or_else(invalid)?.text(),
+            )]);
+            let changes = BTreeMap::from([(PathBuf::from(&preview.file), preview.changed.clone())]);
+            let body = format!(
+                "Update the pin in `{}` from `{}` to `{}`.\n\n[Reviewed stable release]({}) · Approved repository tree `{}`\n\nEvidence SHA-256 `{}` · Result SHA-256 `{}`",
+                preview.file,
+                preview.current_commit,
+                preview.target_commit,
+                preview.release,
+                preview.approved_tree,
+                preview.evidence_sha256,
+                preview.result_sha256
+            );
+            Delivery {
+                primary: preview,
+                changes,
+                originals,
+                result: &preview.result_sha256,
+                body,
+            }
+        }
+        PlanPreview::Group(group) => group.delivery(files)?,
+    };
     let pin = crate::github::PinRequest {
         repository: args.repository.as_deref().ok_or_else(invalid)?,
         base: base.ok_or_else(invalid)?,
-        file: &preview.file,
-        original: files.get(&preview.file).ok_or_else(invalid)?.text(),
-        changed: &preview.changed,
-        evidence: &preview.evidence_sha256,
-        result: &preview.result_sha256,
-        tool: &preview.tool,
-        current: &preview.current_commit,
-        proposed: &preview.target_commit,
+        originals: &originals,
+        changes: &changes,
+        evidence: &primary.evidence_sha256,
+        result,
+        tool: &primary.tool,
+        current: &primary.current_commit,
+        proposed: &primary.target_commit,
         title: format!(
             "chore(ci): update workflow pin from v{} to v{}",
-            preview.current_version, preview.target_version
+            primary.current_version, primary.target_version
         ),
-        body: format!(
-            "Update the pin in `{}` from `{}` to `{}`.\n\n[Reviewed stable release]({}) · Approved repository tree `{}`\n\nEvidence SHA-256 `{}` · Result SHA-256 `{}`",
-            preview.file,
-            preview.current_commit,
-            preview.target_commit,
-            preview.release,
-            preview.approved_tree,
-            preview.evidence_sha256,
-            preview.result_sha256
-        ),
+        body,
     };
     pin.publish(
         path,
@@ -386,7 +453,7 @@ fn plan(
     inputs: &BTreeMap<String, Workflow>,
     base: Option<&str>,
     complete: bool,
-) -> Result<(Option<Preview>, Option<serde_json::Value>), Failure> {
+) -> Result<(Option<PlanPreview>, Option<serde_json::Value>), Failure> {
     args.handoff.check(args.publish_github.is_some())?;
     if !complete {
         return Ok((None, None));

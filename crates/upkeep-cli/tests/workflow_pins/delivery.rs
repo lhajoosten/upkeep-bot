@@ -1,6 +1,7 @@
 //! Exercise the real CLI and GitHub transport against a credential-free replay.
 use super::*;
 use std::{
+    collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
@@ -14,9 +15,8 @@ const NEW_TREE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 struct Replay {
     approval: Value,
     base: String,
-    file: &'static str,
-    original: String,
-    updated: String,
+    original: BTreeMap<String, String>,
+    updated: BTreeMap<String, String>,
     branch: Option<String>,
     draft: Option<Value>,
     posts: Vec<String>,
@@ -48,9 +48,8 @@ impl Replay {
             approval: json!({"target":{"owner":"org","repository":"consumer","repository_id":7,"bot_id":11,"app_id":13,"branch":"main","rollout":{"mode":"publish"}},
                 "evidence_sha256":pin["evidence_sha256"],"result_sha256":pin["result_sha256"]}),
             base: record["base_revision"].as_str().unwrap().into(),
-            file,
-            original,
-            updated,
+            original: BTreeMap::from([(file.into(), original)]),
+            updated: BTreeMap::from([(file.into(), updated)]),
             branch: None,
             draft: None,
             posts: vec![],
@@ -170,21 +169,23 @@ impl Replay {
         })
     }
 
-    fn tree(&self, id: &str, content: &str) -> Value {
-        json!({"sha":id,"truncated":false,"tree":[{"path":self.file,"mode":"100644","type":"blob","sha":blob(content)}]})
+    fn tree(&self, id: &str, files: &BTreeMap<String, String>) -> Value {
+        let tree = files.iter().map(|(path, content)| json!({"path":path,"mode":"100644","type":"blob","sha":blob(content)})).collect::<Vec<_>>();
+        json!({"sha":id,"truncated":false,"tree":tree})
     }
 
     fn post(&mut self, path: &str, data: Value) -> (u16, Value) {
         self.posts.push(path.to_owned());
         let reply = match path {
             "/git/blobs" => {
-                assert_eq!(data["content"], self.updated);
-                json!({"sha":blob(&self.updated)})
+                let content = data["content"].as_str().unwrap();
+                assert!(self.updated.values().any(|updated| updated == content));
+                json!({"sha":blob(content)})
             }
             "/git/trees" => {
                 assert_eq!(
                     data,
-                    json!({"base_tree":BASE_TREE,"tree":[{"path":self.file,"mode":"100644","type":"blob","sha":blob(&self.updated)}]})
+                    json!({"base_tree":BASE_TREE,"tree":self.tree(NEW_TREE, &self.updated)["tree"]})
                 );
                 json!({"sha":NEW_TREE})
             }
@@ -256,7 +257,7 @@ fn github_reconciles_an_uncertain_draft_and_preserves_closure_and_human_edits() 
         );
         assert_eq!(
             fs::read_to_string(dir.join("repo").join(file)).unwrap(),
-            server.original
+            server.original[file]
         );
     }
 }
@@ -306,7 +307,11 @@ fn wrong_authorization_pause_and_changed_default_branch_prevent_writes() {
         server.run(dir, &[]).code(5);
     }
     server.fault = "";
-    server.original.push_str("# dirty\n");
+    server
+        .original
+        .get_mut(WORKFLOW)
+        .unwrap()
+        .push_str("# dirty\n");
     server.run(dir, &[]).code(5);
     assert!(server.posts.is_empty());
 }
@@ -346,4 +351,55 @@ fn previous_pin_output_suppresses_closed_draft_after_branch_deletion() {
     server.branch = None;
     assert_eq!(server.outcome(dir, &prior)["reason"], "closed_review");
     assert_eq!(server.posts.len(), 5);
+}
+
+#[test]
+fn group_publishes_all_files_in_one_commit_and_replays_without_writes() {
+    let (fixture, record) = group_fixture();
+    let dir = fixture.path();
+    let report: Value =
+        serde_json::from_slice(&preview(dir, &record).success().get_output().stdout).unwrap();
+    let mut server = Replay {
+        approval: json!({"target":{"owner":"org","repository":"consumer","repository_id":7,"bot_id":11,"app_id":13,"branch":"main","rollout":{"mode":"publish"}},
+            "evidence_sha256":report["preview"]["evidence_sha256"],"result_sha256":report["preview"]["result_sha256"]}),
+        base: report["base_revision"].as_str().unwrap().into(),
+        original: BTreeMap::new(),
+        updated: BTreeMap::new(),
+        branch: None,
+        draft: None,
+        posts: vec![],
+        fault: "",
+    };
+    for file in [WORKFLOW, SECOND_WORKFLOW] {
+        let original = fs::read_to_string(dir.join("repo").join(file)).unwrap();
+        let updated = original
+            .replace(&format!("@{OLD}' # v1.2.3"), &format!("@{NEW}' # v1.2.4"))
+            .replace(&format!("@{OLD} # v1.2.3"), &format!("@{NEW} # v1.2.4"));
+        server.updated.insert(file.into(), updated);
+        server.original.insert(file.into(), original);
+    }
+    // Any changed base file blocks the entire group before creating blobs.
+    server.original.get_mut(SECOND_WORKFLOW).unwrap().push(' ');
+    server.run(dir, &[]).code(5);
+    assert!(server.posts.is_empty());
+    server.original.get_mut(SECOND_WORKFLOW).unwrap().pop();
+    assert_eq!(server.outcome(dir, &[])["outcome"], "created");
+    assert_eq!(server.outcome(dir, &[])["outcome"], "existing");
+    assert_eq!(
+        server.posts,
+        [
+            "/git/blobs",
+            "/git/blobs",
+            "/git/trees",
+            "/git/commits",
+            "/git/refs",
+            "/pulls"
+        ]
+    );
+    for (file, original) in server.original {
+        assert_eq!(
+            fs::read_to_string(dir.join("repo").join(file)).unwrap(),
+            original
+        );
+    }
 }

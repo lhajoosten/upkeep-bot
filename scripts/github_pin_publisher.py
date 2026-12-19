@@ -90,6 +90,7 @@ class PinPolicy:
     target_version: str
     target_commit: str
     target_tree: str
+    call_count: int = 1
 
     def validate(self) -> None:
         if type(self.repository_id) is not int or self.repository_id <= 0:
@@ -106,6 +107,76 @@ class PinPolicy:
             raise SchedulerError("Approved update must change the pinned commit.")
 
 
+@dataclass(frozen=True)
+class PinGroup:
+    pins: tuple[PinPolicy, ...]
+
+    @property
+    def repository_id(self) -> int:
+        return self.pins[0].repository_id
+
+    @property
+    def source_repository(self) -> str:
+        return self.pins[0].source_repository
+
+    @classmethod
+    def from_items(cls, items: list[dict]) -> PinGroup:
+        if not isinstance(items, list) or not 1 <= len(items) <= 64:
+            raise SchedulerError("Invalid workflow group membership.")
+        if any("call_count" not in item for item in items):
+            raise SchedulerError("Grouped policy requires explicit call counts.")
+        pins = tuple(PinPolicy(**item) for item in items)
+        for pin in pins:
+            pin.validate()
+            if type(pin.call_count) is not int or not 1 <= pin.call_count <= 256:
+                raise SchedulerError("Invalid approved workflow call count.")
+        group = cls(pins)
+        group.validate()
+        return group
+
+    def validate(self) -> None:
+        first = self.pins[0]
+        identity = lambda pin: (pin.repository_id, pin.source_repository, pin.current_version,
+                                pin.current_commit, pin.target_version, pin.target_commit, pin.target_tree)
+        if any(identity(pin) != identity(first) for pin in self.pins):
+            raise SchedulerError("Workflow group must share one approved release transition.")
+        if len({(pin.consumer_file, pin.source_path) for pin in self.pins}) != len(self.pins):
+            raise SchedulerError("Workflow group repeats a call-site mapping.")
+        if not 2 <= sum(pin.call_count for pin in self.pins) <= 256:
+            raise SchedulerError("Workflow group call count is outside its limit.")
+
+
+Policy = PinPolicy | PinGroup
+
+
+def grouped_policies(raw: str) -> dict[int, list[Policy]]:
+    if len(raw.encode()) > 64 * 1024:
+        raise SchedulerError("Publication policy exceeds its limit.")
+    config = json.loads(raw)
+    if set(config) != {"version", "groups"} or config["version"] != 2:
+        raise SchedulerError("Unsupported grouped publication policy.")
+    groups = config["groups"]
+    if not isinstance(groups, list) or not 1 <= len(groups) <= 64:
+        raise SchedulerError("Invalid publication group count.")
+    result: dict[int, list[Policy]] = {}
+    for items in groups:
+        group = PinGroup.from_items(items)
+        result.setdefault(group.repository_id, []).append(group)
+    return result
+
+
+def configured_policies(single: str, grouped: str) -> dict[int, list[Policy]]:
+    result = policies(single) if single else {}
+    for repo_id, groups in (grouped_policies(grouped) if grouped else {}).items():
+        result.setdefault(repo_id, []).extend(groups)
+    if not result:
+        raise SchedulerError("Missing publication policies.")
+    for candidates in result.values():
+        if len({policy.source_repository.lower() for policy in candidates}) != len(candidates):
+            raise SchedulerError("Multiple policies share a native workflow publication identity.")
+    return result
+
+
 def policies(raw: str) -> dict[int, list[PinPolicy]]:
     if len(raw.encode()) > 64 * 1024:
         raise SchedulerError("Publication policy exceeds its limit.")
@@ -118,6 +189,8 @@ def policies(raw: str) -> dict[int, list[PinPolicy]]:
     result: dict[int, list[PinPolicy]] = {}
     seen = set()
     for item in pins:
+        if "call_count" in item:
+            raise SchedulerError("Legacy policy must select exactly one call.")
         policy = PinPolicy(**item)
         policy.validate()
         identity = (policy.repository_id, policy.source_repository.lower())
@@ -140,8 +213,8 @@ def release(repository: str, version: str, commit: str, tree: str | None = None)
     return metadata
 
 
-def target_workflow_hash(policy: PinPolicy) -> str:
-    content = api(f"/repos/{policy.source_repository}/contents/{policy.source_path}?ref={policy.target_commit}", None)
+def workflow_bytes(policy: PinPolicy, commit: str) -> bytes:
+    content = api(f"/repos/{policy.source_repository}/contents/{policy.source_path}?ref={commit}", None)
     if content["type"] != "file" or content["path"] != policy.source_path or content["encoding"] != "base64":
         raise SchedulerError("Approved workflow is not a regular GitHub file.")
     raw = base64.b64decode(content["content"].replace("\n", ""), validate=True)
@@ -150,7 +223,11 @@ def target_workflow_hash(policy: PinPolicy) -> str:
     blob = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
     if content["sha"] != blob:
         raise SchedulerError("Approved workflow blob content differs.")
-    return hashlib.sha256(raw).hexdigest()
+    return raw
+
+
+def target_workflow_hash(policy: PinPolicy) -> str:
+    return hashlib.sha256(workflow_bytes(policy, policy.target_commit)).hexdigest()
 
 
 def command_json(args: list[str], env: dict[str, str] | None = None) -> tuple[int, dict]:
@@ -179,14 +256,14 @@ def eligible_pin(inventory: dict, policy: PinPolicy) -> dict | None:
     matches = [
         pin for pin in file["pins"] if pin["status"] == "pinned" and pin["source"] == source
     ]
-    if len(matches) != 1 or matches[0]["commit"] != policy.current_commit:
+    if len(matches) != policy.call_count or any(pin["commit"] != policy.current_commit for pin in matches):
         return None
     if not DIGEST.fullmatch(file["input_sha256"]) or not SHA.fullmatch(inventory["base_revision"]):
         raise SchedulerError("Invalid consumer workflow evidence.")
     return {"source": source, "input_sha256": file["input_sha256"]}
 
 
-def evidence(repo: dict, inventory: dict, policy: PinPolicy, pin: dict) -> dict:
+def evidence(repo: dict, inventory: dict, policy: PinPolicy, pin: dict, target_hash: str | None = None) -> dict:
     release(policy.source_repository, policy.current_version, policy.current_commit)
     target = release(policy.source_repository, policy.target_version, policy.target_commit, policy.target_tree)
     url = f"https://github.com/{policy.source_repository}/releases/tag/v{policy.target_version}"
@@ -197,7 +274,7 @@ def evidence(repo: dict, inventory: dict, policy: PinPolicy, pin: dict) -> dict:
         "file": policy.consumer_file, **pin,
         "current_commit": policy.current_commit, "current_version": policy.current_version,
         "target_commit": policy.target_commit, "target_version": policy.target_version,
-        "target_file_sha256": target_workflow_hash(policy),
+        "target_file_sha256": target_hash or target_workflow_hash(policy),
         "release": {
             "kind": "github", "immutable": True, "draft": False, "prerelease": False,
             "tree": policy.target_tree, "tag_name": f"v{policy.target_version}",
@@ -208,6 +285,60 @@ def evidence(repo: dict, inventory: dict, policy: PinPolicy, pin: dict) -> dict:
             "commit": policy.target_commit, "tree": policy.target_tree, "approved": True,
         },
     }
+
+
+def source_call_count(inventory: dict, source_repository: str) -> int:
+    return sum(1 for file in inventory["files"].values() for pin in file["pins"]
+               if pin.get("source") and pin["source"]["host"] == "github"
+               and pin["source"]["repository"].lower() == source_repository.lower())
+
+
+def group_evidence(repo: dict, inventory: dict, group: PinGroup) -> dict | None:
+    selected = [eligible_pin(inventory, policy) for policy in group.pins]
+    if any(pin is None for pin in selected):
+        return None
+    if source_call_count(inventory, group.source_repository) != sum(policy.call_count for policy in group.pins):
+        return None
+    members = []
+    for policy, pin in zip(group.pins, selected, strict=True):
+        current = workflow_bytes(policy, policy.current_commit).decode("utf-8")
+        target = workflow_bytes(policy, policy.target_commit).decode("utf-8")
+        members.append({
+            "evidence": evidence(repo, inventory, policy, pin, hashlib.sha256(target.encode()).hexdigest()),
+            "call_count": policy.call_count, "current_workflow": current, "target_workflow": target,
+        })
+    return {"schema_version": 2, "members": members}
+
+
+def approved_evidence(repo: dict, inventory: dict, policy: Policy) -> dict | None:
+    if isinstance(policy, PinGroup):
+        return group_evidence(repo, inventory, policy)
+    pin = eligible_pin(inventory, policy)
+    return evidence(repo, inventory, policy, pin) if pin is not None else None
+
+
+def verify_group_preview(preview: dict, data: dict) -> str:
+    expected = collections.Counter()
+    for member in data["members"]:
+        record = member["evidence"]
+        expected[record["file"], record["source"]["path"], record["target_file_sha256"]] += member["call_count"]
+    actual = collections.Counter((member["file"], member["source_path"], member["target_file_sha256"]) for member in preview["members"])
+    if actual != expected or set(preview["files"]) != {path for path, _, _ in expected}:
+        raise SchedulerError("Grouped preview differs from approved calls.")
+    return data["members"][0]["evidence"]["repository_approval"]["tree"]
+
+
+def verify_preview(preview: dict, data: dict) -> None:
+    if data.get("schema_version") == 2:
+        tree = verify_group_preview(preview, data)
+    else:
+        tree = data["repository_approval"]["tree"]
+        if preview["file"] != data["file"]:
+            raise SchedulerError("Preview differs from the approved pin.")
+    if preview["approved_tree"] != tree:
+        raise SchedulerError("Preview differs from the approved tree.")
+    if not all(DIGEST.fullmatch(preview[key]) for key in ("evidence_sha256", "result_sha256")):
+        raise SchedulerError("Invalid pin preview digests.")
 
 
 def scoped_token(installation: int, app_id: int, key: str, repo_id: int, permissions: dict) -> str:
@@ -292,7 +423,7 @@ class Runner:
         finally:
             revoke(token)
 
-    def run_consumer(self, repo: dict, approved: list[PinPolicy]) -> str:
+    def run_consumer(self, repo: dict, approved: list[Policy]) -> str:
         if not REPOSITORY.fullmatch(repo["full_name"]) or repo["default_branch"] != "main":
             raise SchedulerError("Unexpected publication repository or target branch.")
         with tempfile.TemporaryDirectory(prefix="upkeep-pin-") as directory:
@@ -321,16 +452,15 @@ class Runner:
             return None
         return recovery_base(repo, token, proposals[0], self.bot_id)
 
-    def publish_approved(self, repo: dict, workspace: Path, args: list[str], approved: list[PinPolicy],
+    def publish_approved(self, repo: dict, workspace: Path, args: list[str], approved: list[Policy],
                          inventory: dict, occupied: bool) -> str:
         dismissed = False
         for policy in approved:
-            pin = eligible_pin(inventory, policy)
-            if pin is None:
-                continue
             with stage("release_evidence"):
-                approved_evidence = evidence(repo, inventory, policy, pin)
-            outcome = self.publish_pin(repo, workspace, args, approved_evidence, occupied)
+                data = approved_evidence(repo, inventory, policy)
+            if data is None:
+                continue
+            outcome = self.publish_pin(repo, workspace, args, data, occupied)
             if outcome == "closed_review":
                 dismissed = True
                 continue
@@ -349,10 +479,7 @@ class Runner:
         if status != 0:
             return "partial"
         preview = preview_report["preview"]
-        if preview["approved_tree"] != data["repository_approval"]["tree"] or preview["file"] != data["file"]:
-            raise SchedulerError("Preview differs from the approved pin.")
-        if not all(DIGEST.fullmatch(preview[key]) for key in ("evidence_sha256", "result_sha256")):
-            raise SchedulerError("Invalid pin preview digests.")
+        verify_preview(preview, data)
         authorization = workspace / "authorization.json"
         write_json(authorization, {
             "target": target_descriptor(repo, self.app_id, self.bot_id),
@@ -363,7 +490,7 @@ class Runner:
         return self.publish(repo, args, authorization)
 
 
-def collect_results(active: list[dict], approved: dict[int, list[PinPolicy]], runner: Runner) -> collections.Counter:
+def collect_results(active: list[dict], approved: dict[int, list[Policy]], runner: Runner) -> collections.Counter:
     summary = collections.Counter()
     for repo in active:
         if repo["id"] not in approved:
@@ -382,6 +509,7 @@ def collect_results(active: list[dict], approved: dict[int, list[PinPolicy]], ru
 def run() -> int:
     key = os.environ.pop("UPKEEP_PRIVATE_KEY", "")
     config = os.environ.pop("UPKEEP_PIN_POLICIES", "")
+    grouped = os.environ.pop("UPKEEP_PIN_GROUP_POLICIES", "")
     try:
         app_id = int(os.environ["UPKEEP_APP_ID"])
         bot_id = int(os.environ["UPKEEP_BOT_ID"])
@@ -389,7 +517,7 @@ def run() -> int:
         binary = os.environ["UPKEEP_BINARY"]
         if not key or bot_id <= 0:
             raise SchedulerError("Missing publication identity.")
-        approved = policies(config)
+        approved = configured_policies(config, grouped)
         installation = discover_installation(app_id, owner, key)
         repositories = installation_repositories(installation, app_id, key)
         active = [repo for repo in repositories if not repo["archived"] and repo["owner"]["login"] == owner]
