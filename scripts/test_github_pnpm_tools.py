@@ -15,6 +15,12 @@ IMAGE = "sha256:" + "b" * 64
 
 
 class ToolTests(unittest.TestCase):
+    def test_skill_control_requires_a_supported_stable_release(self):
+        for version in ("11.25.0", "12.29.0", "12.30.0-beta.1", "latest"):
+            self.assertFalse(tools.supports_skill_control(version))
+        for version in ("12.30.0", "12.30.1", "13.0.0"):
+            self.assertTrue(tools.supports_skill_control(version))
+
     def test_explicit_pin_overrides_latest_default(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

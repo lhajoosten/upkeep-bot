@@ -119,6 +119,60 @@ fn preflight_rejects_unapproved_package_manager_lock_source()
 }
 
 #[test]
+fn skill_workspace_preflight_requires_a_capable_selected_tool()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    copy_tree(&fixture(), temp.path())?;
+    let workspace = temp.path().join("pnpm-workspace.yaml");
+    let original = std::fs::read_to_string(&workspace)?;
+    let manager = temp.path().join("package.json");
+    let manifest = std::fs::read_to_string(&manager)?;
+    let check = |selected: Option<&str>| {
+        let mut command = cargo_bin_cmd!("upkeep");
+        command
+            .current_dir(temp.path())
+            .args(["pnpm-inventory", "--preparation"]);
+        if let Some(version) = selected {
+            command.args(["--resolver-version", version]);
+        }
+        command.assert()
+    };
+    // The pinned old tool cannot process either skill-related property safely.
+    for setting in [
+        "permissions: {semver: {skills: true}}",
+        "skills: {dirs: [../escape]}",
+    ] {
+        std::fs::write(&workspace, format!("{original}\n{setting}\n"))?;
+        check(None).code(5).stdout("");
+        check(Some("12.30.1")).code(5).stdout("");
+    }
+    let settings = format!(
+        "{original}\npermissions: {{semver: {{skills: [guide]}}}}\nskills: {{dirs: [../escape]}}\n"
+    );
+    std::fs::write(&workspace, &settings)?;
+    std::fs::write(&manager, manifest.replace("12.29.0", "12.30.0"))?;
+    check(None).success();
+    check(Some("12.30.0")).success();
+    // Discovery may precede exact tool selection for an unpinned project.
+    std::fs::write(
+        &manager,
+        "{\"name\":\"@fixture/workspace\",\"version\":\"1.0.0\",\"private\":true}",
+    )?;
+    let output = check(None).success();
+    check(Some("12.29.0")).code(5).stdout("");
+    let actual = check(Some("12.30.1")).success();
+    assert_eq!(output.get_output().stdout, actual.get_output().stdout);
+    assert_eq!(std::fs::read_to_string(&workspace)?, settings);
+    // An override to an unknown pnpm capability or registry still fails parsing.
+    std::fs::write(
+        &workspace,
+        format!("{settings}overrides: {{semver: 1.0.0}}\n"),
+    )?;
+    check(Some("12.30.1")).failure().stdout("");
+    Ok(())
+}
+
+#[test]
 fn compatible_range_keeps_the_manifest_unchanged() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     copy_tree(&fixture(), temp.path())?;

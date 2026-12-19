@@ -27,6 +27,10 @@ def supported_version(version: str) -> bool:
     return isinstance(version, str) and len(version) <= 64 and VERSION.fullmatch(version) is not None and int(version.split(".")[0]) >= 11
 
 
+def supports_skill_control(version: str) -> bool:
+    return supported_version(version) and tuple(map(int, version.split("."))) >= (12, 30, 0)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         # Return the redirect response as an HTTP error so the asset path can

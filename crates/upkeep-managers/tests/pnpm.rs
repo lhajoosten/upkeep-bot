@@ -291,11 +291,18 @@ fn workspace_settings_preserve_inventory_and_restrict_skill_linking_preparation(
     .unwrap();
     assert_eq!(pnpm_inventory(dir.path()).unwrap().dependencies.len(), 5);
     upkeep_managers::pnpm_preparation_workspace(&format!("{WORKSPACE}\n{settings}")).unwrap();
+    assert!(
+        !upkeep_managers::pnpm_workspace_requires_skill_control(&format!(
+            "{WORKSPACE}\n{settings}"
+        ))
+        .unwrap()
+    );
     let skills =
         "permissions:\n  utility:\n    skills: [guide]\nskills:\n  dirs: [.agents/skills]\n";
     let text = format!("{WORKSPACE}\n{settings}{skills}");
     fs::write(dir.path().join("pnpm-workspace.yaml"), &text).unwrap();
     assert_eq!(pnpm_inventory(dir.path()).unwrap().dependencies.len(), 5);
+    assert!(upkeep_managers::pnpm_workspace_requires_skill_control(&text).unwrap());
     assert_eq!(
         upkeep_managers::pnpm_preparation_workspace(&text),
         Err(PnpmError::Workspace)
