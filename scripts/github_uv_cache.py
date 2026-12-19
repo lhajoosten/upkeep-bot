@@ -20,7 +20,7 @@ from github_scheduler import SchedulerError, NoRedirect, checkout, discover_inst
 from github_dependency_publisher import ConsumerCheckout, PlanOptions, RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
 from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, validate_policy as validate_pnpm_policy
-from github_pnpm_tools import NODE_BASE, build_resolver
+from github_pnpm_tools import NODE_BASE, build_resolver, supports_skill_control
 from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, stage, write_json
 
 CACHE_REPOSITORY = "ghcr.io/lhajoosten/upkeep-private-uv-cache"
@@ -214,9 +214,15 @@ def seed_npm(resolver: str, project: Path, cache: Path) -> None:
 
 def seed_pnpm(resolver: str, project: Project, root: Path, cache: Path) -> None:
     project.stage(root)
+    # Validate the chosen tool before it can read any project input, including a cached
+    # version selected for an unpinned workspace.
+    inventory = [project.cli, "pnpm-inventory", "--path", str(root), "--preparation", "--resolver-version", project.version]
+    run_seed(inventory)
     cache.mkdir()
-    args = seed_container(root, cache) + ["-e", "XDG_CACHE_HOME=/seed/cache", "-e", "CI=true",
-        "--entrypoint", "/bin/sh", resolver, "-ec",
+    args = seed_container(root, cache) + ["-e", "XDG_CACHE_HOME=/seed/cache", "-e", "CI=true"]
+    if supports_skill_control(project.version):
+        args.extend(["-e", "PNPM_CONFIG_SKILLS_DIRS=[]"])
+    args += ["--entrypoint", "/bin/sh", resolver, "-ec",
         'test "$(pnpm --version)" = "$1"; shift; exec pnpm "$@"', "seed", project.version]
     options = ["--ignore-scripts", "--ignore-pnpmfile", "--store-dir=/seed/store", "--registry", NPM,
                "--config.trust-lockfile=false"]
@@ -230,7 +236,7 @@ def seed_pnpm(resolver: str, project: Project, root: Path, cache: Path) -> None:
     else:
         run_seed(args + ["install", "--lockfile-only", "--no-frozen-lockfile", *options])
     # Revalidate every resolved origin before materializing package bytes.
-    run_seed([project.cli, "pnpm-inventory", "--path", str(root), "--preparation"])
+    run_seed(inventory)
     run_seed(args + ["install", "--frozen-lockfile", *options])
     clean_pnpm_cache(cache, project.version)
     write_json(cache / "pnpm-tool-version.json", {"version": project.version})

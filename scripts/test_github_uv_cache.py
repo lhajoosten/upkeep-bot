@@ -84,10 +84,39 @@ class CacheTests(unittest.TestCase):
             with (patch.object(cache, "run_seed", side_effect=lambda args: events.append(args)) as run,
                   patch.object(cache, "clean_pnpm_cache"), patch.object(cache, "write_json")):
                 cache.seed_pnpm("sha256:" + "a" * 64, project, workspace / "project", workspace / "cache")
-            self.assertEqual(events[1], "edit")
-            self.assertEqual(run.call_args_list[1].args[0][-2:], ["first@2.1.3", "second@2.1.3"])
-            self.assertIn("--no-save", run.call_args_list[1].args[0])
+            preflight = run.call_args_list[0].args[0]
+            self.assertEqual(preflight[-3:], ["--preparation", "--resolver-version", "12.30.0"])
+            self.assertEqual(events[2], "edit")
+            self.assertEqual(run.call_args_list[2].args[0][-2:], ["first@2.1.3", "second@2.1.3"])
+            self.assertIn("--no-save", run.call_args_list[2].args[0])
+            self.assertEqual(run.call_args_list[3].args[0], preflight)
             self.assertIn("--frozen-lockfile", run.call_args_list[-1].args[0])
+            for call in (run.call_args_list[1], run.call_args_list[2], run.call_args_list[-1]):
+                self.assertIn("PNPM_CONFIG_SKILLS_DIRS=[]", call.args[0])
+
+    def test_pnpm_seed_checks_selected_tool_before_running_container(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            project = Mock(version="12.29.0", cli="upkeep")
+            with patch.object(cache, "run_seed", side_effect=cache.SchedulerError("unsupported tool")) as run:
+                with self.assertRaises(cache.SchedulerError):
+                    cache.seed_pnpm("sha256:" + "a" * 64, project, workspace / "project", workspace / "cache")
+            run.assert_called_once_with(["upkeep", "pnpm-inventory", "--path", str(workspace / "project"),
+                                         "--preparation", "--resolver-version", "12.29.0"])
+            project.apply_edit.assert_not_called()
+            self.assertFalse((workspace / "cache").exists())
+
+    def test_pnpm_seed_keeps_older_resolvers_for_workspaces_without_skill_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            project = Mock(version="12.29.0", cli="upkeep", range_selectors=())
+            with (patch.object(cache, "run_seed") as run, patch.object(cache, "clean_pnpm_cache"),
+                  patch.object(cache, "write_json")):
+                cache.seed_pnpm("sha256:" + "a" * 64, project, workspace / "project", workspace / "cache")
+            calls = [call.args[0] for call in run.call_args_list if call.args[0][0] == "docker"]
+            self.assertEqual(len(calls), 3)
+            for call in calls:
+                self.assertNotIn("PNPM_CONFIG_SKILLS_DIRS=[]", call)
 
     def test_cache_input_cannot_follow_a_symlink(self):
         with tempfile.TemporaryDirectory() as directory:

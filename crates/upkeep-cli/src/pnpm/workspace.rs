@@ -101,7 +101,11 @@ impl Prepare {
                 "expected a matching pnpm inventory with at most 512 inputs",
             ));
         }
-        check_preparation(&self.edit.path, &inventory)?;
+        check_preparation(
+            &self.edit.path,
+            &inventory,
+            self.resolver_version.as_deref(),
+        )?;
         Ok(inventory)
     }
 
@@ -220,41 +224,72 @@ fn reject_hooks(checkout: &Path, inventory: &PnpmInventory) -> Result<(), Failur
 }
 
 /// Validate each inventoried file and reject configuration that could execute hooks.
-pub(crate) fn check_preparation(path: &Path, inventory: &PnpmInventory) -> Result<(), Failure> {
+pub(crate) fn check_preparation(
+    path: &Path,
+    inventory: &PnpmInventory,
+    resolver_version: Option<&str>,
+) -> Result<(), Failure> {
     if inventory.input_sha256.len() > 512 {
         return Err(fail("pnpm preparation input count exceeds 512"));
     }
     reject_hooks(path, inventory)?;
     let root = Dir::open_ambient_dir(path, ambient_authority())
         .map_err(|_| fail("cannot open pnpm workspace"))?;
+    let mut inputs = PreparationInputs::default();
     for (name, hash) in &inventory.input_sha256 {
         let input = Path::new(name);
         let data = prepare::read(&root, input)?;
         if digest(&data) != *hash {
             return Err(fail("pnpm workspace changed during validation"));
         }
-        validate_input(input, data.as_bytes())?;
+        inputs.validate(input, data.as_bytes())?;
+    }
+    // Unpinned discovery may precede the operator's tool selection. Resolve and seed
+    // must revalidate with an exact version before pnpm can process these inputs.
+    if inputs.pin.is_some() || resolver_version.is_some() {
+        inputs.resolver_version(resolver_version)?;
     }
     Ok(())
 }
 
-fn validate_input(path: &Path, data: &[u8]) -> Result<Option<String>, Failure> {
-    if path.ends_with("package.json") {
-        return check_manifest(path, data);
+#[derive(Default)]
+struct PreparationInputs {
+    pin: Option<String>,
+    needs_skill_control: bool,
+}
+
+impl PreparationInputs {
+    fn validate(&mut self, path: &Path, data: &[u8]) -> Result<(), Failure> {
+        if path.ends_with("package.json") {
+            if let Some(pin) = check_manifest(path, data)? {
+                self.pin = Some(pin);
+            }
+            return Ok(());
+        }
+        let text = std::str::from_utf8(data).map_err(|_| fail("invalid pnpm input encoding"))?;
+        if path == Path::new(".npmrc") {
+            validate_release_age_config(text)?;
+        } else if path == Path::new(WORKSPACE) {
+            self.needs_skill_control = upkeep_managers::pnpm_workspace_requires_skill_control(text)
+                .map_err(|_| fail("unsupported pnpm workspace preparation settings"))?;
+        } else if path == Path::new(LOCK) {
+            upkeep_managers::pnpm_preparation_lock(text)
+                .map_err(|_| fail("unsupported pnpm locked registry source"))?;
+        } else {
+            return Err(fail("unexpected pnpm preparation input"));
+        }
+        Ok(())
     }
-    let text = std::str::from_utf8(data).map_err(|_| fail("invalid pnpm input encoding"))?;
-    if path == Path::new(".npmrc") {
-        validate_release_age_config(text)?;
-    } else if path == Path::new(WORKSPACE) {
-        upkeep_managers::pnpm_preparation_workspace(text)
-            .map_err(|_| fail("unsupported pnpm workspace preparation settings"))?;
-    } else if path == Path::new(LOCK) {
-        upkeep_managers::pnpm_preparation_lock(text)
-            .map_err(|_| fail("unsupported pnpm locked registry source"))?;
-    } else {
-        return Err(fail("unexpected pnpm preparation input"));
+
+    fn resolver_version(self, supplied: Option<&str>) -> Result<String, Failure> {
+        let version = resolver_version(self.pin, supplied)?;
+        if self.needs_skill_control && !super::supports_skill_control(&version) {
+            return Err(fail(
+                "pnpm workspace skills or permissions require resolver version 12.30.0 or newer",
+            ));
+        }
+        Ok(version)
     }
-    Ok(None)
 }
 
 fn validate_release_age_config(text: &str) -> Result<(), Failure> {
@@ -285,10 +320,8 @@ fn resolve(
     let (owner, updated) = changed_owner(&args.edit, before, &selected)?;
     let mut report = args.report(before, checkout, owner, &selected)?;
     let work = scratch.join("b").join(&args.workspace);
-    let version = resolver_version(
-        stage(&report, checkout, scratch, &args.workspace)?,
-        args.resolver_version.as_deref(),
-    )?;
+    let version = stage(&report, checkout, scratch, &args.workspace)?
+        .resolver_version(args.resolver_version.as_deref())?;
     fs::write(work.join(owner), &updated).map_err(|_| fail("cannot stage pnpm edit"))?;
     let lock = work.join(LOCK);
     let range = range_update(&args.edit, &selected)?;
@@ -331,17 +364,15 @@ fn stage(
     checkout: &Path,
     scratch: &Path,
     root: &Path,
-) -> Result<Option<String>, Failure> {
+) -> Result<PreparationInputs, Failure> {
     let mut total = 0;
-    let mut version = None;
+    let mut inputs = PreparationInputs::default();
     for path in report.files.keys() {
         let data = delivery_files::base_blob(checkout, report, path, &mut total)?;
         let relative = path
             .strip_prefix(root)
             .map_err(|_| fail("invalid pnpm input path"))?;
-        if let Some(pin) = validate_input(relative, &data)? {
-            version = Some(pin);
-        }
+        inputs.validate(relative, &data)?;
         for side in ["a", "b"] {
             let file = scratch.join(side).join(path);
             let dir = file
@@ -352,7 +383,7 @@ fn stage(
                 .map_err(|_| fail("cannot stage pnpm workspace inputs"))?;
         }
     }
-    Ok(version)
+    Ok(inputs)
 }
 
 fn check_manifest(path: &Path, data: &[u8]) -> Result<Option<String>, Failure> {
