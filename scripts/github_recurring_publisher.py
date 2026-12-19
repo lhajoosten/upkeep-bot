@@ -21,7 +21,7 @@ from github_receipts import SyncPending, count_pending, pending_intents
 from github_recurring_bundle import publish_bundle, recovery_bundle
 from github_recurring_candidates import candidates
 from github_recurring_policy import Refresh, Repository, Scope, ScopeRevision, policies
-from github_scheduler import GitHubRequestError, SchedulerError, api, checkout, discover_installation, installation_repositories, revoke
+from github_scheduler import GitHubRequestError, SchedulerError, api, checkout, discover_installation, installation_repositories, publication_repositories, revoke
 from github_uv_cache import prepare_checked_out_cache
 
 MAX_ATTEMPTS = 10
@@ -257,9 +257,7 @@ def refresh_selection(active: list[dict], approved: dict[int, Repository], refre
 def installed_active(owner: str, app_id: int, key: str, approved: dict[int, Repository]) -> tuple[int, list[dict]]:
     installation = discover_installation(app_id, owner, key)
     all_repos = installation_repositories(installation, app_id, key)
-    active = [repo for repo in all_repos if not repo["archived"] and repo["owner"]["login"] == owner]
-    if not active or not set(approved).issubset({repo["id"] for repo in active}):
-        raise SchedulerError("Recurring policies differ from the installed repositories.")
+    active = publication_repositories(all_repos, owner, set(approved))
     return installation, active
 
 
