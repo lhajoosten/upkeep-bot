@@ -29,7 +29,7 @@ pub struct NpmRelease {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum MetadataError {
     /// The response exceeds the decoder's size limit.
-    #[error("npm metadata exceeds the 24 MiB limit")]
+    #[error("npm metadata exceeds the {} MiB limit", MAX_METADATA_BYTES / (1024 * 1024))]
     TooLarge,
     /// The body cannot be decoded as full npm package metadata.
     #[error("invalid npm package metadata")]

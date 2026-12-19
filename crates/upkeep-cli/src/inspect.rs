@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
 };
 use upkeep_registry::{
-    MAX_METADATA_BYTES,
+    MAX_METADATA_BYTES, MAX_NPM_METADATA_BYTES,
     age::{ReleaseAge, assess},
     npm, pypi,
 };
@@ -90,6 +90,27 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     writeln!(stdout).map_err(|_| Failure::new(1, "cannot write inspection report"))
 }
 
+fn read_stdin_metadata(registry: Registry, feed: &str) -> Result<Vec<u8>, Failure> {
+    let limit = if matches!(registry, Registry::Npm) && feed == "public" {
+        MAX_NPM_METADATA_BYTES
+    } else {
+        MAX_METADATA_BYTES
+    };
+    let mut body = Vec::new();
+    io::stdin()
+        .lock()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| Failure::new(4, "cannot read registry response"))?;
+    if body.len() > limit {
+        return Err(Failure::new(
+            4,
+            "registry response exceeds its bounded metadata limit",
+        ));
+    }
+    Ok(body)
+}
+
 fn read_metadata(
     args: &Args,
     policy: &super::feeds::Feeds,
@@ -97,35 +118,26 @@ fn read_metadata(
     ecosystem: &str,
     name: &str,
 ) -> Result<Vec<u8>, Failure> {
-    let body = if args.stdin {
-        let mut body = Vec::new();
-        io::stdin()
-            .lock()
-            .take(MAX_METADATA_BYTES as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| Failure::new(4, "cannot read registry response"))?;
-        body
-    } else {
-        use upkeep_registry::fetch::Registry as Endpoint;
-        if args.replay_port.is_none() && ecosystem != "cargo" {
-            policy.fetch(feed, ecosystem, name)?
-        } else {
-            if args.replay_port.is_some() && feed != "public" {
-                return Err(Failure::new(
-                    4,
-                    "private feed replay requires an explicit feed policy",
-                ));
-            }
-            match args.registry {
-                Registry::Npm => Endpoint::Npm,
-                Registry::Pypi => Endpoint::Pypi,
-                Registry::Cargo => Endpoint::Cargo,
-            }
-            .fetch(&args.package, args.replay_port)
-            .map_err(|error| Failure::new(4, error.to_string()))?
-        }
-    };
-    Ok(body)
+    if args.stdin {
+        return read_stdin_metadata(args.registry, feed);
+    }
+    if args.replay_port.is_none() && ecosystem != "cargo" {
+        return policy.fetch(feed, ecosystem, name);
+    }
+    if args.replay_port.is_some() && feed != "public" {
+        return Err(Failure::new(
+            4,
+            "private feed replay requires an explicit feed policy",
+        ));
+    }
+    use upkeep_registry::fetch::Registry as Endpoint;
+    match args.registry {
+        Registry::Npm => Endpoint::Npm,
+        Registry::Pypi => Endpoint::Pypi,
+        Registry::Cargo => Endpoint::Cargo,
+    }
+    .fetch(&args.package, args.replay_port)
+    .map_err(|error| Failure::new(4, error.to_string()))
 }
 fn release_rows(
     args: &Args,

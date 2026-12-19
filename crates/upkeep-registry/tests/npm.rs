@@ -44,6 +44,28 @@ fn sorts_numerically_and_retains_versions_without_timestamps() -> Result<(), Met
 }
 
 #[test]
+fn large_packument_preserves_available_versions_and_publication_times() -> Result<(), MetadataError>
+{
+    let mut body = br#"{"name":"vite","versions":{"5.0.0":{"readme":""#.to_vec();
+    body.resize(40 * 1024 * 1024, b'x');
+    body.extend_from_slice(br#"","repository":{"url":"git+https://github.com/vitejs/vite.git"}},"5.0.1":{}},"time":{"5.0.0":"2024-01-01T00:00:00Z","5.0.2":"2024-01-02T00:00:00Z"}}"#);
+    let releases = parse_releases("vite", &body)?;
+    assert_eq!(releases.len(), 2);
+    assert_eq!(releases[0].published_version, "5.0.0");
+    assert_eq!(
+        releases[0].published_at.as_deref(),
+        Some("2024-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        releases[0].source.as_deref(),
+        Some("https://github.com/vitejs/vite.git")
+    );
+    assert_eq!(releases[1].published_version, "5.0.1");
+    assert!(releases[1].published_at.is_none());
+    Ok(())
+}
+
+#[test]
 fn rejects_oversized_mismatched_and_invalid_metadata() {
     assert!(matches!(
         parse_releases("is-number", &vec![b' '; MAX_METADATA_BYTES + 1]),
