@@ -196,7 +196,7 @@ impl Draft<'_> {
         if let Some(state) = &mut state {
             state.reserve(remote)?;
         }
-        let observation = self.deliver(remote, options, base_tree, expected, edits)?;
+        let observation = self.deliver(remote, options, (base_tree, expected, edits))?;
         if let Some(state) = &mut state {
             state.complete(remote, &observation)?;
         }
@@ -226,9 +226,7 @@ impl Draft<'_> {
         &self,
         remote: &Remote,
         options: &branch_handoff::Args,
-        base_tree: String,
-        expected: Tree,
-        edits: Vec<Edit<'_>>,
+        (base_tree, expected, edits): (String, Tree, Vec<Edit<'_>>),
     ) -> Result<Value, Failure> {
         let Self {
             source,
@@ -265,7 +263,7 @@ impl Draft<'_> {
 
     fn published(&self, outcome: &str, id: u64, head: &str) -> Result<Value, Failure> {
         self.candidate
-            .published("pull_request", outcome, id, head, self.title, self.body)
+            .published(("pull_request", outcome), id, head, (self.title, self.body))
     }
 
     fn prior_decision(&self, remote: &Remote, expected: &Tree) -> Result<Option<Value>, Failure> {
@@ -288,11 +286,9 @@ impl Draft<'_> {
         }
         self.candidate.decision(
             old,
-            active,
-            head.as_deref(),
+            (active, head.as_deref()),
             "pull_request",
-            self.title,
-            self.body,
+            (self.title, self.body),
         )
     }
 

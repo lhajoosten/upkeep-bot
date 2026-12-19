@@ -98,8 +98,7 @@ impl Remote {
     pub(super) fn group_history(
         &self,
         source: &str,
-        head: &str,
-        marker: &str,
+        (head, marker): (&str, &str),
         bot: &str,
         base: &str,
     ) -> Result<usize, Failure> {
@@ -178,9 +177,8 @@ impl Remote {
 
     pub(super) fn staged_group(
         &self,
-        identity: &super::ActivePull<'_>,
-        head: &str,
-        expected: &str,
+        identity: &super::PullIdentity<'_>,
+        (head, expected): (&str, &str),
         new: &crate::azure::Delivery,
         delta: &Changes,
     ) -> Result<(), Failure> {

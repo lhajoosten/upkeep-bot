@@ -22,6 +22,27 @@ fn alias(value: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
+fn validate_npm_route(name: &str) -> Result<(), ConfigError> {
+    let part = name.strip_suffix("/*").unwrap_or(name);
+    let valid = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c))
+    };
+    let ok = if let Some(scoped) = part.strip_prefix('@') {
+        scoped.split_once('/').map_or_else(
+            || name.ends_with("/*") && valid(scoped),
+            |(a, b)| valid(a) && valid(b) && !name.ends_with("/*"),
+        )
+    } else {
+        valid(part) && !name.ends_with("/*")
+    };
+    if !ok || name.len() > 214 {
+        return Err(ConfigError::FeedRoute);
+    }
+    Ok(())
+}
 impl Feeds {
     pub(crate) fn validate(&mut self) -> Result<(), ConfigError> {
         for (python, routes) in [(false, &mut self.npm), (true, &mut self.python)] {
@@ -38,24 +59,7 @@ impl Feeds {
                         .map_err(|_| ConfigError::FeedRoute)?
                         .to_string()
                 } else {
-                    let part = name.strip_suffix("/*").unwrap_or(&name);
-                    let valid = |s: &str| {
-                        !s.is_empty()
-                            && !s.starts_with('.')
-                            && s.bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c))
-                    };
-                    let ok = if let Some(scoped) = part.strip_prefix('@') {
-                        scoped.split_once('/').map_or_else(
-                            || name.ends_with("/*") && valid(scoped),
-                            |(a, b)| valid(a) && valid(b) && !name.ends_with("/*"),
-                        )
-                    } else {
-                        valid(part) && !name.ends_with("/*")
-                    };
-                    if !ok || name.len() > 214 {
-                        return Err(ConfigError::FeedRoute);
-                    }
+                    validate_npm_route(&name)?;
                     name
                 };
                 if normalized.insert(key, feed).is_some() {

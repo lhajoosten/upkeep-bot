@@ -158,7 +158,12 @@ pub(super) fn refresh(args: RefreshArgs) -> Result<(), Failure> {
     validate_transition(&new, &old)?;
     let bot = bot_id("provide the expected Azure DevOps identity ID for publication")?;
     let remote = remote::Remote::new(&new.target, new.replay_port)?;
-    output(remote.refresh(&bot, args.pull_request_id, &args.expected_head, &old, &new)?)
+    output(remote.refresh(
+        &bot,
+        (args.pull_request_id, &args.expected_head),
+        &old,
+        &new,
+    )?)
 }
 
 fn validate_transition(new: &Delivery, old: &Retained) -> Result<(), Failure> {
@@ -377,40 +382,23 @@ impl Delivery {
 
     fn verify_active(&self, remote: remote::Remote, id: u64) -> Result<serde_json::Value, Failure> {
         let bot = bot_id("provide the expected Azure DevOps bot identity ID")?;
-        if self.report.runtime || self.target.refreshable_groups {
-            remote.verify_advisory_pr(id, &self.source, &self.base, &bot, "active", &self.draft)?;
-        }
-        remote.verify_active(
+        let identity = remote::PullIdentity {
             id,
-            &bot,
-            &self.base,
-            &self.source,
-            &self.report,
-            &self.changes,
-        )
+            source: &self.source,
+            base: &self.base,
+            bot: &bot,
+        };
+        if self.report.runtime || self.target.refreshable_groups {
+            remote.verify_advisory_pr(&identity, "active", &self.draft)?;
+        }
+        remote.verify_active(&identity, &self.report, &self.changes)
     }
 
     fn publish(&self, remote: remote::Remote) -> Result<serde_json::Value, Failure> {
-        let Self {
-            target,
-            base,
-            source,
-            report,
-            changes,
-            draft,
-            ..
-        } = self;
         let bot = bot_id("provide the expected Azure DevOps identity ID for publication")?;
-        match target.rollout.max_active_prs() {
-            Some(limit) => remote.publish_coordinated(
-                &bot,
-                (base, Some(limit)),
-                source,
-                report,
-                draft,
-                changes,
-            ),
-            None => remote.publish(&bot, base, source, report, draft, changes),
+        match self.target.rollout.max_active_prs() {
+            Some(limit) => remote.publish_coordinated(&bot, Some(limit), self),
+            None => remote.publish(&bot, self),
         }
     }
 

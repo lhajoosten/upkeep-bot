@@ -2,11 +2,21 @@
 import re
 import subprocess
 import tempfile
-from pathlib import PurePosixPath
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 
 from github_scheduler import SchedulerError
 
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+@dataclass(frozen=True)
+class WorkspaceSelection:
+    checkout: Path
+    root: str
+    workspace: Path
+    candidate: dict
+    approved_manifests: list[str] | None
 
 
 def relative(raw: str, root_allowed: bool = False) -> PurePosixPath:

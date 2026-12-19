@@ -22,7 +22,7 @@ from github_dependency_publisher import current_revision, docker
 from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, open_proposals, stage, target_descriptor, write_json
 from github_recurring_bundle import publish_bundle, recovery_bundle
 from github_recurring_candidates import candidates
-from github_recurring_policy import Refresh, Repository, Scope, policies
+from github_recurring_policy import Refresh, Repository, Scope, ScopeRevision, policies
 from github_scheduler import GitHubRequestError, SchedulerError, api, checkout, discover_installation, installation_repositories, revoke
 from github_uv_cache import prepare_checked_out_cache
 
@@ -126,10 +126,9 @@ def discover(publication: Publication, scope: Scope, workspace: Path):
         return None
 
 
-def prepare_attempt(publication: Publication, policy: Repository, scope: Scope, base: str,
-                    candidate: dict, attempt: Path) -> Path | None:
+def prepare_attempt(publication: Publication, revision: ScopeRevision, candidate: dict, attempt: Path) -> Path | None:
     try:
-        approved = scope.seed_policy(policy, base, candidate)
+        approved = revision.scope.seed_policy(revision.repository, revision.base, candidate)
         return prepare_checked_out_cache(publication.runner, publication.repo, approved, attempt, publication.checkout)
     except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
         return None
@@ -162,21 +161,21 @@ def verify_idle(publication: Publication, base: str) -> str | None:
             revoke(token)
 
 
-def publish_attempt(publication: Publication, policy: Repository, scope: Scope, base: str, candidate: dict,
+def publish_attempt(publication: Publication, revision: ScopeRevision, candidate: dict,
                     attempt: Path, refresh: Refresh | None = None) -> str | None:
-    cache = prepare_attempt(publication, policy, scope, base, candidate, attempt)
+    cache = prepare_attempt(publication, revision, candidate, attempt)
     if cache is None:
         return None
     with stage("recurring_preview"):
         args = publication.preview(attempt)
     with stage("recurring_idle"):
-        blocked = verify_idle(publication, base)
+        blocked = verify_idle(publication, revision.base)
     if blocked is not None:
         return blocked
     # Persist exact evidence before reserving any native publication intent.
     # The private tag can be replaced only when the receipt state is idle.
     with stage("recurring_bundle"):
-        publish_bundle(policy, scope, base, candidate, attempt, cache)
+        publish_bundle(revision, candidate, attempt, cache)
     if refresh is not None:
         approval = attempt / "refresh.json"
         write_json(approval, refresh.approval())
@@ -184,9 +183,8 @@ def publish_attempt(publication: Publication, policy: Repository, scope: Scope, 
     return publication.publish(args)
 
 
-def publish_scope(publication: Publication, policy: Repository, scope: Scope, base: str,
-                  workspace: Path, progress: Progress) -> str | None:
-    search = discover(publication, scope, workspace)
+def publish_scope(publication: Publication, revision: ScopeRevision, workspace: Path, progress: Progress) -> str | None:
+    search = discover(publication, revision.scope, workspace)
     if search is None:
         progress.partial = True
         return None
@@ -197,7 +195,7 @@ def publish_scope(publication: Publication, policy: Repository, scope: Scope, ba
         attempt = publication.workspace / f"attempt-{progress.attempts}"
         attempt.mkdir()
         progress.attempts += 1
-        outcome = publish_attempt(publication, policy, scope, base, candidate, attempt)
+        outcome = publish_attempt(publication, revision, candidate, attempt)
         if outcome is None:
             progress.partial = True
         elif outcome == "closed_review":
@@ -213,7 +211,7 @@ def publish_new(publication: Publication, policy: Repository) -> str:
     for index, scope in enumerate(policy.projects):
         workspace = publication.workspace / f"scope-{index}"
         workspace.mkdir()
-        outcome = publish_scope(publication, policy, scope, base, workspace, progress)
+        outcome = publish_scope(publication, ScopeRevision(policy, scope, base), workspace, progress)
         if outcome is not None:
             return outcome
     return progress.outcome()
@@ -224,7 +222,7 @@ def publish_refresh(publication: Publication, policy: Repository, refresh: Refre
     scope = refresh.project(policy, base)
     attempt = publication.workspace / "refresh-attempt"
     attempt.mkdir()
-    return publish_attempt(publication, policy, scope, base, refresh.candidate, attempt, refresh) or "partial"
+    return publish_attempt(publication, ScopeRevision(policy, scope, base), refresh.candidate, attempt, refresh) or "partial"
 
 
 def checkout_decision(publication: Publication, policy: Repository, token: str) -> tuple[str, bool]:

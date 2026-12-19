@@ -65,18 +65,15 @@ fn npm_strip_build(normalized: &str) -> String {
                 .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-')
         {
             i += 1;
-            while i < bytes.len() {
-                if bytes[i].is_ascii_alphanumeric()
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric()
                     || bytes[i] == b'-'
                     || (bytes[i] == b'.'
                         && bytes
                             .get(i + 1)
-                            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-'))
-                {
-                    i += 1;
-                } else {
-                    break;
-                }
+                            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-')))
+            {
+                i += 1;
             }
         } else {
             let Some(ch) = normalized[i..].chars().next() else {
@@ -177,15 +174,7 @@ impl NpmPatterns {
         let mut keep_zero = false;
         for token in branch.split(' ').filter(|token| !token.is_empty()) {
             // Validate every token before removing the npm version prefix.
-            if !self.tilde.is_match(token) && !self.caret.is_match(token) {
-                let captures = self.xrange.captures(token)?;
-                if full_numeric_version(&captures, 2) {
-                    if !self.comparator.is_match(token) {
-                        return None;
-                    }
-                    keep_zero |= retained_zero_lower(token);
-                }
-            }
+            keep_zero |= self.comparator_retains_zero(token)?;
             let operator = ["~>", ">=", "<=", "~", "^", ">", "<", "="]
                 .into_iter()
                 .find(|operator| token.starts_with(operator))
@@ -194,6 +183,18 @@ impl NpmPatterns {
             comparators.push(format!("{operator}{version}"));
         }
         Some((comparators.join(" "), keep_zero))
+    }
+
+    fn comparator_retains_zero(&self, token: &str) -> Option<bool> {
+        if self.tilde.is_match(token) || self.caret.is_match(token) {
+            return Some(false);
+        }
+        let captures = self.xrange.captures(token)?;
+        let full = full_numeric_version(&captures, 2);
+        if full && !self.comparator.is_match(token) {
+            return None;
+        }
+        Some(full && retained_zero_lower(token))
     }
 
     fn alternative(&self, branch: &str) -> Option<NpmAlternative> {

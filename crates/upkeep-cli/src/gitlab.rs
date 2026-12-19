@@ -158,13 +158,14 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         Some(publish::create(
             &args.handoff,
             &target,
-            args.replay_port,
-            args.replay_git.as_deref(),
+            (args.replay_port, args.replay_git.as_deref()),
             &candidate,
-            &report.base_revision,
-            &changes,
-            &format!("Draft: {title}"),
-            &body,
+            publish::Publication {
+                base: &report.base_revision,
+                changes: &changes,
+                title: &format!("Draft: {title}"),
+                body: &body,
+            },
         )?)
     } else if args.inspect {
         Some(Remote::new(&target, args.replay_port)?.observe(

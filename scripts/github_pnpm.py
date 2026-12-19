@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from github_scheduler import SchedulerError
-from github_workspace_inputs import VERSION, native, relative
+from github_workspace_inputs import VERSION, WorkspaceSelection, native, relative
 from github_pnpm_tools import latest_version, supported_version
 
 
@@ -121,8 +121,9 @@ class Project:
     packages: tuple[str, ...] = ()
 
     @classmethod
-    def select(cls, cli: str, checkout: Path, root: str, workspace: Path, candidate: dict,
-               approved_manifests: list[str] | None, cached_version: str | None = None) -> Project | None:
+    def select(cls, cli: str, selection: WorkspaceSelection, cached_version: str | None = None) -> Project | None:
+        checkout, root, workspace = selection.checkout, selection.root, selection.workspace
+        candidate, approved_manifests = selection.candidate, selection.approved_manifests
         validate_policy(root, candidate)
         project = checkout.joinpath(*relative(root, root_allowed=True).parts)
         if project.resolve(strict=True) != project:

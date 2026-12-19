@@ -412,8 +412,7 @@ mod tests {
         let lookup = |version| {
             index.lookup(
                 "https://github.com/org/a",
-                "a",
-                version,
+                ("a", version),
                 None,
                 &mut Vec::new(),
             )

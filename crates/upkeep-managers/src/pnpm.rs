@@ -250,7 +250,7 @@ impl Context<'_> {
                     return Err(PnpmError::Manifest);
                 }
                 let resolution = locked.get(name).ok_or(PnpmError::Lock)?;
-                records.push(self.resolve_one(path, group, name, spec, resolution)?);
+                records.push(self.resolve_one(path, group, (name, spec), resolution)?);
             }
         }
         Ok(())
@@ -260,8 +260,7 @@ impl Context<'_> {
         &self,
         path: &str,
         group: &str,
-        name: &str,
-        spec: &str,
+        (name, spec): (&str, &str),
         locked: &Resolution,
     ) -> Result<PnpmDependency> {
         if !valid_name(name) || name.len() + spec.len() > MAX_REQUIREMENT_BYTES {

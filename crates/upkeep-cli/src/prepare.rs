@@ -198,9 +198,7 @@ fn execute(
         &args,
         &plan,
         &projects,
-        &root,
-        &cache,
-        &checkout,
+        (&root, &cache, &checkout),
         (&config_path, optional_config),
     )?;
     verify_inputs(&root, &plan.input_sha256)?;
@@ -209,7 +207,7 @@ fn execute(
         return Err(fail("checkout changed during preparation"));
     }
     let patch = publish_patch(scratch.path(), &output_parent, &output_path)?;
-    preparation_report(args, &plan, projects, scratch.path(), security, &patch)
+    preparation_report(args, &plan, projects, scratch.path(), (security, &patch))
 }
 
 fn selected_projects<'a>(
@@ -228,9 +226,7 @@ fn resolve_projects(
     args: &Args,
     plan: &Report,
     projects: &Projects<'_>,
-    root: &Dir,
-    cache: &Path,
-    checkout: &Path,
+    (root, cache, checkout): (&Dir, &Path, &Path),
     (config_path, optional_config): (&Path, bool),
 ) -> Result<
     (
@@ -250,8 +246,7 @@ fn resolve_projects(
         projects,
         root,
         &plan.input_sha256,
-        cache,
-        &args.resolver_image,
+        (cache, &args.resolver_image),
         &routes,
     )?;
     let security = scanner
@@ -265,8 +260,7 @@ fn preparation_report(
     plan: &Report,
     projects: Projects<'_>,
     scratch: &Path,
-    security: Option<super::pr_context::SecurityEvidence>,
-    patch: &[u8],
+    (security, patch): (Option<super::pr_context::SecurityEvidence>, &[u8]),
 ) -> Result<Option<super::pr_context::Prepared>, Failure> {
     if args.report || args.delivery_report {
         let updates = report_members(projects);
@@ -455,17 +449,14 @@ fn prepare_projects(
     projects: &Projects<'_>,
     root: &Dir,
     hashes: &BTreeMap<PathBuf, String>,
-    cache: &Path,
-    image: &str,
+    (cache, image): (&Path, &str),
     routes: &Routes,
 ) -> Result<tempfile::TempDir, Failure> {
     let scratch = tempfile::tempdir().map_err(|_| fail("cannot create isolated copy"))?;
     for (manifest, entries) in projects {
         prepare_project(
-            manifest,
-            entries,
-            root,
-            hashes,
+            (manifest, entries),
+            (root, hashes),
             scratch.path(),
             (cache, image),
             &routes.project(entries, cache)?,
@@ -903,17 +894,15 @@ impl<'a> NpmProvenance<'a> {
 }
 
 fn prepare_project(
-    manifest: &Path,
-    changes: &[Change],
-    root: &Dir,
-    hashes: &BTreeMap<PathBuf, String>,
+    (manifest, changes): (&Path, &[Change]),
+    (root, hashes): (&Dir, &BTreeMap<PathBuf, String>),
     scratch: &Path,
     resolver_inputs: (&Path, &str),
     routes: &ProjectRoutes,
 ) -> Result<(), Failure> {
     let (filename, lockname, ecosystem) = project_kind(manifest)?;
     let (original, original_lock) =
-        verified_inputs(manifest, lockname, root, hashes, routes, changes)?;
+        verified_inputs((manifest, lockname), root, hashes, routes, changes)?;
     let isolated = tempfile::tempdir().map_err(|_| fail("cannot create isolated project"))?;
     let work = isolated.path();
     let project = ResolverProject {
@@ -969,8 +958,7 @@ fn project_kind(manifest: &Path) -> Result<(&'static str, &'static str, Ecosyste
 }
 
 fn verified_inputs(
-    manifest: &Path,
-    lockname: &str,
+    (manifest, lockname): (&Path, &str),
     root: &Dir,
     hashes: &BTreeMap<PathBuf, String>,
     routes: &ProjectRoutes,
@@ -1098,11 +1086,13 @@ impl ResolverProject<'_> {
         let resolve = || {
             resolver::resolve(
                 work,
-                routes
-                    .python
-                    .as_ref()
-                    .map_or(resolver_inputs.0, |p| p.cache.as_path()),
-                resolver_inputs.1,
+                (
+                    routes
+                        .python
+                        .as_ref()
+                        .map_or(resolver_inputs.0, |p| p.cache.as_path()),
+                    resolver_inputs.1,
+                ),
                 ecosystem,
                 routes.npm.map(|p| p.config.path()),
                 routes.python.as_ref().map(|p| p.endpoint.as_str()),

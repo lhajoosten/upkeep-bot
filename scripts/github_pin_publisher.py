@@ -253,6 +253,14 @@ def write_json(path: Path, data: dict) -> None:
 
 
 @dataclass(frozen=True)
+class PinRun:
+    repo: dict
+    workspace: Path
+    args: list[str]
+    occupied: bool
+
+
+@dataclass(frozen=True)
 class Runner:
     app_id: int
     bot_id: int
@@ -314,36 +322,36 @@ class Runner:
             status, inventory = command_json(args)
             if status == 4 or inventory["complete"] is not True:
                 return "partial"
-            return self.publish_approved(repo, workspace, args, approved, inventory, bool(proposals))
+            return self.publish_approved(PinRun(repo, workspace, args, bool(proposals)), approved, inventory)
 
     def recovery_revision(self, repo: dict, token: str, proposals: list[dict]) -> str | None:
         if len(proposals) != 1:
             return None
         return recovery_base(repo, token, proposals[0], self.bot_id)
 
-    def publish_approved(self, repo: dict, workspace: Path, args: list[str], approved: list[PinPolicy],
-                         inventory: dict, occupied: bool) -> str:
+    def publish_approved(self, run: PinRun, approved: list[PinPolicy], inventory: dict) -> str:
         dismissed = False
         for policy in approved:
             pin = eligible_pin(inventory, policy)
             if pin is None:
                 continue
             with stage("release_evidence"):
-                approved_evidence = evidence(repo, inventory, policy, pin)
-            outcome = self.publish_pin(repo, workspace, args, approved_evidence, occupied)
+                approved_evidence = evidence(run.repo, inventory, policy, pin)
+            outcome = self.publish_pin(run, approved_evidence)
             if outcome == "closed_review":
                 dismissed = True
                 continue
             if outcome != "capacity":
                 return outcome
-        if occupied:
+        if run.occupied:
             return "capacity_deferred"
         return "closed_review" if dismissed else "no_candidate"
 
-    def publish_pin(self, repo: dict, workspace: Path, args: list[str], data: dict, occupied: bool = False) -> str:
+    def publish_pin(self, run: PinRun, data: dict) -> str:
+        repo, workspace = run.repo, run.workspace
         evidence_path = workspace / "evidence.json"
         write_json(evidence_path, data)
-        args = args + ["--repository", repo["full_name"], "--evidence", str(evidence_path)]
+        args = run.args + ["--repository", repo["full_name"], "--evidence", str(evidence_path)]
         with stage("preview"):
             status, preview_report = command_json(args)
         if status != 0:
@@ -358,7 +366,7 @@ class Runner:
             "target": target_descriptor(repo, self.app_id, self.bot_id),
             "evidence_sha256": preview["evidence_sha256"], "result_sha256": preview["result_sha256"],
         })
-        if occupied:
+        if run.occupied:
             args = [*args, "--reconcile-only"]
         return self.publish(repo, args, authorization)
 

@@ -18,10 +18,8 @@ pub struct WorkflowEdit {
 pub fn workflow_edit(
     text: &str,
     offset: usize,
-    old: &str,
-    new: &str,
-    current: &str,
-    target: &str,
+    (old, new): (&str, &str),
+    (current, target): (&str, &str),
 ) -> Result<WorkflowEdit, EditError> {
     if ![old, new]
         .iter()

@@ -383,11 +383,12 @@ impl Assessment {
                 && f.match_status == if transitive { "transitive" } else { "direct" }
                 && f.location.as_deref() == Some(record.location.as_str())
         }) {
-            if version(dep.ecosystem, &finding.installed_version)? == baseline {
-                for fix in &finding.reported_fixes {
-                    if version(dep.ecosystem, fix)? == target {
-                        ids.insert(finding.advisory.as_str());
-                    }
+            if version(dep.ecosystem, &finding.installed_version)? != baseline {
+                continue;
+            }
+            for fix in &finding.reported_fixes {
+                if version(dep.ecosystem, fix)? == target {
+                    ids.insert(finding.advisory.as_str());
                 }
             }
         }

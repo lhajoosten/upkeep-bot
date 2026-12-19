@@ -171,12 +171,10 @@ impl Candidate {
 
     pub fn published(
         &self,
-        kind: &str,
-        outcome: &str,
+        (kind, outcome): (&str, &str),
         id: u64,
         head: &str,
-        title: &str,
-        body: &str,
+        (title, body): (&str, &str),
     ) -> Result<Value, Failure> {
         Ok(
             json!({"outcome":outcome,(kind):id,"review":{"id":id, "source":self.source,
@@ -191,11 +189,9 @@ impl Candidate {
     pub fn decision(
         &self,
         prior: &Review,
-        active: bool,
-        ref_head: Option<&str>,
+        (active, ref_head): (bool, Option<&str>),
         kind: &str,
-        title: &str,
-        body: &str,
+        (title, body): (&str, &str),
     ) -> Result<Option<Value>, Failure> {
         if ref_head.is_some_and(|head| head != prior.head) || (active && ref_head.is_none()) {
             return Err(Failure::new(5, "prior review source moved or disappeared"));

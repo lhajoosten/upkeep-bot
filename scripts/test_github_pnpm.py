@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from github_workspace_inputs import WorkspaceSelection
 import github_pnpm as pnpm
 import github_dependency_publisher as publisher
 import github_uv_cache as cache
@@ -47,8 +48,8 @@ class PnpmPolicyTests(unittest.TestCase):
             (checkout / "frontend").mkdir(parents=True)
             report = {"manifests": ["package.json", "other/package.json"], "dependencies": [DEPENDENCY]}
             with patch.object(pnpm, "native", return_value=json.dumps(report).encode()) as native:
-                self.assertIsNone(pnpm.Project.select("upkeep", checkout, "frontend", root, CANDIDATE,
-                                                       ["frontend/package.json"]))
+                self.assertIsNone(pnpm.Project.select("upkeep", WorkspaceSelection(checkout, "frontend", root, CANDIDATE,
+                                                       ["frontend/package.json"])))
                 self.assertEqual(native.call_count, 1)
                 self.assertIn("--preparation", native.call_args.args[0])
 
@@ -61,5 +62,5 @@ class PnpmPolicyTests(unittest.TestCase):
             (checkout / "frontend").symlink_to(root / "real")
             with patch.object(pnpm, "native") as native:
                 with self.assertRaises(pnpm.SchedulerError):
-                    pnpm.Project.select("upkeep", checkout, "frontend", root, CANDIDATE, ["frontend/package.json"])
+                    pnpm.Project.select("upkeep", WorkspaceSelection(checkout, "frontend", root, CANDIDATE, ["frontend/package.json"]))
                 native.assert_not_called()
