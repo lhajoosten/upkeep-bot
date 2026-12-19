@@ -41,6 +41,18 @@ class PnpmPolicyTests(unittest.TestCase):
         with self.assertRaises(pnpm.SchedulerError):
             pnpm.validate_policy("frontend", {**CANDIDATE, "target": "2.1.3-beta.1"})
 
+    def test_group_scope_and_ranges_are_bound_to_actual_members(self):
+        first = {**DEPENDENCY, "name": "first", "version": "2.1.2", "constraint": "^2.1.0"}
+        second = {**first, "name": "second", "constraint": "2.1.2"}
+        candidate = {"kind": "pnpm_group", "manifest": "frontend/package.json", "group": "dependencies",
+                     "package": "first", "target": "2.1.3", "update_group": "runtime", "packages": ["first", "second"]}
+        members = [{**pnpm.member_identity(dep), "manifest": "frontend/package.json"} for dep in [first, second]]
+        with patch.object(pnpm, "configured_groups", return_value={"runtime": members}):
+            selected = pnpm.configured_members("upkeep", Path("/checkout"), "frontend", candidate, [first, second])
+            self.assertEqual([dep["constraint"] for dep in selected], ["^2.1.0", "2.1.2"])
+            self.assertIsNone(pnpm.configured_members("upkeep", Path("/checkout"), "frontend", {**candidate, "manifest": "frontend/other/package.json"}, [first, second]))
+            self.assertIsNone(pnpm.configured_members("upkeep", Path("/checkout"), "frontend", candidate, [first, {**second, "version": "2.1.1"}]))
+
     def test_manifest_scope_is_checked_before_online_registry_lookup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

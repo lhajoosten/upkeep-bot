@@ -226,5 +226,32 @@ snapshots:
     edit("react", true)
         .success()
         .stdout(manifest.replace("19.2.0", "19.3.1"));
+    let owner = temp.path().join("package.json");
+    let lock = temp.path().join("pnpm-lock.yaml");
+    let original_lock = std::fs::read_to_string(&lock)?;
+    let mixed = manifest.replace(r#""react":"19.2.0""#, r#""react":"^19.2.0""#);
+    std::fs::write(&owner, &mixed)?;
+    std::fs::write(
+        &lock,
+        original_lock.replacen("specifier: 19.2.0", "specifier: ^19.2.0", 1),
+    )?;
+    edit("react", true)
+        .success()
+        .stdout(mixed.replace(r#""react-dom":"19.2.0""#, r#""react-dom":"19.3.1""#));
+    edit("react", false).code(5).stdout("");
+    let ranged = manifest.replace("19.2.0", "^19.2.0");
+    std::fs::write(&owner, &ranged)?;
+    std::fs::write(
+        &lock,
+        original_lock.replace("specifier: 19.2.0", "specifier: ^19.2.0"),
+    )?;
+    edit("react", true).success().stdout(ranged);
+    let incompatible = manifest.replace(r#""react":"19.2.0""#, r#""react":"~19.2.0""#);
+    std::fs::write(&owner, incompatible)?;
+    std::fs::write(
+        &lock,
+        original_lock.replacen("specifier: 19.2.0", "specifier: ~19.2.0", 1),
+    )?;
+    edit("react", true).code(5).stdout("");
     Ok(())
 }

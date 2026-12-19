@@ -361,7 +361,7 @@ pub(super) fn pnpm(
     (cache, image): (&Path, &str),
     lock: &Path,
     version: &str,
-    range_update: Option<(&str, &str)>,
+    range_update: Option<(&str, &[String])>,
 ) -> Result<(), Failure> {
     let mut create = isolated(work, image, true, WORKSPACE_LIMITS)?;
     create.args([
@@ -377,8 +377,8 @@ pub(super) fn pnpm(
         "resolve",
         version,
     ]);
-    if let Some((directory, selector)) = range_update {
-        create.args([directory, selector]);
+    if let Some((directory, selectors)) = range_update {
+        create.arg(directory).args(selectors);
     }
     execute(
         create,

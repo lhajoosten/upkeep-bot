@@ -84,26 +84,43 @@ def group_members(dependencies: list[dict], members: list[dict]) -> list[dict]:
     return [dep for dep in dependencies if member_identity(dep) in members]
 
 
-def matching_group_pins(members: list[dict], expected: int) -> bool:
+def matching_group_members(members: list[dict], expected: int) -> bool:
     if len(members) != expected or not 2 <= len(members) <= 32:
         return False
     first = members[0]
     return all(member["manifest"] == first["manifest"] and member["group"] == first["group"]
                and member["catalog"] is None and member["workspace"] is None
-               and member["constraint"] == member["version"] == first["version"] for member in members)
+               and VERSION.fullmatch(member["version"]) and member["version"] == first["version"] for member in members)
 
 
-def validate_group_membership(cli: str, checkout: Path, workspace: str, candidate: dict, dependencies: list[dict]) -> bool:
+def configured_members(cli: str, checkout: Path, workspace: str, candidate: dict, dependencies: list[dict]) -> list[dict] | None:
     groups = configured_groups(cli, checkout, workspace)
     prefix = relative(workspace, root_allowed=True)
-    identities = [{**member_identity(dep), "manifest": (prefix / relative(dep["manifest"])).as_posix()} for dep in dependencies]
+    scoped = [{**dep, "manifest": (prefix / relative(dep["manifest"])).as_posix()} for dep in dependencies]
     anchor = {"manifest": candidate["manifest"], "group": candidate["group"], "name": candidate["package"]}
-    matches = {name: members for name, members in groups.items() if anchor in members}
     if candidate["kind"] == "individual":
-        return not matches
-    members = matches.get(candidate["update_group"], [])
-    selected = [dep for dep, identity in zip(dependencies, identities) if identity in members]
-    return matching_group_pins(selected, len(members)) and sorted(dep["name"] for dep in selected) == candidate["packages"]
+        if any(anchor in members for members in groups.values()):
+            return None
+        return group_members(scoped, [anchor])
+    members = groups.get(candidate["update_group"], [])
+    if anchor not in members:
+        return None
+    selected = group_members(scoped, members)
+    if not matching_group_members(selected, len(members)) or sorted(dep["name"] for dep in selected) != candidate["packages"]:
+        return None
+    return selected
+
+
+def edit_args(dep: dict, target: str, update_group: str | None = None, packages: tuple[str, ...] = ()) -> list[str]:
+    args = ["--manifest", dep["manifest"], "--group", dep["group"],
+            "--package", dep["name"], "--from", dep["version"], "--to", target]
+    if update_group is not None:
+        args.extend(["--update-group", update_group])
+        for name in packages[1:]:
+            args.extend(["--with-package", name])
+    elif dep["constraint"] != dep["version"]:
+        args.append("--lockfile-only")
+    return args
 
 
 @dataclass(frozen=True)
@@ -119,6 +136,7 @@ class Project:
     version: str
     update_group: str | None = None
     packages: tuple[str, ...] = ()
+    range_packages: tuple[str, ...] = ()
 
     @classmethod
     def select(cls, cli: str, selection: WorkspaceSelection, cached_version: str | None = None) -> Project | None:
@@ -139,15 +157,17 @@ class Project:
         if selected is None:
             return None
         version = project_version(project, cached_version)
-        if not validate_group_membership(cli, checkout, root, candidate, report["dependencies"]):
+        members = configured_members(cli, checkout, root, candidate, report["dependencies"])
+        if members is None:
             return None
+        ranged = tuple(sorted(dep["name"] for dep in members if dep["constraint"] != dep["version"]))
         result = cls(cli, checkout, root, project, inventory, report["input_sha256"], selected, candidate["target"], version,
-                     candidate.get("update_group"), tuple(candidate.get("packages", ())))
+                     candidate.get("update_group"), tuple(candidate.get("packages", ())), ranged)
         result.validate_edit()
         return result if result.eligible(workspace) else None
 
     def validate_edit(self) -> None:
-        if self.lock_only or self.update_group:
+        if self.range_packages or self.update_group:
             native([self.cli, "pnpm-edit", "--path", str(self.path), *self.update_args()], 1024 * 1024)
 
     def eligible(self, workspace: Path) -> bool:
@@ -165,19 +185,11 @@ class Project:
                    and row["availability"] == "available" and row["feed"] == "public" for row in releases)
 
     @property
-    def lock_only(self) -> bool:
-        return self.dependency["constraint"] != self.dependency["version"]
+    def range_selectors(self) -> tuple[str, ...]:
+        return tuple(f"{name}@{self.target}" for name in self.range_packages)
 
     def update_args(self) -> list[str]:
-        args = ["--manifest", self.dependency["manifest"], "--group", self.dependency["group"],
-                "--package", self.dependency["name"], "--from", self.dependency["version"], "--to", self.target]
-        if self.lock_only:
-            args.append("--lockfile-only")
-        if self.update_group is not None:
-            args.extend(["--update-group", self.update_group])
-            for name in self.packages[1:]:
-                args.extend(["--with-package", name])
-        return args
+        return edit_args(self.dependency, self.target, self.update_group, self.packages)
 
     def stage(self, project: Path) -> None:
         project.mkdir()

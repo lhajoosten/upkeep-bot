@@ -148,11 +148,12 @@ impl Prepare {
         owner: &str,
         dep: &PnpmDependency,
     ) -> Result<Member, Failure> {
+        let lockfile_only = dep.constraint != dep.version;
         let declaration = Dependency {
             manifest: self.workspace.join(owner),
             ecosystem: Ecosystem::Npm,
             name: dep.name.clone(),
-            requirement: if self.edit.lockfile_only {
+            requirement: if lockfile_only {
                 dep.requirement.clone()
             } else {
                 self.edit.from.clone()
@@ -175,7 +176,7 @@ impl Prepare {
                 None
             },
             lockfile: self.workspace.join(LOCK),
-            lockfile_only: self.edit.lockfile_only,
+            lockfile_only,
         })
     }
 }
@@ -290,7 +291,7 @@ fn resolve(
     )?;
     fs::write(work.join(owner), &updated).map_err(|_| fail("cannot stage pnpm edit"))?;
     let lock = work.join(LOCK);
-    let range = range_update(&args.edit, selected[0])?;
+    let range = range_update(&args.edit, &selected)?;
     resolver::pnpm(
         &work,
         (cache, &args.resolver_image),
@@ -298,7 +299,7 @@ fn resolve(
         &version,
         range
             .as_ref()
-            .map(|(directory, selector)| (directory.as_str(), selector.as_str())),
+            .map(|(directory, selectors)| (directory.as_str(), selectors.as_slice())),
     )?;
     let after = load(&work)?;
     check_resolution(before, &after, &selected, &args.edit.to)?;
@@ -306,18 +307,23 @@ fn resolve(
     Ok(report)
 }
 
-fn range_update(edit: &Edit, dep: &PnpmDependency) -> Result<Option<(String, String)>, Failure> {
-    if !edit.lockfile_only {
+fn range_update(
+    edit: &Edit,
+    selected: &[&PnpmDependency],
+) -> Result<Option<(String, Vec<String>)>, Failure> {
+    let selectors: Vec<_> = selected
+        .iter()
+        .filter(|dep| dep.constraint != dep.version)
+        .map(|dep| format!("{}@{}", dep.name, edit.to))
+        .collect();
+    if selectors.is_empty() {
         return Ok(None);
     }
-    let directory = Path::new(&dep.manifest)
+    let directory = Path::new(&edit.manifest)
         .parent()
         .and_then(Path::to_str)
         .ok_or_else(|| fail("invalid pnpm importer path"))?;
-    Ok(Some((
-        directory.to_owned(),
-        format!("{}@{}", dep.name, edit.to),
-    )))
+    Ok(Some((directory.to_owned(), selectors)))
 }
 
 fn stage(
@@ -485,7 +491,8 @@ pub(crate) fn delivery_paths(
     {
         return Err(fail("invalid pnpm preparation evidence"));
     }
-    validate_edits(report, owner, root, member.lockfile_only)?;
+    let lock_only = report.updates.iter().all(|member| member.lockfile_only);
+    validate_edits(report, owner, root, lock_only)?;
     Ok(paths)
 }
 
@@ -495,7 +502,6 @@ fn valid_group(report: &Prepared) -> bool {
         (Some(name), [first, remaining @ ..]) => {
             super::valid_group_name(name)
                 && (1..32).contains(&remaining.len())
-                && !first.lockfile_only
                 && !first.declaration.group.starts_with("catalog:")
                 && distinct_members(&report.updates)
                 && remaining
@@ -522,7 +528,6 @@ fn matching_group_members(first: &Member, member: &Member) -> bool {
         && first.lockfile == member.lockfile
         && first.baseline == member.baseline
         && first.target == member.target
-        && !member.lockfile_only
 }
 
 fn valid_owner(member: &Member, root: &Path) -> bool {

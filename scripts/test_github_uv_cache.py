@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import github_uv_cache as cache
 
@@ -73,6 +73,21 @@ class CacheTests(unittest.TestCase):
             for call in run.call_args_list:
                 self.assertIn("--ignore-scripts", call.args[0])
                 self.assertIn("https://registry.npmjs.org", call.args[0])
+
+    def test_pnpm_group_seeds_all_range_selectors_after_applying_exact_edits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            project = Mock(version="12.30.0", cli="upkeep", dependency={"manifest": "package.json"},
+                           range_selectors=("first@2.1.3", "second@2.1.3"))
+            events = []
+            project.apply_edit.side_effect = lambda _: events.append("edit")
+            with (patch.object(cache, "run_seed", side_effect=lambda args: events.append(args)) as run,
+                  patch.object(cache, "clean_pnpm_cache"), patch.object(cache, "write_json")):
+                cache.seed_pnpm("sha256:" + "a" * 64, project, workspace / "project", workspace / "cache")
+            self.assertEqual(events[1], "edit")
+            self.assertEqual(run.call_args_list[1].args[0][-2:], ["first@2.1.3", "second@2.1.3"])
+            self.assertIn("--no-save", run.call_args_list[1].args[0])
+            self.assertIn("--frozen-lockfile", run.call_args_list[-1].args[0])
 
     def test_cache_input_cannot_follow_a_symlink(self):
         with tempfile.TemporaryDirectory() as directory:
