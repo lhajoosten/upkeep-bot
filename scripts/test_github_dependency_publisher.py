@@ -67,6 +67,32 @@ class DependencyPublicationTests(unittest.TestCase):
             pull.assert_not_called()
             token.assert_not_called()
 
+    def test_recurring_python_group_selection_retains_exact_member_targets(self):
+        runner = pins.Runner(8, 9, 7, "secret", "upkeep")
+        members = [{"kind": "individual", "manifest": "backend/pyproject.toml", "group": "project",
+                    "package": "first", "target": "2.1"},
+                   {"kind": "individual", "manifest": "backend/pyproject.toml", "group": "project",
+                    "package": "second", "target": "4.2"}]
+        native = {"candidates": [{"kind": "group", "update_group": "runtime"}],
+                  "group_members": {"runtime": members}, "seed_manifest": "pinned"}
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with patch.object(publisher, "command_json", side_effect=[(0, {"plan": {"complete": True}}), (0, native)]):
+                result = publisher.select_plan(publisher.ConsumerCheckout(runner, {"id": 42}, workspace, workspace), None,
+                                               publisher.PlanOptions([], [], python_groups=True))
+            selected = result[1][0]
+            self.assertEqual(selected, {"kind": "python_group", "manifest": "backend/pyproject.toml", "update_group": "runtime", "members": members})
+            changed = {**native, "group_members": {"runtime": [members[0], {**members[1], "target": "4.3"}]}}
+            with patch.object(publisher, "command_json", side_effect=[(0, {"plan": {"complete": True}}), (0, changed)]):
+                verified = publisher.select_plan(publisher.ConsumerCheckout(runner, {"id": 42}, workspace, workspace), selected,
+                                                   publisher.PlanOptions([], [], seed_manifest=True, python_groups=True))
+            self.assertNotEqual(verified[1], [selected])
+            self.assertEqual(json.loads((workspace / "approved-selection.json").read_text()), native["candidates"][0])
+            self.assertEqual(publisher.selection_args(selected), ["--update-group=runtime"])
+        invalid = {**selected, "members": [members[0], {**members[1], "manifest": "other/pyproject.toml"}]}
+        with self.assertRaises(publisher.SchedulerError):
+            publisher.selection_args(invalid)
+
     def test_dependency_publication_token_cannot_write_workflows(self):
         runner = pins.Runner(8, 9, 7, "secret", "upkeep")
         with (patch.object(pins, "scoped_token", return_value="token") as mint,

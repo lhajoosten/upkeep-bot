@@ -69,12 +69,13 @@ pub(crate) struct Updates {
     defaults: Overrides,
     python: BTreeMap<String, Overrides>,
     npm: BTreeMap<String, Overrides>,
-    groups: BTreeMap<String, Group>,
+    groups: BTreeMap<String, UpdateGroup>,
 }
 
-#[derive(Debug, Deserialize)]
+/// Validated package and manifest selectors for a named update group.
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Group {
+pub struct UpdateGroup {
     ecosystem: String,
     packages: Vec<String>,
     #[serde(default)]
@@ -123,6 +124,14 @@ impl Updates {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn group_policy(&self, ecosystem: &str) -> BTreeMap<&str, &UpdateGroup> {
+        self.groups
+            .iter()
+            .filter(|(_, group)| group.ecosystem == ecosystem)
+            .map(|(name, group)| (name.as_str(), group))
+            .collect()
     }
 
     pub(super) fn groups(&self, ecosystem: &str, package: &str, manifest: &str) -> Vec<&str> {

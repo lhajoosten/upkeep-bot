@@ -195,8 +195,9 @@ def seed(resolver: str, consumer: Path, directories: tuple[Path, Path], candidat
 def seed_uv(resolver: str, project: Path, cache: Path, candidate: dict) -> None:
     args = seed_container(project, cache) + ["--entrypoint", "uv", resolver,
             "lock", "--no-build", "--no-config", "--no-python-downloads", "--no-progress",
-            "--cache-dir", "/seed", "--default-index", PYPI,
-            "--upgrade-package", candidate["package"] + "==" + candidate["target"]]
+            "--cache-dir", "/seed", "--default-index", PYPI]
+    for member in candidate.get("members", [candidate]):
+        args.extend(["--upgrade-package", member["package"] + "==" + member["target"]])
     run_seed(args)
 
 
@@ -359,7 +360,14 @@ def publish_cache(cache: Path, context: Path, run_id: str) -> str:
         return push_image(context, f"seed-{run_id}")
 
 
-def project_config(runner: Runner, consumer: Path, workspace: Path, manifest: str) -> Path:
+def python_group_rules(runner: Runner, consumer: Path) -> dict:
+    status, groups = command_json([runner.upkeep, "group-policy", "--path", str(consumer), "--ecosystem", "python"])
+    if status != 0 or not isinstance(groups, dict):
+        raise SchedulerError("Invalid consumer Python update-group policy.")
+    return groups
+
+
+def project_config(runner: Runner, consumer: Path, workspace: Path, manifest: str, python_groups: bool = False) -> Path:
     filename = manifest_path(manifest).name
     ecosystem = "npm" if filename == "package.json" else "python"
     tracked = subprocess.check_output(["git", "-C", str(consumer), "ls-files", "-z", "--", f":(glob)**/{filename}", filename],
@@ -372,6 +380,8 @@ def project_config(runner: Runner, consumer: Path, workspace: Path, manifest: st
     configuration = {"version": 1, "managers": [ecosystem]}
     if manifests - {manifest}:
         configuration["exclude_paths"] = sorted(manifests - {manifest})
+    if python_groups:
+        configuration["updates"] = {"groups": python_group_rules(runner, consumer)}
     config = workspace / "config.json"
     write_json(config, configuration)
     status, inventory = command_json([runner.upkeep, "scan", "--path", str(consumer), "--config", str(config), "--format", "json"])
@@ -414,13 +424,15 @@ def prepare_registry_cache(runner: Runner, repo: dict, policy: dict, workspace: 
     with stage("approved_project"):
         candidate_manifest = manifest_path(policy["candidate"]["manifest"])
         project = project_directory(consumer, candidate_manifest)
-        if repo["private"] and candidate_manifest.name == "package.json" and not policy.get("allow_public_registry", False):
-            raise SchedulerError("Private npm cache seeding is not approved.")
+        require_public_registry = candidate_manifest.name == "package.json" or policy.get("python_groups", False)
+        if repo["private"] and require_public_registry and not policy.get("allow_public_registry", False):
+            raise SchedulerError("Private project registry seeding is not approved.")
         validate_inputs(project, candidate_manifest.name)
-        config = project_config(runner, consumer, workspace, candidate_manifest.as_posix())
+        config = project_config(runner, consumer, workspace, candidate_manifest.as_posix(), policy.get("python_groups", False))
     with stage("candidate_selection"):
         selected = select_plan(ConsumerCheckout(runner, repo, workspace, consumer), policy["candidate"],
-                               PlanOptions(["--config", str(config)], [], seed_manifest=True, minimum_days=policy.get("minimum_days", 0)))
+                               PlanOptions(["--config", str(config)], [], seed_manifest=True, minimum_days=policy.get("minimum_days", 0),
+                                           python_groups=policy.get("python_groups", False)))
         if selected is None or selected[1] != [policy["candidate"]] or not isinstance(selected[2], str):
             raise SchedulerError("Approved candidate is no longer eligible.")
     with stage("resolver_pull"):
@@ -430,7 +442,7 @@ def prepare_registry_cache(runner: Runner, repo: dict, policy: dict, workspace: 
         seed(resolver, project, (workspace / "seed-project", cache), policy["candidate"], selected[2])
     # Verify a real offline preparation before publishing credential-free data.
     args = [runner.upkeep, "prepare", "--path", str(consumer), "--config", str(config), "--plan", str(selected[0]),
-            "--resolver-image", resolver, "--resolver-cache", str(cache), "--output", str(workspace / "candidate.patch"),
+            "--resolver-image", resolver, "--resolver-cache", str(cache), "--report", "--output", str(workspace / "candidate.patch"),
             *selection_args(policy["candidate"])]
     with stage("offline_preparation"):
         verify_seed(args, workspace)

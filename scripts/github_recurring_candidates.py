@@ -31,12 +31,14 @@ def ordinary_candidates(runner: Runner, repo: dict, scope: Scope, checkout: Path
     path = manifest_path(manifest)
     project = project_directory(checkout, path)
     validate_inputs(project, path.name)
-    config = project_config(runner, checkout, workspace, manifest)
-    result = select_plan(ConsumerCheckout(runner, repo, workspace, checkout), None, PlanOptions(["--config", str(config)], [], minimum_days=MINIMUM_DAYS))
+    python_groups = scope.ecosystem == "python"
+    config = project_config(runner, checkout, workspace, manifest, python_groups)
+    result = select_plan(ConsumerCheckout(runner, repo, workspace, checkout), None,
+                         PlanOptions(["--config", str(config)], [], minimum_days=MINIMUM_DAYS, python_groups=python_groups))
     if result is None:
         return Search([], False)
     return Search([candidate for candidate in result[1]
-                   if candidate["kind"] == "individual" and candidate["manifest"] == manifest], True)
+                   if candidate["kind"] in {"individual", "python_group"} and candidate["manifest"] == manifest], True)
 
 
 def workspace_inventory(cli: str, scope: Scope, checkout: Path) -> dict:

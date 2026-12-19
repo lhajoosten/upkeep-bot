@@ -111,6 +111,55 @@ class CacheTests(unittest.TestCase):
                 with self.assertRaises(cache.SchedulerError):
                     cache.project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace, "pyproject.toml")
 
+    def test_python_group_projection_cannot_extend_project_scope_or_routing(self):
+        rules = {"runtime": {"ecosystem": "python", "packages": ["first", "second"], "manifests": ["backend/pyproject.toml"]}}
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with (patch.object(cache.subprocess, "check_output", return_value=b"backend/pyproject.toml\0other/pyproject.toml\0"),
+                  patch.object(cache, "command_json", side_effect=[(0, rules), (0, {"manifests": ["backend/pyproject.toml"]})]) as command):
+                config = cache.project_config(cache.Runner(1, 2, 3, "key", "upkeep"), workspace, workspace, "backend/pyproject.toml", True)
+            self.assertEqual(json.loads(config.read_text()), {"version": 1, "managers": ["python"],
+                "exclude_paths": ["other/pyproject.toml"], "updates": {"groups": rules}})
+            self.assertIn("group-policy", command.call_args_list[0].args[0])
+
+    def test_python_group_seed_selects_all_independent_targets(self):
+        candidate = {"members": [{"package": "first", "target": "2.1"}, {"package": "second", "target": "4.3"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(cache, "run_seed") as run:
+                cache.seed_uv("sha256:" + "a" * 64, root, root, candidate)
+            self.assertEqual(run.call_args.args[0][-4:], ["--upgrade-package", "first==2.1", "--upgrade-package", "second==4.3"])
+
+    def test_group_cache_preparation_requests_verified_json_and_rechecks_targets(self):
+        member = {"kind": "individual", "manifest": "backend/pyproject.toml", "group": "project", "package": "widget", "target": "2.0"}
+        candidate = {"kind": "python_group", "manifest": member["manifest"], "update_group": "runtime", "members": [member]}
+        policy = {**POLICY, "candidate": candidate, "python_groups": True, "allow_public_registry": True}
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with (patch.object(cache, "project_directory", return_value=workspace), patch.object(cache, "validate_inputs"),
+                  patch.object(cache, "project_config", return_value=workspace / "config.json"),
+                  patch.object(cache, "select_plan", return_value=(workspace / "plan.json", [candidate], "manifest")),
+                  patch.object(cache, "pull", return_value="sha256:" + "a" * 64), patch.object(cache, "seed"),
+                  patch.object(cache, "verify_seed") as verify):
+                cache.prepare_registry_cache(cache.Runner(1, 2, 3, "key", "upkeep"), {"private": True}, policy, workspace, workspace)
+            self.assertIn("--report", verify.call_args.args[0])
+            self.assertIn("--update-group=runtime", verify.call_args.args[0])
+
+    def test_group_target_drift_stops_before_cache_resolution(self):
+        member = {"kind": "individual", "manifest": "backend/pyproject.toml", "group": "project", "package": "widget", "target": "2.0"}
+        candidate = {"kind": "python_group", "manifest": member["manifest"], "update_group": "runtime", "members": [member]}
+        changed = {**candidate, "members": [{**member, "target": "2.1"}]}
+        policy = {**POLICY, "candidate": candidate, "python_groups": True, "allow_public_registry": True}
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with (patch.object(cache, "project_directory", return_value=workspace), patch.object(cache, "validate_inputs"),
+                  patch.object(cache, "project_config", return_value=workspace / "config.json"),
+                  patch.object(cache, "select_plan", return_value=(workspace / "plan.json", [changed], "manifest")),
+                  patch.object(cache, "pull") as pull):
+                with self.assertRaises(cache.SchedulerError):
+                    cache.prepare_registry_cache(cache.Runner(1, 2, 3, "key", "upkeep"), {"private": True}, policy, workspace, workspace)
+            pull.assert_not_called()
+
     def test_anonymous_access_must_be_explicitly_denied(self):
         forbidden = urllib.error.HTTPError("https://ghcr.io/token", 403, "Forbidden", {}, None)
         with patch.object(cache.urllib.request, "build_opener") as make_opener:
