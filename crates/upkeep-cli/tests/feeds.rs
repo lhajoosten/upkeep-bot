@@ -207,6 +207,25 @@ fn preparation_rejects_private_feed_plan_from_untrusted_catalog() {
 }
 
 #[test]
+fn private_npm_stdin_retains_the_default_metadata_bound() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("upkeep.yaml"),
+        "version: 1\nfeeds:\n  npm:\n    default: private\n",
+    )
+    .unwrap();
+    let mut body = br#"{"name":"widget","versions":{"1.0.0":{}},"time":{}}"#.to_vec();
+    body.resize(upkeep_registry::MAX_METADATA_BYTES + 1, b' ');
+    cargo_bin_cmd!("upkeep")
+        .current_dir(repo.path())
+        .args(["inspect", "npm", "widget", "--stdin"])
+        .write_stdin(body)
+        .assert()
+        .code(4)
+        .stdout("");
+}
+
+#[test]
 fn private_metadata_does_not_reflect_credentials_in_inspection_or_plan() {
     let repo = tempfile::tempdir().unwrap();
     fs::write(

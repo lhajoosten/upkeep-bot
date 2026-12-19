@@ -421,6 +421,36 @@ fn inspect_replays_publication_evidence_and_rejects_package_mismatch() {
 }
 
 #[test]
+fn inspect_accepts_large_public_npm_stdin_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let mut body = br#"{"name":"vite","versions":{"5.0.0":{},"5.0.1":{}},"time":{"5.0.0":"2024-01-01T00:00:00Z","5.0.2":"2024-01-02T00:00:00Z"},"readme":""#.to_vec();
+    body.resize(40 * 1024 * 1024, b'x');
+    body.extend_from_slice(br#""}"#);
+    let result = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args([
+            "inspect",
+            "npm",
+            "vite",
+            "--stdin",
+            "--as-of",
+            "2024-01-15T00:00:00Z",
+            "--minimum-days",
+            "7",
+        ])
+        .write_stdin(body)
+        .assert()
+        .success();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["version"], "5.0.0");
+    assert_eq!(rows[0]["age"], "eligible");
+    assert_eq!(rows[0]["availability"], "available");
+    assert_eq!(rows[1]["version"], "5.0.1");
+    assert_eq!(rows[1]["age"], "unknown");
+}
+
+#[test]
 fn inspect_crate_reports_yanks_missing_time_and_sanitized_source() {
     let body = br#"{"crate":{"id":"example-lib"},"versions":[
         {"crate":"example-lib","num":"1.10.0","created_at":"2023-07-15T11:00:00Z","yanked":true,"repository":"https://user:secret@example.org/lib"},

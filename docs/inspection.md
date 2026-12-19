@@ -18,7 +18,7 @@ Replay saved metadata offline with a fixed evaluation time from the repository r
 upkeep inspect pypi sampleproject --stdin --as-of 2024-11-07T00:00:00Z --minimum-days 1 < tests/fixtures/registry/pypi/sampleproject.json
 ```
 
-Online inspection uses a direct HTTPS request with a 15-second deadline and an 8 MiB body limit for non-npm and private endpoints. Public npm full packuments have a 24 MiB limit to retain per-version publication timestamps for larger supported packages. Local discovery remains offline.
+Online inspection uses a direct HTTPS request with a 15-second deadline and an 8 MiB body limit for non-npm and private endpoints. Public npm full packuments have a 64 MiB limit to retain per-version publication timestamps for larger supported packages such as Vite. Public npm standard-input inspection uses the same bound. Local discovery remains offline.
 
 Use `upkeep inspect crates-io <crate-name>` for explicit Cargo registry lookup. All three registries report source links from package metadata when a credential-free HTTPS repository URL is supplied. The CLI reports unavailable releases separately from timestamp eligibility. Check both `availability` and `age` when evaluating a version. PyPI distinguishes empty releases from fully yanked ones. Cargo inspection does not require a Cargo manifest.
 

@@ -10,7 +10,7 @@ pub mod pypi;
 pub const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
 /// Maximum full public npm packument, preserving publication timestamps.
-pub const MAX_NPM_METADATA_BYTES: usize = 24 * 1024 * 1024;
+pub const MAX_NPM_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
 pub mod fetch;
 

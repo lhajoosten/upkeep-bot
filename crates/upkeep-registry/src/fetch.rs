@@ -297,7 +297,8 @@ mod tests {
     #[test]
     fn public_npm_has_a_larger_but_bounded_metadata_budget()
     -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = vec![b' '; MAX_METADATA_BYTES + 1];
+        // The real Vite packument is approximately 39 MB, above the old 24 MiB cap.
+        let bytes = vec![b' '; 40 * 1024 * 1024];
         let response =
             ureq::http::Response::builder().body(ureq::Body::builder().data(bytes.clone()))?;
         assert_eq!(
@@ -314,6 +315,21 @@ mod tests {
             .body(ureq::Body::builder().data(b"{}"))?;
         assert!(matches!(
             read_metadata(response, false, MAX_NPM_METADATA_BYTES),
+            Err(FetchError::TooLarge)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_the_decoded_body_limit_even_without_content_length()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let response =
+            ureq::http::Response::builder().body(ureq::Body::builder().data(b"12345678"))?;
+        assert_eq!(read_metadata(response, false, 8)?, b"12345678");
+        let response =
+            ureq::http::Response::builder().body(ureq::Body::builder().data(b"123456789"))?;
+        assert!(matches!(
+            read_metadata(response, false, 8),
             Err(FetchError::TooLarge)
         ));
         Ok(())

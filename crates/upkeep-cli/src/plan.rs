@@ -226,7 +226,7 @@ fn catalog_body(
     serde_json::to_vec(value).map_err(|_| Failure::new(4, "invalid registry catalog entry"))
 }
 
-type RegistryInput = (Vec<u8>, Option<(String, Vec<u8>)>);
+type RegistryInput = (Vec<u8>, Option<String>);
 fn registry_input(
     ecosystem: Ecosystem,
     name: &str,
@@ -246,7 +246,7 @@ fn registry_input(
         policy.fetch(feed, manager_name(ecosystem), name)?
     };
     let evidence = if ecosystem == Ecosystem::Npm && catalog.is_none() {
-        Some((super::digest(&policy.npm_endpoint(feed)?), body.clone()))
+        Some(super::digest(&policy.npm_endpoint(feed)?))
     } else {
         None
     };
@@ -299,7 +299,7 @@ fn releases(
                     release.source = None;
                 }
             }
-            Releases::Npm(releases, evidence)
+            Releases::Npm(releases, evidence.map(|endpoint| (endpoint, body)))
         })
         .map_err(|e| Failure::new(4, e.to_string())),
         Ecosystem::Cargo => Err(Failure::new(4, "use dedicated Cargo release inspection")),
