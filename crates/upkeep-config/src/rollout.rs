@@ -60,6 +60,18 @@ impl Rollout {
         self.max_active_prs
     }
 
+    /// Synchronization of an existing opaque receipt requires unrestricted publication.
+    /// A restricted ecosystem or group cannot be verified without its preparation evidence.
+    pub fn deferral_without_scope(&self) -> Option<&'static str> {
+        if self.mode == Mode::ReportOnly {
+            Some("report_only")
+        } else if self.groups.is_some() || self.ecosystems.is_some() {
+            Some("scope_unverified")
+        } else {
+            None
+        }
+    }
+
     /// Reason to defer the entire candidate, or None if every member is eligible for publication.
     pub fn deferral<'a>(
         &self,
@@ -97,6 +109,20 @@ mod tests {
             let input = format!("mode: publish\nmax_active_prs: {value}");
             assert!(serde_saphyr::from_str::<Rollout>(&input).is_err());
         }
+    }
+
+    #[test]
+    fn unverified_scope_requires_unrestricted_publication() -> Result<(), serde_saphyr::Error> {
+        for (input, reason) in [
+            ("mode: publish", None),
+            ("mode: report_only", Some("report_only")),
+            ("mode: publish\necosystems: [npm]", Some("scope_unverified")),
+            ("mode: publish\ngroups: [tools]", Some("scope_unverified")),
+        ] {
+            let scope: Rollout = serde_saphyr::from_str(input)?;
+            assert_eq!(scope.deferral_without_scope(), reason);
+        }
+        Ok(())
     }
 
     #[test]

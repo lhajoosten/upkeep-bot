@@ -27,7 +27,7 @@ pub(crate) fn run(args: SyncArgs) -> Result<(), Failure> {
     if args.pull_request == Some(0) {
         return Err(invalid());
     }
-    if let Some(reason) = target.rollout.deferral(None, std::iter::empty()) {
+    if let Some(reason) = target.rollout.deferral_without_scope() {
         return super::super::write_preview(&deferred(reason));
     }
     authorize_runner(&target)?;

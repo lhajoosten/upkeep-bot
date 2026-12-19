@@ -14,7 +14,7 @@ from github_scheduler import REPOSITORY, SchedulerError, discover_installation, 
 
 OUTCOMES = {"synchronized", "reconciled", "current"}
 DEFERRALS = {"untracked", "publication_pending", "sync_pending", "no_pending", "report_only", "group_excluded",
-             "ecosystem_excluded", "closed_review", "review_changed", "conflicting_base", "base_advanced"}
+             "ecosystem_excluded", "scope_unverified", "closed_review", "review_changed", "conflicting_base", "base_advanced"}
 
 
 def proposals(runner: Runner, repo: dict) -> list[int]:
