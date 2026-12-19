@@ -27,7 +27,8 @@ NAMES = sorted(FRONTEND + BACKEND)
 GROUPS = {"frontend": FRONTEND, "backend": BACKEND}
 
 
-def plan(cli, root, names, groups, exclude, expected_code):
+def plan(cli, root, names, grouping, expected_code):
+    groups, exclude = grouping
     manifest = {"dependencies": dict.fromkeys(names, "1.0.0")}
     (root / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     config = ["version: 1"]
@@ -55,15 +56,15 @@ def plan(cli, root, names, groups, exclude, expected_code):
 
 def verify(cli, root):
     independent = dict.fromkeys(NAMES, [])
-    assert plan(cli, root, NAMES, {}, {}, 0) == independent
+    assert plan(cli, root, NAMES, ({}, {}), 0) == independent
     expected = {name: ["frontend" if i % 2 == 0 else "backend"] for i, name in enumerate(NAMES)}
-    assert plan(cli, root, NAMES, GROUPS, {}, 0) == expected
+    assert plan(cli, root, NAMES, (GROUPS, {}), 0) == expected
     reversed_rules = dict(reversed(list(GROUPS.items())))
-    assert plan(cli, root, NAMES[::-1], reversed_rules, {}, 0) == expected
+    assert plan(cli, root, NAMES[::-1], (reversed_rules, {}), 0) == expected
     exclude = {"frontend": FRONTEND[:1], "backend": BACKEND[:1]}
-    assert plan(cli, root, NAMES, GROUPS, exclude, 0) == {**expected, NAMES[0]: [], NAMES[1]: []}
+    assert plan(cli, root, NAMES, (GROUPS, exclude), 0) == {**expected, NAMES[0]: [], NAMES[1]: []}
     overlap = {**GROUPS, "frontend": FRONTEND + BACKEND[:1]}
-    assert plan(cli, root, NAMES, overlap, {}, 4) == {**expected, NAMES[1]: ["backend", "frontend"]}
+    assert plan(cli, root, NAMES, (overlap, {}), 4) == {**expected, NAMES[1]: ["backend", "frontend"]}
     print("60 independent, 30+30 grouped, reversed, 29+29 with two exclusions and overlap rejection passed")
 
 
@@ -179,7 +180,8 @@ def live_plan(repo, cli, policy, remaining=None):
     return path
 
 
-def prepare(repo, cli, image, plan, policy, group):
+def prepare(repo, runtime, plan, policy, group):
+    cli, image = runtime
     patch = repo.parent / f"{repo.name}-{group}.patch"
     raw = run(repo, cli, "prepare", "--plan", plan, "--update-group", group,
               "--feed-policy", policy, "--resolver-image", image,
@@ -228,7 +230,8 @@ def install_offline(out, expected, cache, url, image):
     assert installed == expected
 
 
-def replan(repo, cli, image, jobs, first, policy):
+def replan(repo, runtime, jobs, first, policy):
+    cli, image = runtime
     second = "backend" if first == "frontend" else "frontend"
     stage = repo.parent / f"after-{first}"
     run(repo.parent, "git", "clone", "-q", repo, stage)
@@ -239,7 +242,7 @@ def replan(repo, cli, image, jobs, first, policy):
                          capture_output=True, timeout=30)
     print(f"{first} applied. Stale {second} patch check exited {old.returncode}.")
     path = live_plan(stage, cli, policy, remaining=second)
-    _, fresh = prepare(stage, cli, image, path, policy, second)
+    _, fresh = prepare(stage, (cli, image), path, policy, second)
     run(stage, "git", "apply", fresh)
     assert json.loads((stage / "package.json").read_text())["dependencies"] == dict.fromkeys(NAMES, NEW)
     expected = json.loads((repo.parent / NEW / "package-lock.json").read_text())
@@ -278,9 +281,9 @@ def resolve(root, cli, image):
             cache = seed(root, url)
             repo, policy = checkout(root, url)
             path = live_plan(repo, cli, policy)
-            jobs = {group: prepare(repo, cli, image, path, policy, group) for group in GROUPS}
+            jobs = {group: prepare(repo, (cli, image), path, policy, group) for group in GROUPS}
             for first in GROUPS:
-                replan(repo, cli, image, jobs, first, policy)
+                replan(repo, (cli, image), jobs, first, policy)
         finally:
             server.shutdown()
             thread.join()

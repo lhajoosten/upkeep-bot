@@ -257,8 +257,7 @@ fn releases(
     ecosystem: Ecosystem,
     name: &str,
     catalog: Option<&Catalog>,
-    feed: &str,
-    policy: &super::feeds::Feeds,
+    (feed, policy): (&str, &super::feeds::Feeds),
     github: &upkeep_registry::github::Releases,
 ) -> Result<Releases, Failure> {
     let (body, evidence) = registry_input(ecosystem, name, catalog, feed, policy)?;
@@ -343,9 +342,7 @@ fn candidate_action(
 }
 
 fn decisions<'a, V: Ord + std::fmt::Display + 'a>(
-    pin: Option<&V>,
-    baseline_spelling: Option<&str>,
-    footprint: Footprint,
+    (pin, baseline_spelling, footprint): (Option<&V>, Option<&str>, Footprint),
     candidates: impl Iterator<
         Item = (
             &'a V,
@@ -419,9 +416,7 @@ fn select(
     releases: &Releases,
     resolved: Option<&str>,
     fixes: Option<&advisories::Fixes>,
-    args: &Options,
-    now: Timestamp,
-    selection: &SelectionPolicy,
+    (args, now, selection): (&Options, Timestamp, &SelectionPolicy),
 ) -> Result<Vec<Decision>, Failure> {
     let policy = selection.actions;
     let constraint = dep.constraint.as_deref().unwrap_or("");
@@ -464,13 +459,15 @@ fn select(
                 .transpose()
                 .map_err(|_| invalid())?;
             decisions(
-                installed.as_ref().or(pin.as_ref()),
-                resolved.or_else(|| pin.as_ref().map(|_| constraint.trim_start_matches('='))),
-                if pin.is_none() {
-                    Footprint::LockfileOnly
-                } else {
-                    Footprint::ManifestAndLockfile
-                },
+                (
+                    installed.as_ref().or(pin.as_ref()),
+                    resolved.or_else(|| pin.as_ref().map(|_| constraint.trim_start_matches('='))),
+                    if pin.is_none() {
+                        Footprint::LockfileOnly
+                    } else {
+                        Footprint::ManifestAndLockfile
+                    },
+                ),
                 best.map(|(r, ids)| {
                     (
                         &r.version,
@@ -517,13 +514,15 @@ fn select(
                 .transpose()
                 .map_err(|_| invalid())?;
             decisions(
-                installed.as_ref().or(pin.as_ref()),
-                None,
-                if pin.is_none() {
-                    Footprint::LockfileOnly
-                } else {
-                    Footprint::ManifestAndLockfile
-                },
+                (
+                    installed.as_ref().or(pin.as_ref()),
+                    None,
+                    if pin.is_none() {
+                        Footprint::LockfileOnly
+                    } else {
+                        Footprint::ManifestAndLockfile
+                    },
+                ),
                 best.map(|(r, ids)| {
                     (
                         &r.version,
@@ -727,8 +726,7 @@ impl<'a> Planner<'a> {
             ecosystem,
             name,
             self.catalog.as_ref(),
-            feed,
-            &self.feed_policy,
+            (feed, &self.feed_policy),
             &self.github,
         )
     }
@@ -738,8 +736,10 @@ impl<'a> Planner<'a> {
         declaration: &'a Dependency,
         records: &[&'a ResolvedPackage],
         fixes: Option<&advisories::Fixes>,
-        releases_for_package: &mut Option<Result<Releases, Failure>>,
-        entries: &mut Vec<Entry<'a>>,
+        (releases_for_package, entries): (
+            &mut Option<Result<Releases, Failure>>,
+            &mut Vec<Entry<'a>>,
+        ),
     ) -> Result<(), Failure> {
         let config = self.config;
         let ecosystem = declaration.ecosystem;
@@ -770,9 +770,7 @@ impl<'a> Planner<'a> {
                     all,
                     record.map(|r| r.version.as_str()),
                     fixes,
-                    self.args,
-                    self.now,
-                    &policy,
+                    (self.args, self.now, &policy),
                 )?,
                 Err(error) => vec![Decision::Incomplete {
                     reason: error.message.clone(),
@@ -838,8 +836,7 @@ fn github_releases(
 }
 
 fn build_plan<'a>(
-    args: &'a Options,
-    config: &'a Config,
+    (args, config): (&'a Options, &'a Config),
     inventory: &'a Inventory,
     now: Timestamp,
     assessment: Option<&advisories::Assessment>,
@@ -886,8 +883,7 @@ fn build_plan<'a>(
                 declaration,
                 records,
                 fixes,
-                &mut releases_for_package,
-                &mut entries,
+                (&mut releases_for_package, &mut entries),
             )?;
         }
         batch.record(&entries[start..], releases_for_package.as_ref());
@@ -993,8 +989,7 @@ pub(super) fn execute(
         registry_packages,
         npm_routes_sha256,
     } = build_plan(
-        &args,
-        &config,
+        (&args, &config),
         &inventory,
         now,
         assessment.as_ref(),
@@ -1022,8 +1017,7 @@ pub(super) fn execute(
             &report,
             &inventory,
             monitor,
-            now,
-            registry_packages,
+            (now, registry_packages),
         ),
         Format::Human => write_human(&mut out, &report),
     }
@@ -1036,8 +1030,7 @@ fn write_json(
     report: &Report<'_>,
     inventory: &Inventory,
     monitor: Option<(&str, u16)>,
-    now: Timestamp,
-    registry_packages: usize,
+    (now, registry_packages): (Timestamp, usize),
 ) -> io::Result<()> {
     let entries = report.entries;
     if let Some((target, limit)) = monitor {

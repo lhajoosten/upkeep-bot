@@ -196,13 +196,11 @@ class Registry:
                 {**self.headers, "Accept": ", ".join(MEDIA_TYPES)},
             )
         except HTTPError as error:
-            if error.code == 404:
-                errors = json.loads(read(error))["errors"]
-                if errors and all(
-                    item["code"] in {"MANIFEST_UNKNOWN", "NAME_UNKNOWN"}
-                    for item in errors
-                ):
-                    return None
+            if error.code != 404:
+                raise
+            errors = json.loads(read(error))["errors"]
+            if errors and all(item["code"] in {"MANIFEST_UNKNOWN", "NAME_UNKNOWN"} for item in errors):
+                return None
             raise
         digest = response.headers["Docker-Content-Digest"]
         media_type = response.headers.get_content_type()

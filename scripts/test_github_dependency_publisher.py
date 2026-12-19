@@ -40,7 +40,7 @@ class DependencyPublicationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             with patch.object(publisher, "command_json", return_value=(0, {"manifests": ["pyproject.toml", "nested/pyproject.toml"]})) as command:
-                self.assertEqual(publisher.prepare(runner, {"id": 42, "private": True}, policy, workspace, workspace / "checkout"), "feed_review_required")
+                self.assertEqual(publisher.prepare(publisher.ConsumerCheckout(runner, {"id": 42, "private": True}, workspace, workspace / "checkout"), policy), "feed_review_required")
             command.assert_called_once()
             self.assertIn("scan", command.call_args.args[0])
 
@@ -63,7 +63,7 @@ class DependencyPublicationTests(unittest.TestCase):
                                                                          (0, {"candidates": []})]),
                   patch.object(publisher, "pull") as pull,
                   patch.object(pins.Runner, "token") as token):
-                self.assertEqual(publisher.prepare(runner, {"id": 42}, publisher.Policy(**POLICY), workspace, workspace / "checkout"), "no_candidate")
+                self.assertEqual(publisher.prepare(publisher.ConsumerCheckout(runner, {"id": 42}, workspace, workspace / "checkout"), publisher.Policy(**POLICY)), "no_candidate")
             pull.assert_not_called()
             token.assert_not_called()
 

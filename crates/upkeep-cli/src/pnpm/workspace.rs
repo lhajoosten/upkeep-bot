@@ -293,8 +293,7 @@ fn resolve(
     let range = range_update(&args.edit, selected[0])?;
     resolver::pnpm(
         &work,
-        cache,
-        &args.resolver_image,
+        (cache, &args.resolver_image),
         &lock,
         &version,
         range
@@ -411,19 +410,28 @@ fn check_resolution(
             .iter()
             .find(|dep| **dep == original || shared_catalog(dep, original))
         {
-            expected.version = target.into();
-            if selected.constraint == selected.version {
-                expected.constraint = target.into();
-                if !shared_catalog(selected, original) {
-                    expected.requirement = target.into();
-                }
-            }
+            update_expected_resolution(&mut expected, selected, original, target);
         }
         if expected != *resolved {
             return Err(fail("unexpected pnpm importer resolution"));
         }
     }
     Ok(())
+}
+
+fn update_expected_resolution(
+    expected: &mut PnpmDependency,
+    selected: &PnpmDependency,
+    original: &PnpmDependency,
+    target: &str,
+) {
+    expected.version = target.into();
+    if selected.constraint == selected.version {
+        expected.constraint = target.into();
+        if !shared_catalog(selected, original) {
+            expected.requirement = target.into();
+        }
+    }
 }
 
 fn shared_catalog(selected: &PnpmDependency, original: &PnpmDependency) -> bool {

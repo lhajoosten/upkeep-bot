@@ -11,7 +11,8 @@ import tempfile
 import threading
 import urllib.parse
 
-def check_priority(root, report, manifest, candidate, run, env):
+def check_priority(root, report, manifest, candidate, invocation):
+    run, env = invocation
     check = dict(package="widget", lockfile="package-lock.json", baseline="1.0.0",
                  target="1.0.1", cleared=["CVE-2026-1234"], remaining=[])
     scan = dict(scanner_image="sha256:" + "2"*64, planning_report_sha256="3"*64,
@@ -290,7 +291,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (root/'run.json').write_text(json.dumps(manifest))
             run=[binary,'azure-run','--run',str(root/'run.json'),'--replay-port',str(server.server_port)]
             reset(); before_count=state['counter']
-            check_priority(root, report, manifest, candidate, run, env)
+            check_priority(root, report, manifest, candidate, (run, env))
             preview=subprocess.run(run,env=env,capture_output=True,text=True)
             assert preview.returncode==0, preview.stderr
             summary=json.loads(preview.stdout)

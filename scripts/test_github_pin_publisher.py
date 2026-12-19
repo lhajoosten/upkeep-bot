@@ -175,7 +175,7 @@ class WorkflowPublicationTests(unittest.TestCase):
         ):
             self.assertEqual(runner.run_consumer(repo, [policy()]), "capacity_deferred")
         token.assert_called_once_with(7, 8, "key", 42, {"contents": "read", "pull_requests": "read"})
-        self.assertTrue(publish.call_args.args[-1])
+        self.assertTrue(publish.call_args.args[0].occupied)
         revoke.assert_called_once_with("read-token")
 
     def test_existing_draft_recovers_original_parent_after_main_advances(self):
@@ -199,7 +199,7 @@ class WorkflowPublicationTests(unittest.TestCase):
         ):
             self.assertEqual(runner.run_consumer(repo, [policy(), policy()]), "created")
         self.assertEqual(publish.call_count, 2)
-        self.assertFalse(publish.call_args.args[-1])
+        self.assertFalse(publish.call_args.args[0].occupied)
 
     def test_private_diagnostics_are_not_emitted_and_unenrolled_repos_are_counted(self):
         active = [

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from rehearse_azure_publish import publish
+from rehearse_azure_publish import RehearsalRuntime, RehearsalDelivery, publish
 
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/pnpm"
 WEB = "apps/web/package.json"
@@ -125,7 +125,7 @@ def rehearse(cli, image, seed, directory, case):
     assert preview["publication"] == "deferred" and preview["pull_request"]["isDraft"]
     owner = WEB if name == "ms" else "pnpm-workspace.yaml"
     assert preview["files"] == sorted(["pnpm-lock.yaml", owner])
-    publish(None, directory, repo, target, preview, patch, native_cli=cli)
+    publish(RehearsalRuntime(None, native_cli=cli), directory, repo, RehearsalDelivery(target, preview, patch))
     run("git", "apply", patch, cwd=repo)
     runtime(repo, image, seed, name)
     print(f"Verified {name} {new}, frozen install, runtime and repeat draft", flush=True)

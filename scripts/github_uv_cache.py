@@ -15,8 +15,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
+from github_workspace_inputs import WorkspaceSelection
 from github_scheduler import SchedulerError, NoRedirect, checkout, discover_installation, installation_repositories, revoke
-from github_dependency_publisher import RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
+from github_dependency_publisher import ConsumerCheckout, PlanOptions, RESOLVER_IMAGE, current_revision, docker, pull, select_plan, selection_args, validate_cache
 from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, validate_policy as validate_pnpm_policy
 from github_pnpm_tools import NODE_BASE, build_resolver
@@ -174,7 +175,8 @@ def run_seed(args: list[str]) -> None:
         raise SchedulerError("Approved registry seed resolution failed.")
 
 
-def seed(resolver: str, consumer: Path, project: Path, cache: Path, candidate: dict, manifest: str) -> None:
+def seed(resolver: str, consumer: Path, directories: tuple[Path, Path], candidate: dict, manifest: str) -> None:
+    project, cache = directories
     project.mkdir()
     cache.mkdir()
     manifest_name = manifest_path(candidate["manifest"]).name
@@ -259,8 +261,8 @@ def remove_pnpm_registrations(store: Path) -> None:
 
 def approved_pnpm_seed(runner: Runner, consumer: Path, policy: dict, workspace: Path) -> Path:
     with stage("pnpm_candidate_selection"):
-        project = Project.select(runner.upkeep, consumer, policy["pnpm_workspace"], workspace,
-                                 policy["candidate"], policy["approved_manifests"])
+        project = Project.select(runner.upkeep, WorkspaceSelection(consumer, policy["pnpm_workspace"], workspace,
+                                 policy["candidate"], policy["approved_manifests"]))
         if project is None:
             raise SchedulerError("Approved pnpm candidate is no longer eligible.")
     with stage("resolver_pull"):
@@ -297,8 +299,8 @@ def seed_cargo(resolver: str, project: CargoProject, root: Path, cache: Path, ba
 
 def approved_cargo_seed(runner: Runner, consumer: Path, policy: dict, workspace: Path) -> Path:
     with stage("cargo_candidate_selection"):
-        project = CargoProject.select(runner.upkeep, consumer, policy["cargo_workspace"], workspace,
-                                      policy["candidate"], policy["approved_manifests"])
+        project = CargoProject.select(runner.upkeep, WorkspaceSelection(consumer, policy["cargo_workspace"], workspace,
+                                      policy["candidate"], policy["approved_manifests"]))
         if project is None:
             raise SchedulerError("Approved Cargo candidate is no longer eligible.")
     with stage("resolver_pull"):
@@ -418,15 +420,15 @@ def prepare_registry_cache(runner: Runner, repo: dict, policy: dict, workspace: 
         validate_inputs(project, candidate_manifest.name)
         config = project_config(runner, consumer, workspace, candidate_manifest.as_posix())
     with stage("candidate_selection"):
-        selected = select_plan(runner, repo, policy["candidate"], workspace, consumer,
-                               ["--config", str(config)], [], seed_manifest=True, minimum_days=policy.get("minimum_days", 0))
+        selected = select_plan(ConsumerCheckout(runner, repo, workspace, consumer), policy["candidate"],
+                               PlanOptions(["--config", str(config)], [], seed_manifest=True, minimum_days=policy.get("minimum_days", 0)))
         if selected is None or selected[1] != [policy["candidate"]] or not isinstance(selected[2], str):
             raise SchedulerError("Approved candidate is no longer eligible.")
     with stage("resolver_pull"):
         resolver = pull(policy["resolver_image"])
     cache = workspace / "cache"
     with stage("seed_resolution"):
-        seed(resolver, project, workspace / "seed-project", cache, policy["candidate"], selected[2])
+        seed(resolver, project, (workspace / "seed-project", cache), policy["candidate"], selected[2])
     # Verify a real offline preparation before publishing credential-free data.
     args = [runner.upkeep, "prepare", "--path", str(consumer), "--config", str(config), "--plan", str(selected[0]),
             "--resolver-image", resolver, "--resolver-cache", str(cache), "--output", str(workspace / "candidate.patch"),

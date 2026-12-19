@@ -100,9 +100,7 @@ pub fn scan_with_exclusions(
         root,
         options,
         exclusions,
-        |_| {},
-        |_| {},
-        |_, _| {},
+        (|_| {}, |_| {}, |_, _| {}),
     )
 }
 
@@ -127,9 +125,11 @@ fn scan_directory(
     root: PathBuf,
     options: ScanOptions,
     exclusions: &[PathBuf],
-    mut excluded: impl FnMut(PathBuf),
-    mut candidate: impl FnMut(&Path),
-    mut observe: impl FnMut(&Path, &str),
+    (mut excluded, mut candidate, mut observe): (
+        impl FnMut(PathBuf),
+        impl FnMut(&Path),
+        impl FnMut(&Path, &str),
+    ),
 ) -> Result<ScanReport, ScanError> {
     if exclusions.len() > 128
         || exclusions.iter().any(|path| {

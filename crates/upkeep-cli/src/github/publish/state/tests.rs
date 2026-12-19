@@ -210,7 +210,12 @@ fn reserves_before_publication_and_persists_verified_review_as_fast_forward() {
     let candidate = candidate();
     let pending = pending(&candidate);
     let review = candidate
-        .published("pull_request", "created", 42, &"a".repeat(40), TITLE, BODY)
+        .published(
+            ("pull_request", "created"),
+            42,
+            &"a".repeat(40),
+            (TITLE, BODY),
+        )
         .unwrap_or_else(|e| panic!("{}", e.message));
     let confirmed = Document {
         version: 1,
@@ -370,7 +375,7 @@ fn stale_review_needs_exact_approval_or_reserved_intent() {
     let previous = candidate();
     let head = "a".repeat(40);
     let value = previous
-        .published("pull_request", "created", 42, &head, TITLE, BODY)
+        .published(("pull_request", "created"), 42, &head, (TITLE, BODY))
         .unwrap_or_else(|e| panic!("{}", e.message));
     let review: Review = serde_json::from_value(value["review"].clone()).unwrap();
     let mut next = Candidate::workflow(

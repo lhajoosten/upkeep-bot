@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from github_cargo import group as cargo_group
-from github_dependency_publisher import select_plan
+from github_dependency_publisher import ConsumerCheckout, PlanOptions, select_plan
 from github_pin_publisher import Runner
 from github_pnpm import configured_groups, group_members, matching_group_pins, member_identity
 from github_recurring_policy import MINIMUM_DAYS, Scope
@@ -30,7 +30,7 @@ def ordinary_candidates(runner: Runner, repo: dict, scope: Scope, checkout: Path
     project = project_directory(checkout, path)
     validate_inputs(project, path.name)
     config = project_config(runner, checkout, workspace, manifest)
-    result = select_plan(runner, repo, None, workspace, checkout, ["--config", str(config)], [], minimum_days=MINIMUM_DAYS)
+    result = select_plan(ConsumerCheckout(runner, repo, workspace, checkout), None, PlanOptions(["--config", str(config)], [], minimum_days=MINIMUM_DAYS))
     if result is None:
         return Search([], False)
     return Search([candidate for candidate in result[1]
@@ -194,10 +194,11 @@ def workspace_candidates(runner: Runner, scope: Scope, checkout: Path, workspace
     candidates = configured_candidates(groups, report["dependencies"], metadata)
     grouped = [member for members in groups.values() for member in members]
     declarations = [dep for dep in workspace_declarations(report, scope.ecosystem) if member_identity(dep) not in grouped]
-    return individual_candidates(runner, scope, checkout, metadata, candidates, declarations)
+    return individual_candidates((runner.upkeep, checkout), scope, metadata, candidates, declarations)
 
 
-def individual_candidates(runner: Runner, scope: Scope, checkout: Path, metadata: MetadataCache, candidates: list[dict], declarations: list[dict]) -> Search:
+def individual_candidates(workspace: tuple[str, Path], scope: Scope, metadata: MetadataCache, candidates: list[dict], declarations: list[dict]) -> Search:
+    cli, checkout = workspace
     for dep in declarations:
         if len(candidates) >= MAX_CANDIDATES:
             break
@@ -205,7 +206,7 @@ def individual_candidates(runner: Runner, scope: Scope, checkout: Path, metadata
         if metadata.full(name):
             return Search(candidates, False)
         versions = metadata.versions(name, dep["version"])
-        candidate = workspace_candidate(runner.upkeep, scope, checkout, dep, versions)
+        candidate = workspace_candidate(cli, scope, checkout, dep, versions)
         if candidate is not None:
             candidates.append(candidate)
     return Search(candidates, metadata.complete)

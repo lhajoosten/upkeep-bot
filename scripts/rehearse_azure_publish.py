@@ -1,6 +1,8 @@
 """Exercise Azure publication against an in-memory service using the actual delivery image."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
 import hashlib
 import http.server
 import json
@@ -10,7 +12,23 @@ import threading
 import urllib.parse
 
 
-def publish(image, directory, repo, target, draft, patch, focused_ordinary=False, runtime_cli=None, native_cli=None):
+@dataclass(frozen=True)
+class RehearsalRuntime:
+    image: str | None
+    runtime_cli: str | None = None
+    native_cli: str | None = None
+
+
+@dataclass(frozen=True)
+class RehearsalDelivery:
+    target: Path
+    draft: dict
+    patch: Path
+
+
+def publish(runtime, directory, repo, delivery, focused_ordinary=False):
+    image, runtime_cli, native_cli = runtime.image, runtime.runtime_cli, runtime.native_cli
+    target, draft, patch = delivery.target, delivery.draft, delivery.patch
     bot = "2b311f22-6cf8-409a-8668-680d1e81d3cd"
     base = draft["expected_base"]
     source = draft["pull_request"]["sourceRefName"]
@@ -644,7 +662,7 @@ def smoke(image, root, security=True):
         assert "Post-scan unresolved findings: 21." in description and "omitted." in description
         assert "TEST&#45;1" in description and "3" * 64 in description
     assert draft["files"]==sorted(files)
-    publish(image,bundle,repo,target,draft,patch, focused_ordinary=not security)
+    publish(RehearsalRuntime(image), bundle, repo, RehearsalDelivery(target, draft, patch), focused_ordinary=not security)
 
 
 if __name__ == "__main__":

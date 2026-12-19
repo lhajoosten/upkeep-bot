@@ -101,8 +101,7 @@ pub fn parse_with_releases(
                 let repo = raw?;
                 github.lookup(
                     repo,
-                    package,
-                    &published_version,
+                    (package, &published_version),
                     directory,
                     &mut link_candidates,
                 )

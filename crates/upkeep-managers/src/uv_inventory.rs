@@ -88,18 +88,14 @@ pub(super) fn parse(
         path,
         owner,
         deps,
-        &environment,
-        &mut records,
-        &mut associations_left,
+        (&environment, &mut records, &mut associations_left),
     )?;
     check_dev_groups(
         path,
         owner,
         &project,
         deps,
-        &environment,
-        &mut records,
-        &mut associations_left,
+        (&environment, &mut records, &mut associations_left),
     )?;
     Ok(records
         .into_iter()
@@ -121,9 +117,7 @@ fn check_regular_groups(
     path: &Path,
     owner: &Package,
     deps: &[&Dependency],
-    environment: &MarkerTree,
-    records: &mut Records<'_>,
-    associations_left: &mut usize,
+    (environment, records, associations_left): (&MarkerTree, &mut Records<'_>, &mut usize),
 ) -> Result<(), Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
     let mut matched_requirements = std::collections::BTreeSet::new();
@@ -140,10 +134,8 @@ fn check_regular_groups(
             path,
             regular_edges(path, owner, dep)?,
             dep,
-            &range,
-            &marker,
-            records,
-            associations_left,
+            (&range, &marker),
+            (records, associations_left),
         )?;
     }
     if matched_requirements.len() != owner.metadata.requirements.len() {
@@ -323,9 +315,7 @@ fn check_dev_groups(
     owner: &Package,
     project: &toml::Table,
     deps: &[&Dependency],
-    environment: &MarkerTree,
-    records: &mut Records<'_>,
-    associations_left: &mut usize,
+    (environment, records, associations_left): (&MarkerTree, &mut Records<'_>, &mut usize),
 ) -> Result<(), Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
     let groups = super::python_groups::parse(project).map_err(invalid)?;
@@ -373,11 +363,9 @@ fn check_dev_groups(
         verify_dev_group(
             path,
             &declarations,
-            requirements,
-            edges,
+            (requirements, edges),
             environment,
-            records,
-            associations_left,
+            (records, associations_left),
         )?;
     }
     Ok(())
@@ -386,11 +374,9 @@ fn check_dev_groups(
 fn verify_dev_group(
     path: &Path,
     declarations: &[&Dependency],
-    requirements: &[LockedRequirement],
-    edges: &[Edge],
+    (requirements, edges): (&[LockedRequirement], &[Edge]),
     environment: &MarkerTree,
-    records: &mut Records<'_>,
-    associations_left: &mut usize,
+    (records, associations_left): (&mut Records<'_>, &mut usize),
 ) -> Result<(), Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
     if edges.iter().any(|edge| {
@@ -409,10 +395,8 @@ fn verify_dev_group(
                 path,
                 edges,
                 dep,
-                &range,
-                &marker,
-                records,
-                associations_left,
+                (&range, &marker),
+                (records, associations_left),
             )?;
         }
     }
@@ -448,10 +432,8 @@ fn associate_edges(
     path: &Path,
     edges: &[Edge],
     dep: &Dependency,
-    range: &VersionSpecifiers,
-    marker: &MarkerTree,
-    records: &mut Records<'_>,
-    associations_left: &mut usize,
+    (range, marker): (&VersionSpecifiers, &MarkerTree),
+    (records, associations_left): (&mut Records<'_>, &mut usize),
 ) -> Result<(), Diagnostic> {
     let invalid = |msg| issue(path, DiagnosticCode::InvalidManifest, msg);
     let mut matched = false;

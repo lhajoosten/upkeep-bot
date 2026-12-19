@@ -251,10 +251,8 @@ impl Evidence {
         let edit = upkeep_edit::workflow_edit(
             text,
             pin.offset.ok_or_else(invalid)?,
-            &self.current_commit,
-            &self.target_commit,
-            &self.current_version,
-            &self.target_version,
+            (&self.current_commit, &self.target_commit),
+            (&self.current_version, &self.target_version),
         )
         .map_err(|_| invalid())?;
         let mut changed = text.to_owned();

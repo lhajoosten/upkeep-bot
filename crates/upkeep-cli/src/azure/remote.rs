@@ -467,8 +467,7 @@ fn read_ledger(
 fn verify_ledger_push(
     push: &serde_json::Value,
     commit: &serde_json::Value,
-    name: &str,
-    head: &str,
+    (name, head): (&str, &str),
     bot: &str,
     valid_marker: bool,
 ) -> Result<(), Failure> {
@@ -657,8 +656,7 @@ fn validate_distinct(
     comment: &str,
     digest: &str,
     require_distinct_parent: bool,
-    revision: &str,
-    marker: &str,
+    (revision, marker): (&str, &str),
 ) -> Result<(), Failure> {
     if (require_distinct_parent && parent.eq_ignore_ascii_case(revision))
         || comment == marker
@@ -950,8 +948,8 @@ impl Remote {
         Ok(observation)
     }
 
-    fn check_active_pr(&self, identity: &ActivePull<'_>, head: &str) -> Result<(), Failure> {
-        let ActivePull { id, source, .. } = *identity;
+    fn check_active_pr(&self, identity: &PullIdentity<'_>, head: &str) -> Result<(), Failure> {
+        let PullIdentity { id, source, .. } = *identity;
 
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
@@ -981,30 +979,27 @@ impl Remote {
 
     pub(super) fn verify_active(
         &self,
-        id: u64,
-        bot: &str,
-        base: &str,
-        source: &str,
+        identity: &PullIdentity<'_>,
         report: &super::pr_context::Prepared,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<serde_json::Value, Failure> {
+        let PullIdentity {
+            id,
+            bot,
+            base,
+            source,
+        } = *identity;
         let target_head = self
             .head(base)?
             .ok_or_else(|| Failure::new(5, "missing Azure target"))?;
         let head = self
             .head(source)?
             .ok_or_else(|| Failure::new(5, "missing Azure active source"))?;
-        let identity = ActivePull {
-            id,
-            source,
-            base,
-            bot,
-        };
-        self.check_active_pr(&identity, &head)?;
+        self.check_active_pr(identity, &head)?;
         let marker = self.marker(report)?;
         let (base_tree, source_tree, depth) =
-            self.verify_active_commit(&identity, &head, &marker, report, changes)?;
-        self.check_active_pr(&identity, &head)?;
+            self.verify_active_commit(identity, (&head, &marker), report, changes)?;
+        self.check_active_pr(identity, &head)?;
         self.ensure_heads(source, &head, base, &target_head)?;
         Ok(
             serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
@@ -1035,14 +1030,13 @@ impl Remote {
 
     fn verify_active_commit(
         &self,
-        identity: &ActivePull<'_>,
-        head: &str,
-        marker: &str,
+        identity: &PullIdentity<'_>,
+        (head, marker): (&str, &str),
         report: &super::pr_context::Prepared,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<(String, String, usize), Failure> {
-        let ActivePull { source, bot, .. } = *identity;
-        let depth = self.verify_tip(source, head, marker, bot, &report.base_revision)?;
+        let PullIdentity { source, bot, .. } = *identity;
+        let depth = self.verify_tip(source, (head, marker), bot, &report.base_revision)?;
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
         if commit["commentTruncated"] == true {
             return Err(Failure::new(5, "truncated Azure commit marker"));
@@ -1070,7 +1064,7 @@ impl Remote {
         {
             self.verify_commit_changes(head, changes)?;
         }
-        self.verify_tree_delta(&report.base_revision, head, commit, changes, &base_ids)
+        self.verify_tree_delta((&report.base_revision, head), commit, changes, &base_ids)
     }
 
     fn tree(
@@ -1123,8 +1117,7 @@ impl Remote {
 
     fn verify_tree_delta(
         &self,
-        base: &str,
-        head: &str,
+        (base, head): (&str, &str),
         commit: &serde_json::Value,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
         base_ids: &std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -1227,14 +1220,14 @@ impl Remote {
     }
 }
 
-struct ActivePull<'a> {
-    id: u64,
-    source: &'a str,
-    base: &'a str,
-    bot: &'a str,
+pub(super) struct PullIdentity<'a> {
+    pub(super) id: u64,
+    pub(super) source: &'a str,
+    pub(super) base: &'a str,
+    pub(super) bot: &'a str,
 }
 
-impl ActivePull<'_> {
+impl PullIdentity<'_> {
     fn matches(&self, pr: &serde_json::Value) -> bool {
         pr["pullRequestId"].as_u64() == Some(self.id)
             && pr["sourceRefName"] == self.source
@@ -1309,8 +1302,7 @@ impl Remote {
 
     fn history(
         &self,
-        source: &str,
-        base: &str,
+        (source, base): (&str, &str),
         bot: &str,
         revision: &str,
         marker: &str,
@@ -1323,12 +1315,14 @@ impl Remote {
             let id = historical_id(&pr, source, base, bot, &mut ids)?;
             if pr["status"] == "active" {
                 record_unique(&mut active, (id, pr))?;
-            } else if let Some(candidate) = self.closed_candidate(&pr, id, revision, marker, bot)? {
+            } else if let Some(candidate) =
+                self.closed_candidate(&pr, id, (revision, marker), bot)?
+            {
                 record_unique(&mut completed, candidate)?;
             }
         }
         if let (Some((_, pr)), Some(_)) = (&active, &completed) {
-            self.verify_distinct_active(source, base, bot, revision, marker, pr, true)?;
+            self.verify_distinct_active((source, base, bot), (revision, marker), pr, true)?;
         }
         Ok(completed.or_else(|| active.map(|(id, _)| PriorPull::Active(id))))
     }
@@ -1344,14 +1338,10 @@ impl Remote {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn verify_distinct_active(
         &self,
-        source: &str,
-        base: &str,
-        bot: &str,
-        revision: &str,
-        marker: &str,
+        (source, base, bot): (&str, &str, &str),
+        (revision, marker): (&str, &str),
         pr: &serde_json::Value,
         require_distinct_parent: bool,
     ) -> Result<(String, String, String), Failure> {
@@ -1371,10 +1361,9 @@ impl Remote {
             comment,
             digest,
             require_distinct_parent,
-            revision,
-            marker,
+            (revision, marker),
         )?;
-        self.verify_tip(source, &head, comment, bot, parent)?;
+        self.verify_tip(source, (&head, comment), bot, parent)?;
         self.confirm_active(source, base, id, &head)?;
         Ok((head, parent.to_owned(), digest.to_owned()))
     }
@@ -1401,12 +1390,11 @@ impl Remote {
         &self,
         pr: &serde_json::Value,
         id: u64,
-        revision: &str,
-        marker: &str,
+        (revision, marker): (&str, &str),
         bot: &str,
     ) -> Result<Option<PriorPull>, Failure> {
         match pr["status"].as_str() {
-            Some("completed") => self.completed_candidate(pr, id, revision, marker, bot),
+            Some("completed") => self.completed_candidate(pr, id, (revision, marker), bot),
             Some("abandoned") => Err(Failure::new(
                 5,
                 "Azure update PR was abandoned; review before reopening",
@@ -1419,8 +1407,7 @@ impl Remote {
         &self,
         commit: &serde_json::Value,
         head: &str,
-        revision: &str,
-        marker: &str,
+        (revision, marker): (&str, &str),
         bot: &str,
     ) -> Result<bool, Failure> {
         if commit["commitId"] != head
@@ -1445,13 +1432,12 @@ impl Remote {
         &self,
         pr: &serde_json::Value,
         id: u64,
-        revision: &str,
-        marker: &str,
+        (revision, marker): (&str, &str),
         bot: &str,
     ) -> Result<Option<PriorPull>, Failure> {
         let head = commit_id(pr.pointer("/lastMergeSourceCommit/commitId"))?;
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
-        if !self.matches_completed(&commit, head, revision, marker, bot)? {
+        if !self.matches_completed(&commit, head, (revision, marker), bot)? {
             return Ok(None);
         }
         let pushed_by_bot = commit
@@ -1510,13 +1496,12 @@ impl Remote {
     fn verify_tip(
         &self,
         source: &str,
-        head: &str,
-        marker: &str,
+        (head, marker): (&str, &str),
         bot: &str,
         base: &str,
     ) -> Result<usize, Failure> {
         if self.refreshable_groups {
-            return self.group_history(source, head, marker, bot, base);
+            return self.group_history(source, (head, marker), bot, base);
         }
         self.verify_push(source, head, bot, None)?;
         let commit: serde_json::Value = self.get(&format!("commits/{head}"), &[])?;
@@ -1551,13 +1536,16 @@ impl Remote {
 
     pub(super) fn verify_advisory_pr(
         &self,
-        id: u64,
-        source: &str,
-        base: &str,
-        bot: &str,
+        identity: &PullIdentity<'_>,
         status: &str,
         draft: &serde_json::Value,
     ) -> Result<(), Failure> {
+        let PullIdentity {
+            id,
+            source,
+            base,
+            bot,
+        } = *identity;
         let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
         self.verify_group_text(&full, draft, status)?;
         if full["pullRequestId"].as_u64() != Some(id)
@@ -1619,7 +1607,7 @@ impl Remote {
             ],
         )?;
         let (ledger, valid_marker) = read_ledger(&item, &commit)?;
-        verify_ledger_push(push, &commit, name, &head, bot, valid_marker)?;
+        verify_ledger_push(push, &commit, (name, &head), bot, valid_marker)?;
         Ok((head, ledger))
     }
 
@@ -1892,13 +1880,11 @@ impl Remote {
     pub(super) fn publish_coordinated(
         &self,
         bot: &str,
-        target: (&str, Option<u32>),
-        source: &str,
-        report: &super::pr_context::Prepared,
-        draft: &serde_json::Value,
-        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        limit: Option<u32>,
+        delivery: &super::Delivery,
     ) -> Result<serde_json::Value, Failure> {
-        let (base, limit) = target;
+        let base = delivery.base.as_str();
+        let source = delivery.source.as_str();
         self.assert_bot(bot)?;
         let coordination = format!(
             "refs/heads/upkeep/coordination/{}",
@@ -1906,15 +1892,7 @@ impl Remote {
         );
         let coordination = coordination.as_str();
         let mut guard = self.acquire(coordination, base, bot, limit)?;
-        let result = match self.publish_internal(
-            bot,
-            base,
-            source,
-            report,
-            draft,
-            changes,
-            Some(&mut guard),
-        ) {
+        let result = match self.publish_internal(bot, delivery, Some(&mut guard)) {
             Ok(result) => result,
             Err(error) => {
                 self.release_if_safe(&mut guard)?;
@@ -1929,22 +1907,17 @@ impl Remote {
     pub(super) fn publish(
         &self,
         bot: &str,
-        base: &str,
-        source: &str,
-        report: &super::pr_context::Prepared,
-        draft: &serde_json::Value,
-        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        delivery: &super::Delivery,
     ) -> Result<serde_json::Value, Failure> {
-        self.publish_internal(bot, base, source, report, draft, changes, None)
+        self.publish_internal(bot, delivery, None)
     }
 
     // A changed proposal can only be deferred after its prior ownership and
     // both branch heads have been confirmed. This path performs no writes.
     fn changed_candidate(
         &self,
-        identity: &ActivePull<'_>,
-        head: &str,
-        observed_id: Option<u64>,
+        identity: &PullIdentity<'_>,
+        (head, observed_id): (&str, Option<u64>),
         report: &super::pr_context::Prepared,
         marker: &str,
     ) -> Result<Option<serde_json::Value>, Failure> {
@@ -1955,7 +1928,7 @@ impl Remote {
         {
             return Ok(None);
         }
-        let ActivePull {
+        let PullIdentity {
             id,
             source,
             base,
@@ -1966,11 +1939,8 @@ impl Remote {
             return Err(Failure::new(5, "Azure active PR identity changed"));
         }
         let (prior_head, prior_base, prior_patch) = self.verify_distinct_active(
-            source,
-            base,
-            bot,
-            &report.base_revision,
-            marker,
+            (source, base, bot),
+            (&report.base_revision, marker),
             &detail,
             false,
         )?;
@@ -1990,8 +1960,7 @@ impl Remote {
 
     fn push_update(
         &self,
-        source: &str,
-        base: &str,
+        (source, base): (&str, &str),
         revision: &str,
         marker: &str,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -2035,17 +2004,20 @@ impl Remote {
         Ok(head)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn publish_internal(
         &self,
         bot: &str,
-        base: &str,
-        source: &str,
-        report: &super::pr_context::Prepared,
-        draft: &serde_json::Value,
-        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        delivery: &super::Delivery,
         guard: Option<&mut Guard<'_>>,
     ) -> Result<serde_json::Value, Failure> {
+        let super::Delivery {
+            base,
+            source,
+            report,
+            draft,
+            changes,
+            ..
+        } = delivery;
         self.assert_bot(bot)?;
         self.verify_files(report, None)?;
         let marker = self.marker(report)?;
@@ -2077,8 +2049,7 @@ struct Publication<'a> {
 impl Publication<'_> {
     fn history(&self) -> Result<Option<PriorPull>, Failure> {
         self.remote.history(
-            self.source,
-            self.base,
+            (self.source, self.base),
             self.bot,
             &self.report.base_revision,
             &self.marker,
@@ -2094,10 +2065,12 @@ impl Publication<'_> {
         };
         if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
             self.remote.verify_advisory_pr(
-                *id,
-                self.source,
-                self.base,
-                self.bot,
+                &PullIdentity {
+                    id: *id,
+                    source: self.source,
+                    base: self.base,
+                    bot: self.bot,
+                },
                 "completed",
                 self.draft,
             )?;
@@ -2142,7 +2115,7 @@ impl Publication<'_> {
         let (Some(PriorPull::Active(id)), Some(head)) = (prior, &state.source_head) else {
             return Ok(None);
         };
-        let identity = ActivePull {
+        let identity = PullIdentity {
             id: *id,
             source: self.source,
             base: self.base,
@@ -2150,8 +2123,7 @@ impl Publication<'_> {
         };
         self.remote.changed_candidate(
             &identity,
-            head,
-            state.active_pull_request,
+            (head, state.active_pull_request),
             self.report,
             &self.marker,
         )
@@ -2173,10 +2145,10 @@ impl Publication<'_> {
             initial
         } else {
             self.remote
-                .push_update(self.source, self.base, revision, &self.marker, changes)?
+                .push_update((self.source, self.base), revision, &self.marker, changes)?
         };
         self.remote
-            .verify_tip(self.source, &head, &self.marker, self.bot, revision)?;
+            .verify_tip(self.source, (&head, &self.marker), self.bot, revision)?;
         let checked = self.remote.observe(self.base, self.source, revision)?;
         if checked.source_head.as_deref() != Some(&head) {
             return Err(Failure::new(
@@ -2291,10 +2263,12 @@ impl Publication<'_> {
         }
         if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
             self.remote.verify_advisory_pr(
-                id,
-                self.source,
-                self.base,
-                self.bot,
+                &PullIdentity {
+                    id,
+                    source: self.source,
+                    base: self.base,
+                    bot: self.bot,
+                },
                 "active",
                 self.draft,
             )?;
