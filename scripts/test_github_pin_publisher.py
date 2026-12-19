@@ -68,6 +68,49 @@ class WorkflowPublicationTests(unittest.TestCase):
         with self.assertRaises(publisher.SchedulerError):
             publisher.policies(config(POLICY, {**POLICY, "consumer_file": ".github/workflows/other.yml"}))
 
+    def test_group_policies_require_explicit_complete_compatible_transition(self):
+        first = {**POLICY, "call_count": 2}
+        second = {**POLICY, "consumer_file": ".github/workflows/other.yml", "call_count": 1}
+        single = json.dumps({"version": 1, "pins": [POLICY]})
+
+        def grouped(*pins):
+            return json.dumps({"version": 2, "groups": [pins]})
+
+        config = publisher.configured_policies("", grouped(first, second))
+        self.assertEqual(config[42][0].pins, (publisher.PinPolicy(**first), publisher.PinPolicy(**second)))
+        for invalid in (POLICY, {**second, "target_tree": "f" * 40}, first, {**second, "call_count": True}):
+            with self.assertRaises(publisher.SchedulerError):
+                publisher.configured_policies("", grouped(first, invalid))
+        with self.assertRaises(publisher.SchedulerError):
+            publisher.configured_policies(single, grouped(first, second))
+
+    def test_group_evidence_prevents_unmapped_call_and_preview_requires_all_members(self):
+        first = {**POLICY, "call_count": 2}
+        group = publisher.PinGroup.from_items([first])
+        doc = inventory()
+        pins = doc["files"][POLICY["consumer_file"]]["pins"]
+        pins.append(pins[0].copy())
+        repo = {"full_name": "owner/consumer"}
+        release = {"html_url": "https://github.com/owner/tool/releases/tag/v1.1.0"}
+        with (
+            patch.object(publisher, "release", return_value=release),
+            patch.object(publisher, "workflow_bytes", return_value=b"on: workflow_call\n"),
+        ):
+            data = publisher.group_evidence(repo, doc, group)
+            self.assertEqual(data["members"][0]["call_count"], 2)
+            pins.append(pins[0].copy())
+            self.assertIsNone(publisher.group_evidence(repo, doc, group))
+        evidence = data["members"][0]["evidence"]
+        member = {"file": POLICY["consumer_file"], "source_path": POLICY["source_path"],
+                  "target_file_sha256": evidence["target_file_sha256"]}
+        preview = {"members": [member, member], "approved_tree": POLICY["target_tree"],
+                   "files": {POLICY["consumer_file"]: "a" * 64},
+                   "evidence_sha256": "b" * 64, "result_sha256": "c" * 64}
+        publisher.verify_preview(preview, data)
+        preview["members"].pop()
+        with self.assertRaises(publisher.SchedulerError):
+            publisher.verify_preview(preview, data)
+
     def test_unapproved_or_ambiguous_current_pins_are_skipped(self):
         self.assertIsNotNone(publisher.eligible_pin(inventory(), policy()))
         doc = inventory()

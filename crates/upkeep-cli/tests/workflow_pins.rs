@@ -91,6 +91,97 @@ fn preview(dir: &Path, record: &Value) -> assert_cmd::assert::Assert {
         .assert()
 }
 
+const SECOND_WORKFLOW: &str = ".github/workflows/second.yml";
+const CALL_INTERFACE: &str =
+    "on:\n  workflow_call:\n    inputs:\n      mode:\n        type: string\n";
+
+fn group_fixture() -> (tempfile::TempDir, Value) {
+    let fixture = fixture();
+    let dir = fixture.path();
+    let root = dir.join("repo");
+    let mut original = fs::read_to_string(root.join(WORKFLOW)).unwrap();
+    original.push_str(&format!(
+        "  another:\r\n    uses: org/tool/.github/workflows/build.yml@{OLD} # v1.2.3\r\n"
+    ));
+    fs::write(root.join(WORKFLOW), original).unwrap();
+    fs::write(
+        root.join(SECOND_WORKFLOW),
+        format!(
+            "jobs:\n  release:\n    uses: org/tool/.github/workflows/other.yml@{OLD} # v1.2.3\n"
+        ),
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "group fixture"]);
+    let report = inventory(dir);
+    let make_member = |file: &str, count: usize| {
+        let mut record = evidence(dir, WORKFLOW);
+        record["file"] = json!(file);
+        record["source"] = report["files"][file]["pins"][0]["source"].clone();
+        record["input_sha256"] = report["files"][file]["input_sha256"].clone();
+        record["target_file_sha256"] = json!(input_digest(CALL_INTERFACE));
+        json!({"evidence":record,"call_count":count,"current_workflow":CALL_INTERFACE,"target_workflow":CALL_INTERFACE})
+    };
+    let record = json!({"schema_version":2,"members":[make_member(WORKFLOW,2),make_member(SECOND_WORKFLOW,1)]});
+    (fixture, record)
+}
+
+#[test]
+fn grouped_workflow_call_accepts_scalar_list_and_empty_mapping_events() {
+    let (fixture, mut record) = group_fixture();
+    let dir = fixture.path();
+    let target = "on: [workflow_call, workflow_dispatch]\n";
+    for member in record["members"].as_array_mut().unwrap() {
+        member["current_workflow"] = json!("on: workflow_call\n");
+        member["target_workflow"] = json!(target);
+        member["evidence"]["target_file_sha256"] = json!(input_digest(target));
+    }
+    preview(dir, &record).success();
+    record["members"][0]["current_workflow"] = json!("on: {workflow_call: {}}\n");
+    preview(dir, &record).success();
+    record["members"][0]["current_workflow"] = json!("on: [workflow_dispatch]\n");
+    preview(dir, &record).code(4);
+}
+
+#[test]
+fn group_preview_requires_every_call_and_an_unchanged_interface() {
+    let (fixture, record) = group_fixture();
+    let dir = fixture.path();
+    let result = preview(dir, &record).success();
+    let report: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let group = &report["preview"];
+    assert_eq!(group["members"].as_array().unwrap().len(), 3);
+    assert_eq!(group["files"].as_object().unwrap().len(), 2);
+    for member in group["members"].as_array().unwrap() {
+        assert_eq!(
+            member["edit"]["before"]
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .trim_end_matches('\''),
+            OLD
+        );
+        assert!(member["edit"]["after"].as_str().unwrap().contains(NEW));
+    }
+    let mut unmapped = record.clone();
+    unmapped["members"].as_array_mut().unwrap().pop();
+    preview(dir, &unmapped).code(4);
+    let mut wrong_count = record.clone();
+    wrong_count["members"][0]["call_count"] = json!(1);
+    preview(dir, &wrong_count).code(4);
+    let mut breaking = record.clone();
+    let interface = CALL_INTERFACE.replace("string", "boolean");
+    breaking["members"][1]["target_workflow"] = json!(interface);
+    breaking["members"][1]["evidence"]["target_file_sha256"] = json!(input_digest(&interface));
+    preview(dir, &breaking).code(4);
+    let mut different_tree = record.clone();
+    different_tree["members"][1]["evidence"]["release"]["tree"] = json!("f".repeat(40));
+    different_tree["members"][1]["evidence"]["repository_approval"]["tree"] = json!("f".repeat(40));
+    preview(dir, &different_tree).code(4);
+}
+
 #[test]
 fn dry_run_edits_only_one_verified_scalar_and_its_release_annotation() {
     let dir = fixture();

@@ -126,7 +126,7 @@ pub(super) struct Publication<'a> {
     pub changes: &'a BTreeMap<PathBuf, String>,
     pub title: &'a str,
     pub body: &'a str,
-    pub pin_input: Option<(&'a str, &'a str)>,
+    pub pin_input: Option<&'a BTreeMap<String, &'a str>>,
     pub persist_state: bool,
     pub reconcile_only: bool,
     pub refresh_review: Option<&'a RefreshReview>,
@@ -520,7 +520,7 @@ struct Draft<'a> {
     base: &'a str,
     title: &'a str,
     body: &'a str,
-    pin_input: Option<(&'a str, &'a str)>,
+    pin_input: Option<&'a BTreeMap<String, &'a str>>,
     replay: bool,
     reconcile_only: bool,
     refresh_review: Option<&'a RefreshReview>,
@@ -536,10 +536,12 @@ impl Draft<'_> {
         self.check_base(remote)?;
         let base_tree = base_tree(remote, self.base)?;
         let mut expected = remote.tree(&base_tree)?;
-        if let Some((path, original)) = self.pin_input
-            && expected
-                .get(path)
-                .is_none_or(|(_, _, id)| id != &git_blob(original))
+        if let Some(originals) = self.pin_input
+            && originals.iter().any(|(path, original)| {
+                expected
+                    .get(path)
+                    .is_none_or(|(_, _, id)| id != &git_blob(original))
+            })
         {
             return Err(Failure::new(
                 5,

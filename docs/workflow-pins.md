@@ -1,4 +1,4 @@
-# Preview and publish one CI dependency pin
+# Preview and publish CI dependency pins
 
 Run `upkeep workflow-pins` in a consumer checkout. It inventories remote reusable workflows referenced by GitHub job-level `uses` in top-level `.github/workflows/*.yml` and `*.yaml` files. Step actions and shell commands are outside this inventory. Repeat `--azure` for each Azure pipeline file to include.
 
@@ -94,9 +94,17 @@ For Azure templates include the same `--azure` options as discovery. Upkeep requ
 
 The preview contains one zero-based byte offset, the exact old and new strings, and the SHA-256 of the resulting YAML. It replaces only the full commit and an optional matching adjacent `# v1.2.3` annotation. A stale version annotation stops planning. Other comments, quotes and line endings remain intact. The report excludes unrelated YAML text. Without `--publish-github`, the command writes no files, executes no workflows and makes no network requests.
 
+## Group multiple GitHub workflow calls
+
+For consumers referencing several reusable workflows in one upstream repository at the same release, supply a version 2 evidence document outside the checkout. Each `members` entry contains a version 1 `evidence` object as above, an explicit `call_count` for the consumer file and upstream workflow path, and the trusted UTF-8 `current_workflow` and `target_workflow` contents fetched at their exact released commits. The runner must verify both source blobs before constructing the evidence. The target contents must also match `target_file_sha256`. The group evidence limit is 2 MiB.
+
+Every member must share the same consumer revision, upstream repository, current and target releases, and approved target tree. Every GitHub reusable call from that upstream in the consumer inventory must be mapped, including repeated calls in one file. Mixed releases, extra or missing calls, duplicate mappings and changed `workflow_call` interfaces stop the whole group. The conservative interface comparison includes inputs, secrets, outputs and their declarations. Changes to these declarations require manual compatibility review.
+
+A group preview lists the byte-exact edits in `members` and the resulting file SHA-256 values in `files`. `result_sha256` hashes the compact JSON object of those path-to-digest entries in sorted path order. Edits are applied from the last offset in each file to the first, preserving original offsets. The existing authorization schema binds the complete evidence and result digests. The writer verifies every original remote blob and the complete final tree, then creates one commit, one reserved ref and one draft for the entire group. The single-pin evidence, preview, branch key and receipt identity remain compatible. Existing proposals from the same upstream release share that identity and must be reconciled or reviewed before another proposal can be created.
+
 ## Authorize a GitHub draft
 
-This opt-in path supports a GitHub consumer repository containing a reusable workflow or an explicitly selected Azure pipeline. The upstream release may come from either supported source host. For a same-organization Azure resource, the runner must verify that the pipeline runs in the approved Azure organization. Publishing to Azure Repos and updating several pins together remain unsupported.
+This opt-in path supports a GitHub consumer repository containing a reusable workflow or an explicitly selected Azure pipeline. The upstream release may come from either supported source host. For a same-organization Azure resource, the runner must verify that the pipeline runs in the approved Azure organization. Publishing to Azure Repos remains unsupported. Grouped publication supports GitHub reusable workflow calls.
 
 Review the offline preview and the upstream repository tree before granting the writer access. In a separate runner-controlled directory outside the checkout, create a regular authorization file of at most 64 KiB. Replace both hashes below with the exact `preview.evidence_sha256` and `preview.result_sha256` from the reviewed run. Even a formatting change to the evidence file requires new authorization.
 
@@ -126,7 +134,7 @@ upkeep workflow-pins --path . --repository org/consumer \
   --publish-github /trusted/pin-authorization.json
 ```
 
-Repeat any `--azure` arguments from the preview. The writer recomputes the edit and verifies both digests, repository identity, token scope, current default branch, base commit and original remote Git blob before writing. It verifies the complete resulting tree and single-parent commit. It never pushes to the default branch, changes an existing ref or merges a PR. The draft includes the release link, old and new commits, approved tree and review digests.
+Repeat any `--azure` arguments from the preview. The writer recomputes the edit and verifies both digests, repository identity, token scope, current default branch, base commit and all original remote Git blobs before writing. It verifies the complete resulting tree and single-parent commit. It never pushes to the default branch, changes an existing ref or merges a PR. The draft includes the release link, old and new commits, approved tree and review digests.
 
 The branch key uses the source repository URL and current pinned commit within the consumer. Competing proposed upgrades from that same pin share a create-only ref even if the base changes. The writer checks all PR states for that ref. An identical active draft returns `existing`. A lost creation response can return `reconciled` after verification. An intentional closure, human edit, occupied branch, stale input or ambiguous state stops delivery. Inspect the branch and PR before retrying. Different starting pins have separate identities. Automatic refresh and replacement of a dismissed proposal are unsupported.
 

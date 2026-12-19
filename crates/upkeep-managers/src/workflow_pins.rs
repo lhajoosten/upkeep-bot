@@ -175,6 +175,35 @@ fn inspect(dir: &Dir, path: &str, azure: bool) -> Result<Workflow, PinError> {
     Ok(Workflow { pins, text })
 }
 
+/// Compare bounded, duplicate-key-checked GitHub reusable workflow interfaces.
+/// Any interface change requires separate manual compatibility review.
+pub fn same_github_call_interface(current: &str, target: &str) -> Result<bool, PinError> {
+    fn interface(text: &str) -> Result<Value, PinError> {
+        let document: Value = parse(text)?;
+        match document.get("on") {
+            Some(Value::String(event)) if event == "workflow_call" => Ok(Value::Null),
+            Some(Value::Array(events))
+                if events.iter().all(Value::is_string)
+                    && events
+                        .iter()
+                        .any(|event| event.as_str() == Some("workflow_call")) =>
+            {
+                Ok(Value::Null)
+            }
+            Some(Value::Object(events)) => mapped_interface(events.get("workflow_call")),
+            _ => Err(PinError::Yaml),
+        }
+    }
+    fn mapped_interface(call: Option<&Value>) -> Result<Value, PinError> {
+        match call {
+            Some(Value::Object(interface)) if interface.is_empty() => Ok(Value::Null),
+            Some(value @ (Value::Null | Value::Object(_))) => Ok(value.clone()),
+            _ => Err(PinError::Yaml),
+        }
+    }
+    Ok(interface(current)? == interface(target)?)
+}
+
 fn parse<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, PinError> {
     let options = serde_saphyr::options! {
         with_snippet: false,
