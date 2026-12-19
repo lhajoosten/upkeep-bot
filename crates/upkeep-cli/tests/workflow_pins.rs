@@ -127,6 +127,23 @@ fn group_fixture() -> (tempfile::TempDir, Value) {
 }
 
 #[test]
+fn grouped_workflow_call_accepts_scalar_list_and_empty_mapping_events() {
+    let (fixture, mut record) = group_fixture();
+    let dir = fixture.path();
+    let target = "on: [workflow_call, workflow_dispatch]\n";
+    for member in record["members"].as_array_mut().unwrap() {
+        member["current_workflow"] = json!("on: workflow_call\n");
+        member["target_workflow"] = json!(target);
+        member["evidence"]["target_file_sha256"] = json!(input_digest(target));
+    }
+    preview(dir, &record).success();
+    record["members"][0]["current_workflow"] = json!("on: {workflow_call: {}}\n");
+    preview(dir, &record).success();
+    record["members"][0]["current_workflow"] = json!("on: [workflow_dispatch]\n");
+    preview(dir, &record).code(4);
+}
+
+#[test]
 fn group_preview_requires_every_call_and_an_unchanged_interface() {
     let (fixture, record) = group_fixture();
     let dir = fixture.path();

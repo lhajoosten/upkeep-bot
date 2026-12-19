@@ -182,10 +182,22 @@ pub fn same_github_call_interface(current: &str, target: &str) -> Result<bool, P
         let document: Value = parse(text)?;
         match document.get("on") {
             Some(Value::String(event)) if event == "workflow_call" => Ok(Value::Null),
-            Some(Value::Object(events)) => match events.get("workflow_call") {
-                Some(value @ (Value::Null | Value::Object(_))) => Ok(value.clone()),
-                _ => Err(PinError::Yaml),
-            },
+            Some(Value::Array(events))
+                if events.iter().all(Value::is_string)
+                    && events
+                        .iter()
+                        .any(|event| event.as_str() == Some("workflow_call")) =>
+            {
+                Ok(Value::Null)
+            }
+            Some(Value::Object(events)) => mapped_interface(events.get("workflow_call")),
+            _ => Err(PinError::Yaml),
+        }
+    }
+    fn mapped_interface(call: Option<&Value>) -> Result<Value, PinError> {
+        match call {
+            Some(Value::Object(interface)) if interface.is_empty() => Ok(Value::Null),
+            Some(value @ (Value::Null | Value::Object(_))) => Ok(value.clone()),
             _ => Err(PinError::Yaml),
         }
     }
