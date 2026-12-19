@@ -3,3 +3,10 @@ exclude_paths:
   - crates/upkeep-cli/tests/fixtures
   - tests/fixtures
   - tests/pnpm
+updates:
+  defaults:
+    major: report
+    minor: propose
+    patch: propose
+    other: report
+    prereleases: false

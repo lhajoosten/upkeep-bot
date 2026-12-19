@@ -3,8 +3,8 @@
   "nesting_limits": {"rust": 3, "python": 3},
   "parameter_limits": {"rust": 5, "python": 5},
   "severities": {
-    "nesting-depth": "warn",
-    "parameter-count": "warn",
+    "nesting-depth": "error",
+    "parameter-count": "error",
     "cyclomatic-complexity": "error",
     "cognitive-complexity": "error",
     "finally-exit": "error",
