@@ -49,13 +49,15 @@ class Scope:
             validate_pnpm_policy(self.workspace, candidate)
         else:
             selection_args(candidate)
-            if candidate["kind"] != "individual":
+            if candidate["kind"] != "individual" and not (self.ecosystem == "python" and candidate["kind"] == "python_group"):
                 raise SchedulerError("Candidate exceeds the approved recurring scope.")
         if candidate["manifest"] not in self.manifests:
             raise SchedulerError("Candidate exceeds the approved recurring scope.")
         policy = {"repository_id": repository.repository_id, "approved_base": base,
                   "resolver_image": self.resolver_image, "candidate": candidate,
                   "allow_public_registry": repository.allow_public_registry, "minimum_days": MINIMUM_DAYS}
+        if self.ecosystem == "python":
+            policy["python_groups"] = True
         if self.ecosystem in {"pnpm", "cargo"}:
             validator = validate_pnpm_policy if self.ecosystem == "pnpm" else validate_cargo_policy
             validator(self.workspace, candidate)

@@ -12,7 +12,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from github_workspace_inputs import WorkspaceSelection
+from github_workspace_inputs import WorkspaceSelection, relative
 from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
 from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, cache_version, validate_policy as validate_pnpm_policy
@@ -53,12 +53,19 @@ class Policy:
             raise SchedulerError("Invalid approved consumer configuration.")
         if type(self.allow_public_registry) is not bool:
             raise SchedulerError("Invalid private registry authorization.")
-        if self.candidate is not None and not (self.pnpm_workspace is not None and self.candidate.get("kind") == "pnpm_group"):
-            selection_args(self.candidate)
+        self.validate_candidate()
         if self.approved_base is not None and not SHA.fullmatch(self.approved_base):
             raise SchedulerError("Invalid approved consumer revision.")
         self.validate_manifest_scope()
         self.validate_workspace_scope()
+
+    def validate_candidate(self) -> None:
+        if self.candidate is None:
+            return
+        if self.candidate.get("kind") == "python_group":
+            raise SchedulerError("Recurring Python groups require an approved recurring project scope.")
+        if self.pnpm_workspace is None or self.candidate.get("kind") != "pnpm_group":
+            selection_args(self.candidate)
 
     def validate_workspace_scope(self) -> None:
         if self.pnpm_workspace is not None and self.cargo_workspace is not None:
@@ -140,7 +147,32 @@ def copy_cache(image: str, cache: Path) -> None:
         docker("rm", "-f", container)
 
 
+def python_group_selection(candidate: dict) -> dict:
+    if set(candidate) != {"kind", "manifest", "update_group", "members"}:
+        raise SchedulerError("Invalid recurring Python group selection.")
+    manifest, group = candidate["manifest"], candidate["update_group"]
+    if not isinstance(manifest, str) or not isinstance(group, str) or relative(manifest).name != "pyproject.toml" or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", group):
+        raise SchedulerError("Invalid recurring Python group identity.")
+    validate_python_group_members(candidate["members"], manifest)
+    return {"kind": "group", "update_group": group}
+
+
+def validate_python_group_members(members: list[dict], manifest: str) -> None:
+    if not isinstance(members, list) or not 1 <= len(members) <= 32:
+        raise SchedulerError("Invalid recurring Python group size.")
+    packages = set()
+    for member in members:
+        if not isinstance(member, dict) or member.get("kind") != "individual" or member.get("manifest") != manifest:
+            raise SchedulerError("Out-of-scope recurring Python group member.")
+        selection_args(member)
+        if member["package"] in packages:
+            raise SchedulerError("Ambiguous recurring Python group member.")
+        packages.add(member["package"])
+
+
 def selection_args(candidate: dict) -> list[str]:
+    if candidate["kind"] == "python_group":
+        candidate = python_group_selection(candidate)
     if candidate["kind"] == "group":
         keys = ("update_group",)
     elif candidate["kind"] == "individual":
@@ -180,6 +212,23 @@ class PlanOptions:
     feeds: list[str]
     seed_manifest: bool = False
     minimum_days: int = 0
+    python_groups: bool = False
+
+
+def scoped_python_candidates(selection: dict) -> list[dict]:
+    candidates = []
+    for item in selection["candidates"]:
+        if item["kind"] != "group":
+            candidates.append(item)
+            continue
+        members = selection["group_members"].get(item["update_group"], [])
+        if not members:
+            raise SchedulerError("Missing recurring Python group members.")
+        candidate = {"kind": "python_group", "manifest": members[0]["manifest"],
+                     "update_group": item["update_group"], "members": members}
+        python_group_selection(candidate)
+        candidates.append(candidate)
+    return candidates
 
 
 def select_plan(checkout: ConsumerCheckout, approved_candidate: dict | None,
@@ -193,12 +242,21 @@ def select_plan(checkout: ConsumerCheckout, approved_candidate: dict | None,
     args = [runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "10", *options.config]
     if approved_candidate is not None:
         approval = workspace / "approved-selection.json"
+        if approved_candidate["kind"] == "python_group":
+            if not options.python_groups:
+                raise SchedulerError("Recurring Python group requires an approved project scope.")
+            approved_candidate = python_group_selection(approved_candidate)
         write_json(approval, approved_candidate)
         args += ["--approved", str(approval)]
     if options.seed_manifest:
         args.append("--seed-manifest")
-    _, selection = command_json(args)
-    return plan, selection["candidates"], selection.get("seed_manifest")
+    if options.python_groups:
+        args.extend(["--group-members", "--prefer-groups"])
+    status, selection = command_json(args)
+    if status != 0:
+        return None
+    candidates = scoped_python_candidates(selection) if options.python_groups else selection["candidates"]
+    return plan, candidates, selection.get("seed_manifest")
 
 
 @dataclass(frozen=True)

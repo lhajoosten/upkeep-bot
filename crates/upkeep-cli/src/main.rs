@@ -282,6 +282,15 @@ fn run_git_delivery(command: GitDeliveryCommand) -> Result<(), Failure> {
 
 #[derive(Subcommand)]
 enum PlanningCommand {
+    /// Print validated group rules for one ecosystem without any registry routing or update policies.
+    GroupPolicy {
+        /// Consumer repository root.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Package ecosystem whose group rules should be returned.
+        #[arg(long, value_parser = ["python", "npm"])]
+        ecosystem: String,
+    },
     /// Select eligible candidates from a complete bound plan.
     PrepareSelect(prepare::SelectArgs),
     /// Produce a reviewable JSON update plan for a discovered repository.
@@ -292,6 +301,14 @@ enum PlanningCommand {
 
 fn run_planning(command: PlanningCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
+        PlanningCommand::GroupPolicy { path, ecosystem } => {
+            let default = path.join("upkeep.yaml");
+            let policy = read_config(config.as_deref().unwrap_or(&default), config.is_none())?;
+            output_line(
+                &serde_json::to_string(&policy.group_policy(&ecosystem))
+                    .map_err(|_| Failure::new(1, "cannot encode update-group policy"))?,
+            )
+        }
         PlanningCommand::PrepareSelect(args) => prepare::select_candidates(args, config),
         PlanningCommand::Monitor(args) => monitor::run(args, config),
         PlanningCommand::Plan(args) => plan::run(args, config),

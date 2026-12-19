@@ -97,6 +97,8 @@ Here, a proposed `widget` update in `b/pyproject.toml` joins `tools`. A `wrench`
 
 For scheduled pnpm preparation, the same group rules are read from the consumer repository's `upkeep.yaml`. The native pnpm scheduler currently supports groups with two to 32 direct registry declarations at the same locked version in one importer and dependency section. It selects a common eligible version that satisfies every member’s range, preserves range declarations, updates any exact pins, and defers unsupported groups. For example, a consumer can declare a `react` group with `ecosystem: npm`, `packages: [react, react-dom]`, and `manifests: [apps/laptop/package.json]`. See [pnpm preparation](pnpm.md).
 
+The recurring Python scheduler supports named groups in one operator-approved uv project. Groups may contain one to 32 proposed updates with distinct package names and independent target versions. The runner imports only validated Python group rules into its scoped configuration; consumer feed, exclusion and update policies do not change the runner's registry authorization. A group is prepared atomically, and ungrouped packages remain individual candidates. `upkeep group-policy --path CHECKOUT --ecosystem python` exposes only the validated rules used for this projection.
+
 [Azure publication](azure-delivery.md) requires its own opt-in. In the target descriptor, `"rollout": {"mode": "publish", "groups": ["tools"], "ecosystems": ["python"]}` allows this group to pass the rollout filter. An empty rollout group list excludes every candidate. Use `azure-preview` to check eligibility without writing.
 
 ## Package exceptions

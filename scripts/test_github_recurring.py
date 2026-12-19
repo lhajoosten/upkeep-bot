@@ -36,6 +36,20 @@ class RecurringPolicyTests(unittest.TestCase):
         with self.assertRaises(SchedulerError):
             policy.Repository(42, True, (SCOPE, SCOPE)).validate()
 
+    def test_python_group_approval_is_confined_to_one_project(self):
+        scope = policy.Scope("python", "ghcr.io/astral-sh/uv@sha256:" + "a" * 64, ["backend/pyproject.toml"])
+        repository = policy.Repository(42, True, (scope,))
+        member = {"kind": "individual", "manifest": "backend/pyproject.toml", "group": "project", "package": "widget", "target": "2.0"}
+        group = {"kind": "python_group", "manifest": member["manifest"], "update_group": "runtime", "members": [member]}
+        approved = scope.seed_policy(repository, BASE, group)
+        self.assertEqual(approved["candidate"], group)
+        self.assertTrue(approved["python_groups"])
+        for invalid in ({**group, "manifest": "other/pyproject.toml"}, {**group, "members": [member, member]}):
+            with self.assertRaises(SchedulerError):
+                scope.seed_policy(repository, BASE, invalid)
+        with self.assertRaises(SchedulerError):
+            SCOPE.seed_policy(REPOSITORY, BASE, group)
+
     def test_generation_is_stable_and_aged(self):
         def row(version, age="eligible", availability="available", feed="public"):
             return {"version": version, "age": age, "availability": availability, "feed": feed}

@@ -708,13 +708,28 @@ fn supersedes(
 }
 
 fn select<'a>(args: &Args, entries: &'a [Entry]) -> Result<Projects<'a>, Failure> {
+    select_matching(entries, args.update_group.is_some(), |entry| {
+        matches_selection(args, entry)
+    })
+}
+
+fn select_group<'a>(entries: &'a [Entry], group: &str) -> Result<Projects<'a>, Failure> {
+    select_matching(entries, true, |entry| {
+        entry.matched_groups.iter().any(|name| name == group)
+    })
+}
+
+fn select_matching<'a>(
+    entries: &'a [Entry],
+    grouped: bool,
+    matches: impl Fn(&Entry) -> bool,
+) -> Result<Projects<'a>, Failure> {
     let mut chosen: BTreeMap<&Dependency, Change> = BTreeMap::new();
     for e in entries {
         let dep = &e.declaration;
-        if !matches_selection(args, e) {
+        if !matches(e) {
             continue;
         }
-        let grouped = args.update_group.is_some();
         let (target, baseline, lock_only) = eligible_change(e, grouped)?;
         if let Some(previous) = chosen.get(dep)
             && !supersedes(previous, target, baseline, lock_only, grouped)?

@@ -16,7 +16,7 @@ fn valid_group_name(name: &str) -> bool {
 }
 
 use policy::Updates;
-pub use policy::{Action, Policy};
+pub use policy::{Action, Policy, UpdateGroup};
 use serde::Deserialize;
 use std::path::PathBuf;
 use thiserror::Error;
@@ -206,6 +206,11 @@ impl Config {
             .iter()
             .filter(|r| r.applies(ecosystem, package, manifest))
             .collect()
+    }
+
+    /// Return only named update-group rules for one ecosystem, excluding registry and update policy.
+    pub fn group_policy(&self, ecosystem: &str) -> std::collections::BTreeMap<&str, &UpdateGroup> {
+        self.updates.group_policy(ecosystem)
     }
 
     /// Matching update group names, in deterministic order. Multiple matches are ambiguous.
