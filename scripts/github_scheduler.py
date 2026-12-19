@@ -137,6 +137,17 @@ def installation_repositories(installation: int, app_id: int, key: str) -> list[
         revoke(token)
 
 
+def publication_repositories(repositories: list[dict], owner: str, approved_ids: set[int]) -> list[dict]:
+    """Validate policy ownership and skip installed repositories while archived."""
+    owned = [repo for repo in repositories if repo["owner"]["login"] == owner]
+    if not approved_ids.issubset({repo["id"] for repo in owned}):
+        raise SchedulerError("Approved consumers differ from the installed repositories.")
+    active = [repo for repo in owned if not repo["archived"]]
+    if not active:
+        raise SchedulerError("No active installed repositories.")
+    return active
+
+
 def checkout(repository: dict, token: str, destination: Path, revision: str | None = None) -> None:
     name = repository["full_name"]
     if not REPOSITORY.fullmatch(name) or repository["default_branch"] != "main":
