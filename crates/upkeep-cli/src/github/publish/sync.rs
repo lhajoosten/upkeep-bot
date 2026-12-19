@@ -5,7 +5,9 @@ use super::{
     text, verify_scope,
 };
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{path::PathBuf, thread, time::Duration};
+
+const READBACK_ATTEMPTS: usize = 30;
 
 #[derive(clap::Args)]
 pub(crate) struct SyncArgs {
@@ -219,6 +221,14 @@ impl MergePlan {
     }
 }
 
+fn pull_is_open(pull: &Value) -> Result<bool, Failure> {
+    match pull["state"].as_str() {
+        Some("open") => Ok(true),
+        Some("closed") => Ok(false),
+        _ => Err(invalid()),
+    }
+}
+
 struct Snapshot {
     head: String,
     open: bool,
@@ -282,11 +292,7 @@ impl SyncRunner<'_> {
         if !self.same_review(&pull) {
             return Ok(None);
         }
-        let open = match pull["state"].as_str() {
-            Some("open") => true,
-            Some("closed") => false,
-            _ => return Err(invalid()),
-        };
+        let open = pull_is_open(&pull)?;
         let head = text(&pull, "/head/sha")?;
         if !sha(head) {
             return Err(invalid());
@@ -352,7 +358,7 @@ impl SyncRunner<'_> {
     fn resume(&self, state: &mut SyncState, outcome: &str) -> Result<Value, Failure> {
         let intent = state.intent().ok_or_else(invalid)?.clone();
         let Some(snapshot) = self.snapshot()? else {
-            return Ok(deferred("review_changed"));
+            return self.resume_lagging(state, &intent, outcome);
         };
         if !snapshot.open && snapshot.head == self.prior.head {
             state.finish(self.remote, false)?;
@@ -364,6 +370,24 @@ impl SyncRunner<'_> {
         self.resume_verified(state, &intent, &snapshot, outcome)
     }
 
+    fn resume_lagging(
+        &self,
+        state: &mut SyncState,
+        intent: &SyncIntent,
+        outcome: &str,
+    ) -> Result<Value, Failure> {
+        if self.remote.reference(&self.prior.source)?.as_deref() != Some(&intent.head) {
+            return Ok(deferred("review_changed"));
+        }
+        self.verify_reserved(intent)?;
+        self.complete(state, intent, outcome)
+    }
+
+    fn verify_reserved(&self, intent: &SyncIntent) -> Result<(), Failure> {
+        let plan = MergePlan::build(self.remote, &self.prior, &intent.base)?.ok_or_else(invalid)?;
+        plan.verify(self.remote, &self.prior, intent)
+    }
+
     fn resume_verified(
         &self,
         state: &mut SyncState,
@@ -371,8 +395,7 @@ impl SyncRunner<'_> {
         snapshot: &Snapshot,
         outcome: &str,
     ) -> Result<Value, Failure> {
-        let plan = MergePlan::build(self.remote, &self.prior, &intent.base)?.ok_or_else(invalid)?;
-        plan.verify(self.remote, &self.prior, intent)?;
+        self.verify_reserved(intent)?;
         if snapshot.head != intent.head {
             if !ancestor(self.remote, &intent.base, &self.base()?)? {
                 return Ok(deferred("conflicting_base"));
@@ -388,14 +411,50 @@ impl SyncRunner<'_> {
         intent: &SyncIntent,
         outcome: &str,
     ) -> Result<Value, Failure> {
-        if self.snapshot()?.is_none_or(|pull| pull.head != intent.head) {
-            return Err(Failure::new(
-                5,
-                "GitHub synchronization requires receipt readback",
-            ));
-        }
+        self.wait_for_readback(intent)?;
         state.finish(self.remote, true)?;
         Ok(json!({"outcome":outcome,"pull_request":self.prior.id,"head":intent.head}))
+    }
+
+    fn wait_for_readback(&self, intent: &SyncIntent) -> Result<(), Failure> {
+        for attempt in 0..READBACK_ATTEMPTS {
+            if self.readback_ready(intent)? {
+                return Ok(());
+            }
+            if attempt + 1 < READBACK_ATTEMPTS {
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+        Err(Failure::new(
+            5,
+            "GitHub synchronization requires receipt readback",
+        ))
+    }
+
+    fn known_head(&self, head: &str, intent: &SyncIntent) -> bool {
+        head == self.prior.head || head == intent.head
+    }
+
+    fn readback_ready(&self, intent: &SyncIntent) -> Result<bool, Failure> {
+        let pull: Value = self
+            .remote
+            .required(&format!("/pulls/{}", self.prior.id), &[])?;
+        let head = text(&pull, "/head/sha")?;
+        // Retry only propagation of the two known heads. A foreign ref or
+        // changed PR identity is never treated as eventual consistency.
+        if !self.same_review(&pull) || !self.known_head(head, intent) {
+            return Err(invalid());
+        }
+        let closed = !pull_is_open(&pull)?;
+        let reference = self.remote.reference(&self.prior.source)?;
+        if reference
+            .as_deref()
+            .is_some_and(|head| !self.known_head(head, intent))
+        {
+            return Err(invalid());
+        }
+        Ok(head == intent.head
+            && (reference.as_deref() == Some(&intent.head) || (closed && reference.is_none())))
     }
 
     fn advance(&self, state: &SyncState, intent: &SyncIntent) -> Result<(), Failure> {
@@ -408,12 +467,7 @@ impl SyncRunner<'_> {
             &format!("/git/refs/heads/{}", self.prior.source),
             &json!({"sha":intent.head,"force":false}),
         );
-        if self.remote.reference(&self.prior.source)?.as_deref() != Some(&intent.head) {
-            return Err(Failure::new(
-                5,
-                "GitHub synchronization head did not converge",
-            ));
-        }
+        // An ambiguous response is resolved exclusively by the bounded readback.
         drop(result);
         Ok(())
     }
