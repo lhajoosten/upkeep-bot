@@ -2,6 +2,29 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.12.0
+
+### ✨ Features
+
+- publish atomic reusable workflow pin groups ([#261](https://github.com/lhajoosten/upkeep-bot/pull/261)) by [@lhajoosten](https://github.com/lhajoosten)
+- maintain compatible version-range groups ([#268](https://github.com/lhajoosten/upkeep-bot/pull/268)) by [@lhajoosten](https://github.com/lhajoosten)
+- synchronize receipt-bound proposal branches ([#269](https://github.com/lhajoosten/upkeep-bot/pull/269)) by [@lhajoosten](https://github.com/lhajoosten)
+- publish recurring dependency groups ([#270](https://github.com/lhajoosten/upkeep-bot/pull/270)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🐛 Fixes
+
+- wait for synchronization readback ([#272](https://github.com/lhajoosten/upkeep-bot/pull/272)) by [@lhajoosten](https://github.com/lhajoosten)
+- skip archived installed consumers ([#275](https://github.com/lhajoosten/upkeep-bot/pull/275)) by [@lhajoosten](https://github.com/lhajoosten)
+- disable skill linking during preparation ([#276](https://github.com/lhajoosten/upkeep-bot/pull/276)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- Update regex from 1.13.1 to 1.13.2 ([#259](https://github.com/lhajoosten/upkeep-bot/pull/259)) by [@up-keep-bot&#91;bot&#93;](https://github.com/up-keep-bot%5Bbot%5D)
+- enforce lint and configure dependency maintenance ([#260](https://github.com/lhajoosten/upkeep-bot/pull/260)) by [@lhajoosten](https://github.com/lhajoosten)
+- resolve strict lint gate violations ([#263](https://github.com/lhajoosten/upkeep-bot/pull/263)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.11.0...v0.12.0](https://github.com/lhajoosten/upkeep-bot/compare/v0.11.0...v0.12.0)
+
 ## v0.11.0
 
 ### ✨ Features
