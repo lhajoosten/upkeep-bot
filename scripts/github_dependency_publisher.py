@@ -12,6 +12,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from github_workspace_inputs import WorkspaceSelection
 from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
 from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, cache_version, validate_policy as validate_pnpm_policy
@@ -165,19 +166,36 @@ def policy_options(policy: Policy, workspace: Path) -> tuple[list[str], list[str
     return config_options, options
 
 
-def select_plan(runner: Runner, repo: dict, approved_candidate: dict | None, workspace: Path, consumer: Path,
-                config_options: list[str], options: list[str], seed_manifest: bool = False, minimum_days: int = 0) -> tuple[Path, list[dict], str | None] | None:
-    status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), "--minimum-days", str(minimum_days), *config_options, *options])
+@dataclass(frozen=True)
+class ConsumerCheckout:
+    runner: Runner
+    repo: dict
+    workspace: Path
+    consumer: Path
+
+
+@dataclass(frozen=True)
+class PlanOptions:
+    config: list[str]
+    feeds: list[str]
+    seed_manifest: bool = False
+    minimum_days: int = 0
+
+
+def select_plan(checkout: ConsumerCheckout, approved_candidate: dict | None,
+                options: PlanOptions) -> tuple[Path, list[dict], str | None] | None:
+    runner, repo, workspace, consumer = checkout.runner, checkout.repo, checkout.workspace, checkout.consumer
+    status, monitor = command_json([runner.upkeep, "monitor", "--path", str(consumer), "--target", str(repo["id"]), "--minimum-days", str(options.minimum_days), *options.config, *options.feeds])
     if status != 0 or monitor["plan"]["complete"] is not True:
         return None
     plan = workspace / "plan.json"
     write_json(plan, monitor["plan"])
-    args = [runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "10", *config_options]
+    args = [runner.upkeep, "prepare-select", "--path", str(consumer), "--plan", str(plan), "--limit", "10", *options.config]
     if approved_candidate is not None:
         approval = workspace / "approved-selection.json"
         write_json(approval, approved_candidate)
         args += ["--approved", str(approval)]
-    if seed_manifest:
+    if options.seed_manifest:
         args.append("--seed-manifest")
     _, selection = command_json(args)
     return plan, selection["candidates"], selection.get("seed_manifest")
@@ -185,9 +203,7 @@ def select_plan(runner: Runner, repo: dict, approved_candidate: dict | None, wor
 
 @dataclass(frozen=True)
 class Preparation:
-    runner: Runner
-    repo: dict
-    consumer: Path
+    checkout: ConsumerCheckout
     plan: Path
     resolver: str
     cache: Path
@@ -196,15 +212,16 @@ class Preparation:
 
     def publish(self, workspace: Path, candidate: dict) -> str:
         workspace.mkdir()
-        patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
-        args = [self.runner.upkeep, "prepare", "--path", str(self.consumer), "--plan", str(self.plan),
+        patch = workspace / "candidate.patch"
+        args = [self.checkout.runner.upkeep, "prepare", "--path", str(self.checkout.consumer), "--plan", str(self.plan),
                 "--resolver-image", self.resolver, "--resolver-cache", str(self.cache), "--delivery-report",
                 "--output", str(patch), *self.options, *selection_args(candidate)]
-        return publish_prepared(self.runner, self.repo, self.consumer, report, patch, target, args, self.reconcile_only)
+        return publish_prepared(self.checkout, workspace, args, self.reconcile_only)
 
 
-def publish_prepared(runner: Runner, repo: dict, consumer: Path, report: Path, patch: Path, target: Path,
-                     args: list[str], reconcile_only: bool) -> str:
+def publish_prepared(checkout: ConsumerCheckout, workspace: Path, args: list[str], reconcile_only: bool) -> str:
+    runner, repo, consumer = checkout.runner, checkout.repo, checkout.consumer
+    patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
     status, evidence = command_json(args)
     if status != 0:
         return "partial"
@@ -230,31 +247,31 @@ def workspace_resolver(policy: Policy, workspace: Path, project: Project | Cargo
     return pull(policy.resolver_image)
 
 
-def prepare_workspace(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
-                 reconcile_only: bool) -> str:
+def prepare_workspace(checkout: ConsumerCheckout, policy: Policy, reconcile_only: bool) -> str:
+    runner, workspace, consumer = checkout.runner, checkout.workspace, checkout.consumer
     cache_image = pull(policy.cache_image)
     cache = workspace / "cache"
     copy_cache(cache_image, cache)
     if policy.pnpm_workspace is not None:
-        project = Project.select(runner.upkeep, consumer, policy.pnpm_workspace, workspace, policy.candidate, policy.approved_manifests, cache_version(cache))
+        project = Project.select(runner.upkeep, WorkspaceSelection(consumer, policy.pnpm_workspace, workspace, policy.candidate, policy.approved_manifests), cache_version(cache))
     else:
-        project = CargoProject.select(runner.upkeep, consumer, policy.cargo_workspace, workspace, policy.candidate, policy.approved_manifests)
+        project = CargoProject.select(runner.upkeep, WorkspaceSelection(consumer, policy.cargo_workspace, workspace, policy.candidate, policy.approved_manifests))
     if project is None:
         return "capacity_deferred" if reconcile_only else "no_candidate"
     resolver = workspace_resolver(policy, workspace, project)
-    patch, report, target = (workspace / name for name in ("candidate.patch", "report.json", "target.json"))
+    patch = workspace / "candidate.patch"
     args = project.prepare_args(resolver, cache, policy.approved_base, patch)
-    return publish_prepared(runner, repo, consumer, report, patch, target, args, reconcile_only)
+    return publish_prepared(checkout, workspace, args, reconcile_only)
 
 
-def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consumer: Path,
-            reconcile_only: bool = False) -> str:
+def prepare(checkout: ConsumerCheckout, policy: Policy, reconcile_only: bool = False) -> str:
+    runner, repo, workspace, consumer = checkout.runner, checkout.repo, checkout.workspace, checkout.consumer
     if policy.pnpm_workspace is not None or policy.cargo_workspace is not None:
-        return prepare_workspace(runner, repo, policy, workspace, consumer, reconcile_only)
+        return prepare_workspace(checkout, policy, reconcile_only)
     config_options, options = policy_options(policy, workspace)
     if repo.get("private") and not approved_manifest_scope(runner, consumer, policy, config_options):
         return "feed_review_required"
-    result = select_plan(runner, repo, policy.candidate, workspace, consumer, config_options, options)
+    result = select_plan(checkout, policy.candidate, PlanOptions(config_options, options))
     if result is None:
         return "partial"
     plan, candidates, _ = result
@@ -264,7 +281,7 @@ def prepare(runner: Runner, repo: dict, policy: Policy, workspace: Path, consume
     cache_image = pull(policy.cache_image)
     cache = workspace / "cache"
     copy_cache(cache_image, cache)
-    preparation = Preparation(runner, repo, consumer, plan, resolver, cache, [*config_options, *options], reconcile_only)
+    preparation = Preparation(checkout, plan, resolver, cache, [*config_options, *options], reconcile_only)
     for index, candidate in enumerate(candidates):
         outcome = preparation.publish(workspace / f"candidate-{index}", candidate)
         if outcome not in {"closed_review", "capacity"}:
@@ -297,7 +314,7 @@ def run_consumer(runner: Runner, repo: dict, policy: Policy) -> str:
             revoke(token)
         if policy.approved_base is not None and current_revision(consumer) != policy.approved_base:
             return "policy_revision_changed"
-        return prepare(runner, repo, policy, workspace, consumer, bool(proposals))
+        return prepare(ConsumerCheckout(runner, repo, workspace, consumer), policy, bool(proposals))
 
 
 def collect_results(active: list[dict], approved: dict[int, Policy], runner: Runner) -> collections.Counter:

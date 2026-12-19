@@ -86,32 +86,34 @@ fn extract_groups(document: &toml::Table, path: &Path, report: &mut ScanReport) 
 }
 
 fn report_unsupported_sections(document: &toml::Table, path: &Path, report: &mut ScanReport) {
-    if let Some(tool) = document.get("tool").and_then(toml::Value::as_table) {
-        for name in ["poetry", "pdm", "uv"] {
-            if let Some(value) = tool.get(name) {
-                let has_dependencies = name == "poetry"
-                    || value.as_table().is_some_and(|table| {
-                        [
-                            "dev-dependencies",
-                            "sources",
-                            "dependency-groups",
-                            "override-dependencies",
-                            "constraint-dependencies",
-                        ]
-                        .iter()
-                        .any(|key| table.contains_key(*key))
-                    });
-                if has_dependencies {
-                    diagnostic(
-                        report,
-                        path,
-                        DiagnosticCode::Unsupported,
-                        &format!(
-                            "tool.{name} dependency declarations or source overrides are not supported; only PEP 621 sections are scanned"
-                        ),
-                    );
-                }
-            }
+    let Some(tool) = document.get("tool").and_then(toml::Value::as_table) else {
+        return;
+    };
+    for name in ["poetry", "pdm", "uv"] {
+        let Some(value) = tool.get(name) else {
+            continue;
+        };
+        let has_dependencies = name == "poetry"
+            || value.as_table().is_some_and(|table| {
+                [
+                    "dev-dependencies",
+                    "sources",
+                    "dependency-groups",
+                    "override-dependencies",
+                    "constraint-dependencies",
+                ]
+                .iter()
+                .any(|key| table.contains_key(*key))
+            });
+        if has_dependencies {
+            diagnostic(
+                report,
+                path,
+                DiagnosticCode::Unsupported,
+                &format!(
+                    "tool.{name} dependency declarations or source overrides are not supported; only PEP 621 sections are scanned"
+                ),
+            );
         }
     }
 }

@@ -184,7 +184,8 @@ def group_plan(cli, repo, config, catalog, expected=0):
     return plan
 
 
-def check_ungrouped(cli, repo, config, catalog, plan_path, prepare, patch):
+def check_ungrouped(cli, repo, catalog, paths, prepare):
+    config, plan_path, patch = paths
     disabled = "managers: []\nupdates: {groups: {tools: {ecosystem: python, packages: ['*']}}}"
     for settings, expected in [("", 3), ("updates: {groups: {}}", 3), (disabled, 0)]:
         config.write_text(f"version: 1\n{settings}\n")
@@ -196,14 +197,15 @@ def check_ungrouped(cli, repo, config, catalog, plan_path, prepare, patch):
         expect_blocked(prepare, repo, patch, "selected change missing")
 
 
-def check_group_matrix(cli, repo, catalog, image, cache, root):
+def check_group_matrix(cli, repo, catalog, resolver, root):
+    image, cache = resolver
     config = root / "matrix.yaml"
     plan_path = root / "matrix.json"
     patch = root / "matrix.patch"
     prepare = [cli, "prepare", "--config", config, "--plan", plan_path,
                "--update-group", "tools", "--resolver-image", image,
                "--resolver-cache", cache, "--output", patch, "--report"]
-    check_ungrouped(cli, repo, config, catalog, plan_path, prepare, patch)
+    check_ungrouped(cli, repo, catalog, (config, plan_path, patch), prepare)
     scoped = """version: 1
 managers: [python]
 updates:
@@ -300,7 +302,7 @@ def rehearse(cli, image, root, delivery_image=None):
     prepare = [cli, "prepare", "--plan", plan, "--update-group", "tools", "--resolver-image", image,
                "--resolver-cache", cache, "--output", output]
     wheel(index, "widget", "1.0.1")
-    check_group_matrix(cli, repo, catalog, image, cache, root)
+    check_group_matrix(cli, repo, catalog, (image, cache), root)
     failed = subprocess.run(prepare, cwd=repo, capture_output=True, text=True)
     assert failed.returncode == 5 and "isolated resolution failed" in failed.stderr, failed.stderr
     assert not output.exists() and not run("git", "status", "--porcelain", cwd=repo)
@@ -339,14 +341,13 @@ def rehearse(cli, image, root, delivery_image=None):
     check_group_rollout(delivery, target, repo, azure_target, branch)
     inspect_azure(delivery, target, branch, request["expected_base"], repo)
     if delivery_image:
-        from runpy import run_path
-        publish = run_path(str(Path(__file__).with_name("rehearse_azure_publish.py")))["publish"]
+        from rehearse_azure_publish import RehearsalRuntime, RehearsalDelivery, publish
         directory = root / "delivery"
         directory.mkdir()
         patch = directory / "update.patch"
         cmd = [*prepare[:-1], patch, "--delivery-report"]
         (directory / "prepared.json").write_text(run(*cmd,cwd=repo))
-        publish(delivery_image,directory,repo,azure_target,request,patch)
+        publish(RehearsalRuntime(delivery_image), directory, repo, RehearsalDelivery(azure_target, request, patch))
     target["branch"] = "release/maintenance"
     azure_target.write_text(json.dumps(target))
     assert json.loads(run(*delivery, cwd=repo))["pull_request"]["sourceRefName"] != branch

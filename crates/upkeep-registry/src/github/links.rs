@@ -36,8 +36,7 @@ impl Releases {
     pub(crate) fn lookup(
         &self,
         repository: &str,
-        package: &str,
-        version: &str,
+        (package, version): (&str, &str),
         directory: Option<&serde_json::Value>,
         alternatives: &mut Vec<Candidate>,
     ) -> Option<String> {

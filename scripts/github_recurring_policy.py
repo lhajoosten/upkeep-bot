@@ -84,6 +84,13 @@ class Repository:
             seen.add(identity)
 
 
+@dataclass(frozen=True)
+class ScopeRevision:
+    repository: Repository
+    scope: Scope
+    base: str
+
+
 def repository_policy(entry: dict) -> Repository:
     if set(entry) != {"repository_id", "allow_public_registry", "projects"} or not isinstance(entry["projects"], list):
         raise SchedulerError("Invalid recurring repository policy.")

@@ -347,14 +347,15 @@ fn path_dependencies(
     for (_, section) in sections(contents)? {
         for (alias, value) in section {
             let dependency = workspace_dependency(value, alias, root)?;
-            if let Some(path) = local_path(dependency)? {
-                let parent = if inherited(value) {
-                    workspace
-                } else {
-                    manifest.parent().ok_or(CargoError::Manifest)?
-                };
-                result.push(normalize(parent, Path::new(path))?.join("Cargo.toml"));
-            }
+            let Some(path) = local_path(dependency)? else {
+                continue;
+            };
+            let parent = if inherited(value) {
+                workspace
+            } else {
+                manifest.parent().ok_or(CargoError::Manifest)?
+            };
+            result.push(normalize(parent, Path::new(path))?.join("Cargo.toml"));
         }
     }
     Ok(result)

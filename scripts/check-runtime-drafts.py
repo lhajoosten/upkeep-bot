@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from rehearse_azure_publish import publish
+from rehearse_azure_publish import RehearsalRuntime, RehearsalDelivery, publish
 
 
 def sha(data):
@@ -185,7 +185,7 @@ def deliver(cli, root, bundle):
     assert preview["files"] == ["Dockerfile"]
     body = preview["pull_request"]["description"]
     assert all(text in body for text in ["Cleared", "Residual", "Introduced", sha(result)])
-    publish(None, bundle, repo, target, preview, patch, runtime_cli=cli)
+    publish(RehearsalRuntime(None, runtime_cli=cli), bundle, repo, RehearsalDelivery(target, preview, patch))
     return json.loads(result)
 
 

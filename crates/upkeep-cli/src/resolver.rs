@@ -159,8 +159,7 @@ fn isolated(
 
 pub(super) fn resolve(
     work: &Path,
-    cache: &Path,
-    image: &str,
+    (cache, image): (&Path, &str),
     ecosystem: Ecosystem,
     npm_config: Option<&Path>,
     python_index: Option<&str>,
@@ -359,8 +358,7 @@ fn stage_scanner_inputs(
 /// Only the regenerated lock may leave the disposable filesystem.
 pub(super) fn pnpm(
     work: &Path,
-    cache: &Path,
-    image: &str,
+    (cache, image): (&Path, &str),
     lock: &Path,
     version: &str,
     range_update: Option<(&str, &str)>,

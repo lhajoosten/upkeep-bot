@@ -1,12 +1,12 @@
 //! An operator-selected replacement of a single, already active draft.
 //! No PR creation, title/description write or change to the active-PR ledger.
-use super::{ActivePull, Failure, Remote, groups};
+use super::{Failure, PullIdentity, Remote, groups};
 use crate::azure::{Changes, Delivery, Retained, digest_bytes, pr_context};
 use serde_json::{Value, json};
 
 struct Refresh<'a> {
     remote: &'a Remote,
-    identity: ActivePull<'a>,
+    identity: PullIdentity<'a>,
     expected: &'a str,
     staging: String,
     new: &'a Delivery,
@@ -16,8 +16,7 @@ impl Remote {
     pub(in crate::azure) fn refresh(
         &self,
         bot: &str,
-        id: u64,
-        expected: &str,
+        (id, expected): (u64, &str),
         old: &Retained,
         new: &Delivery,
     ) -> Result<Value, Failure> {
@@ -25,7 +24,7 @@ impl Remote {
             return Err(Failure::new(5, "invalid expected Azure source head"));
         }
         self.assert_bot(bot)?;
-        let identity = ActivePull {
+        let identity = PullIdentity {
             id,
             source: &new.source,
             base: &new.base,
@@ -120,15 +119,7 @@ impl Refresh<'_> {
         changes: &Changes,
         head: &str,
     ) -> Result<Value, Failure> {
-        let ActivePull {
-            id,
-            bot,
-            source,
-            base,
-        } = self.identity;
-        let receipt = self
-            .remote
-            .verify_active(id, bot, base, source, report, changes)?;
+        let receipt = self.remote.verify_active(&self.identity, report, changes)?;
         if receipt["source_head"] != head {
             return Err(Failure::new(5, "Azure draft moved during verification"));
         }
@@ -139,7 +130,7 @@ impl Refresh<'_> {
     // Azure does not offer a single conditional operation covering both PR
     // metadata and refs. Never overwrite reviewer text or silently reuse it.
     fn check_ready(&self, head: &str) -> Result<(), Failure> {
-        let ActivePull {
+        let PullIdentity {
             id, source, base, ..
         } = self.identity;
         let pr: Value = self.remote.get(&format!("pullrequests/{id}"), &[])?;
@@ -195,12 +186,12 @@ impl Refresh<'_> {
     }
 
     fn verify_stage(&self, head: &str, delta: &Changes) -> Result<(), Failure> {
-        let staged = ActivePull {
+        let staged = PullIdentity {
             source: &self.staging,
             ..self.identity
         };
         self.remote
-            .staged_group(&staged, head, self.expected, self.new, delta)
+            .staged_group(&staged, (head, self.expected), self.new, delta)
     }
 
     // A legacy replacement must have the prepared base as its sole parent, including
@@ -218,25 +209,24 @@ impl Refresh<'_> {
             .reserve(&self.staging, revision, self.identity.bot)?;
         if head == *revision {
             head = self.remote.push_update(
-                &self.staging,
-                self.identity.base,
+                (&self.staging, self.identity.base),
                 revision,
                 &marker,
                 &self.new.changes,
             )?;
         }
-        let staged = ActivePull {
+        let staged = PullIdentity {
             source: &self.staging,
             ..self.identity
         };
         self.remote
-            .verify_active_commit(&staged, &head, &marker, report, &self.new.changes)?;
+            .verify_active_commit(&staged, (&head, &marker), report, &self.new.changes)?;
         Ok(head)
     }
 
     fn finish(&self, head: &str, outcome: &str) -> Result<Value, Failure> {
         let mut receipt = self.verify(&self.new.report, &self.new.changes, head)?;
-        let ActivePull {
+        let PullIdentity {
             id, source, base, ..
         } = self.identity;
         self.remote

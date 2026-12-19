@@ -119,7 +119,7 @@ class RecoveryTests(unittest.TestCase):
             with (patch.object(bundle, "verify_no_anonymous_pull", side_effect=SchedulerError("public package")),
                   patch.object(bundle, "push_image") as push):
                 with self.assertRaises(SchedulerError):
-                    bundle.publish_bundle(REPOSITORY, SCOPE, BASE, CANDIDATE, root, root / "cache")
+                    bundle.publish_bundle(policy.ScopeRevision(REPOSITORY, SCOPE, BASE), CANDIDATE, root, root / "cache")
                 push.assert_not_called()
                 self.assertFalse((root / "bundle").exists())
 
@@ -173,7 +173,7 @@ class RecoveryTests(unittest.TestCase):
             advanced = "e" * 40
             with (patch.object(publisher, "current_revision", return_value=advanced),
                   patch.object(publisher, "discover", return_value=selection.Search([CANDIDATE, second], True)),
-                  patch.object(publisher, "prepare_attempt", side_effect=lambda pub, pol, scope, base, candidate, attempt: events.append(("prepare", base, candidate["target"])) or attempt / "cache"),
+                  patch.object(publisher, "prepare_attempt", side_effect=lambda pub, revision, candidate, attempt: events.append(("prepare", revision.base, candidate["target"])) or attempt / "cache"),
                   patch.object(publisher.Publication, "preview", return_value=["verified"]),
                   patch.object(publisher, "verify_idle", return_value=None),
                   patch.object(publisher, "publish_bundle", side_effect=lambda *args: events.append("persisted")),
@@ -193,7 +193,7 @@ class RecoveryTests(unittest.TestCase):
                   patch.object(publisher, "verify_idle", return_value=None),
                   patch.object(publisher, "publish_bundle"),
                   patch.object(publisher.Publication, "publish", return_value="created") as publish):
-                self.assertEqual(publisher.publish_attempt(publication, REPOSITORY, SCOPE, BASE, CANDIDATE, root, refresh), "created")
+                self.assertEqual(publisher.publish_attempt(publication, policy.ScopeRevision(REPOSITORY, SCOPE, BASE), CANDIDATE, root, refresh), "created")
                 publish.assert_called_once_with(["verified", "--refresh-review", str(root / "refresh.json")])
                 self.assertEqual(json.loads((root / "refresh.json").read_text()), refresh.approval())
 
@@ -207,6 +207,6 @@ class RecoveryTests(unittest.TestCase):
                   patch.object(publisher, "publish_bundle", side_effect=SchedulerError("push denied")),
                   patch.object(publisher.Publication, "publish") as publish):
                 with self.assertRaises(publisher.PublicationFailure) as failure:
-                    publisher.publish_attempt(publication, REPOSITORY, SCOPE, BASE, CANDIDATE, root)
+                    publisher.publish_attempt(publication, policy.ScopeRevision(REPOSITORY, SCOPE, BASE), CANDIDATE, root)
                 self.assertEqual(failure.exception.category, "recurring_bundle")
                 publish.assert_not_called()

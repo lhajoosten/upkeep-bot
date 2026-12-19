@@ -28,7 +28,7 @@ def supported_version(version: str) -> bool:
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(self, *args, **kwargs):
         # Return the redirect response as an HTTP error so the asset path can
         # validate the exact destination before following it explicitly.
         return None

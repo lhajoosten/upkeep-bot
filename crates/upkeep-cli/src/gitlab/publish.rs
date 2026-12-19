@@ -357,18 +357,26 @@ impl Remote {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct Publication<'a> {
+    pub base: &'a str,
+    pub changes: &'a BTreeMap<PathBuf, String>,
+    pub title: &'a str,
+    pub body: &'a str,
+}
+
 pub(super) fn create(
     options: &branch_handoff::Args,
     target: &Target,
-    port: Option<u16>,
-    replay: Option<&Path>,
+    (port, replay): (Option<u16>, Option<&Path>),
     candidate: &Candidate,
-    base: &str,
-    changes: &BTreeMap<PathBuf, String>,
-    title: &str,
-    body: &str,
+    publication: Publication<'_>,
 ) -> Result<Value, Failure> {
+    let Publication {
+        base,
+        changes,
+        title,
+        body,
+    } = publication;
     let source = candidate.source.as_str();
     authorize_runner(target)?;
     let remote = verified_remote(target, port)?;
@@ -431,12 +439,10 @@ impl Draft<'_> {
 
     fn published(&self, outcome: &str, id: u64) -> Result<Value, Failure> {
         self.candidate.published(
-            "merge_request",
-            outcome,
+            ("merge_request", outcome),
             id,
             self.commit,
-            self.title,
-            self.body,
+            (self.title, self.body),
         )
     }
 
@@ -460,11 +466,9 @@ impl Draft<'_> {
         let head = remote.branch(&old.source)?.map(|b| b.commit.id);
         self.candidate.decision(
             old,
-            active,
-            head.as_deref(),
+            (active, head.as_deref()),
             "merge_request",
-            self.title,
-            self.body,
+            (self.title, self.body),
         )
     }
 

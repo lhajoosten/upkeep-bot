@@ -66,19 +66,21 @@ pub fn inventory_with_exclusions(
         root_path,
         options,
         exclusions,
-        |path| {
-            excluded_manifests.insert(path);
-            if excluded_manifests.len() > super::MAX_MANIFESTS {
-                excluded_manifests.pop_last();
-                excluded_manifests_omitted += 1;
-            }
-        },
-        |path| {
-            manifest_candidates.insert(path.to_owned());
-        },
-        |path, body| {
-            input_sha256.insert(path.to_owned(), sha256(body));
-        },
+        (
+            |path| {
+                excluded_manifests.insert(path);
+                if excluded_manifests.len() > super::MAX_MANIFESTS {
+                    excluded_manifests.pop_last();
+                    excluded_manifests_omitted += 1;
+                }
+            },
+            |path| {
+                manifest_candidates.insert(path.to_owned());
+            },
+            |path, body| {
+                input_sha256.insert(path.to_owned(), sha256(body));
+            },
+        ),
     )?;
     let mut result = Inventory {
         excluded_manifests: excluded_manifests.into_iter().collect(),

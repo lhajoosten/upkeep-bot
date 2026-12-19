@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from github_workspace_inputs import WorkspaceSelection
 import github_cargo as cargo
 import github_dependency_publisher as publisher
 import github_uv_cache as cache
@@ -37,7 +38,7 @@ class CargoPolicyTests(unittest.TestCase):
             (checkout / "crate").mkdir(parents=True)
             report = {"manifests": ["crate/Cargo.toml", "other/Cargo.toml"], "dependencies": [DEPENDENCY]}
             with patch.object(cargo, "native", return_value=json.dumps(report).encode()) as native:
-                self.assertIsNone(cargo.CargoProject.select("upkeep", checkout, "crate", root, CANDIDATE,
-                                                            ["crate/Cargo.toml"]))
+                self.assertIsNone(cargo.CargoProject.select("upkeep", WorkspaceSelection(checkout, "crate", root, CANDIDATE,
+                                                            ["crate/Cargo.toml"])))
                 self.assertEqual(native.call_count, 1)
                 self.assertIn("--preparation", native.call_args.args[0])

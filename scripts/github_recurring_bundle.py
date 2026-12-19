@@ -10,7 +10,7 @@ from pathlib import Path
 
 from github_dependency_publisher import IMAGE, docker, validate_cache
 from github_pin_publisher import SHA, stage, write_json
-from github_recurring_policy import Repository, Scope
+from github_recurring_policy import Repository, Scope, ScopeRevision
 from github_scheduler import SchedulerError
 from github_uv_cache import CACHE_REPOSITORY, push_image, verify_no_anonymous_pull
 
@@ -61,7 +61,8 @@ class Descriptor:
             raise SchedulerError("Recurring recovery report differs from the exact patch.")
 
 
-def publish_bundle(repository: Repository, scope: Scope, base: str, candidate: dict, attempt: Path, cache: Path) -> str:
+def publish_bundle(revision: ScopeRevision, candidate: dict, attempt: Path, cache: Path) -> str:
+    repository, scope, base = revision.repository, revision.scope, revision.base
     # Bootstrap is established by the original approved seed workflow. Refuse all
     # consumer data writes if its package is absent or anonymously accessible.
     with stage("recurring_cache_visibility"):

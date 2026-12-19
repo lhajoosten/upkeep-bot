@@ -421,23 +421,25 @@ fn explicit_targets(destination: &Path, parent: &Path, doc: &toml::Value) -> Res
             .into_iter()
             .flatten()
         {
-            let path = match target.get("path").and_then(toml::Value::as_str) {
-                Some(path) => path.into(),
-                None => {
-                    let name = target
-                        .get("name")
-                        .and_then(toml::Value::as_str)
-                        .ok_or_else(|| fail("missing Cargo target name"))?;
-                    if name.contains(['/', '\\']) {
-                        return Err(fail("invalid Cargo target name"));
-                    }
-                    format!("{directory}/{name}.rs")
-                }
-            };
+            let path = explicit_target_path(target, directory)?;
             stub(destination, parent, &path)?;
         }
     }
     Ok(())
+}
+
+fn explicit_target_path(target: &toml::Value, directory: &str) -> Result<String, Failure> {
+    if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
+        return Ok(path.into());
+    }
+    let name = target
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| fail("missing Cargo target name"))?;
+    if name.contains(['/', '\\']) {
+        return Err(fail("invalid Cargo target name"));
+    }
+    Ok(format!("{directory}/{name}.rs"))
 }
 
 fn stage_seed(args: StageArgs) -> Result<(), Failure> {
