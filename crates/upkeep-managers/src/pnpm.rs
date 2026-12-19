@@ -130,10 +130,15 @@ fn workspace_inputs(
 /// Verify that the explicit workspace definition is safe for offline preparation.
 /// Inventory accepts additional data-only settings that may enable side effects in pnpm.
 pub fn pnpm_preparation_workspace(text: &str) -> Result<()> {
-    if !Workspace::parse(text)?.permits_preparation() {
+    if pnpm_workspace_requires_skill_control(text)? {
         return Err(PnpmError::Workspace);
     }
     Ok(())
+}
+
+/// Validate the strict workspace shape and report whether preparation must disable skill linking.
+pub fn pnpm_workspace_requires_skill_control(text: &str) -> Result<bool> {
+    Ok(Workspace::parse(text)?.requires_skill_control())
 }
 
 /// Ensure every locked package has a canonical public-registry identity and integrity.

@@ -18,7 +18,7 @@ mod npm;
 mod pnpm;
 pub use pnpm::{
     PnpmDependency, PnpmError, PnpmInventory, pnpm_inventory, pnpm_preparation_lock,
-    pnpm_preparation_workspace,
+    pnpm_preparation_workspace, pnpm_workspace_requires_skill_control,
 };
 mod python;
 mod python_groups;

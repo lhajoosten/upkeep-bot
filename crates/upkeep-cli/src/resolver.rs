@@ -364,6 +364,9 @@ pub(super) fn pnpm(
     range_update: Option<(&str, &[String])>,
 ) -> Result<(), Failure> {
     let mut create = isolated(work, image, true, WORKSPACE_LIMITS)?;
+    if crate::pnpm::supports_skill_control(version) {
+        create.args(["--env", "PNPM_CONFIG_SKILLS_DIRS=[]"]);
+    }
     create.args([
         "--mount",
         &mount(cache, "/seed", true)?,

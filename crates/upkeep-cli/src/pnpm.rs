@@ -43,27 +43,41 @@ fn load(path: &Path) -> Result<upkeep_managers::PnpmInventory, Failure> {
     upkeep_managers::pnpm_inventory(path).map_err(|error| Failure::new(4, error.to_string()))
 }
 
-pub(super) fn inventory(path: &Path, preparation: bool) -> Result<(), Failure> {
-    let report = load(path)?;
-    if preparation {
-        workspace::check_preparation(path, &report)?;
+#[derive(clap::Args)]
+pub(super) struct Inventory {
+    /// Directory containing pnpm-workspace.yaml and pnpm-lock.yaml.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Validate registry and toolchain inputs for preparation.
+    #[arg(long)]
+    preparation: bool,
+    /// Exact selected resolver version for preparation validation.
+    #[arg(long, requires = "preparation")]
+    resolver_version: Option<String>,
+    /// Return configured group membership instead of inventory.
+    #[arg(long, conflicts_with = "preparation")]
+    groups: bool,
+    /// Workspace directory relative to the repository when listing groups.
+    #[arg(long, default_value = ".", requires = "groups")]
+    workspace: PathBuf,
+}
+
+pub(super) fn inventory_or_groups(args: Inventory, config: Option<&Path>) -> Result<(), Failure> {
+    if args.groups {
+        return groups(&args.path, &args.workspace, config);
+    }
+    let report = load(&args.path)?;
+    if args.preparation {
+        workspace::check_preparation(&args.path, &report, args.resolver_version.as_deref())?;
     }
     serde_json::to_writer_pretty(io::stdout().lock(), &report)
         .map_err(|_| Failure::new(5, "cannot write pnpm inventory"))
 }
 
-pub(super) fn inventory_or_groups(
-    path: &Path,
-    preparation: bool,
-    list_groups: bool,
-    workspace: &Path,
-    config: Option<&Path>,
-) -> Result<(), Failure> {
-    if list_groups {
-        groups(path, workspace, config)
-    } else {
-        inventory(path, preparation)
-    }
+/// pnpm 12.30 introduced a runner-controlled override for all skill directories.
+pub(super) fn supports_skill_control(version: &str) -> bool {
+    node_semver::Version::parse(version)
+        .is_ok_and(|parsed| parsed.major > 12 || (parsed.major == 12 && parsed.minor >= 30))
 }
 
 pub(super) fn groups(

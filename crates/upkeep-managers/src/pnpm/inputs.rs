@@ -120,9 +120,9 @@ impl Workspace {
         Ok(workspace)
     }
 
-    pub fn permits_preparation(&self) -> bool {
-        // Skill linking can modify arbitrary workspace directories independently of scripts.
-        self.permissions.is_none() && self.skills.is_none()
+    pub fn requires_skill_control(&self) -> bool {
+        // Approved skills may be linked independently of lifecycle scripts.
+        self.permissions.is_some() || self.skills.is_some()
     }
 
     pub fn discover(&self, root: PathBuf, directory: &Dir) -> Result<Vec<String>> {
