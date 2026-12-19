@@ -34,7 +34,7 @@ pub(super) struct Edit {
     /// Caller-defined name for a same-version dependency group.
     #[arg(long, conflicts_with = "lockfile_only", requires = "with_package")]
     update_group: Option<String>,
-    /// Additional exact direct package in the same importer and dependency section.
+    /// Additional direct package at the same locked version in the importer and section.
     #[arg(long, requires = "update_group")]
     with_package: Vec<String>,
 }
@@ -156,9 +156,8 @@ fn select_updates<'a>(
     report: &'a upkeep_managers::PnpmInventory,
     args: &Edit,
 ) -> Result<Vec<&'a upkeep_managers::PnpmDependency>, Failure> {
-    let dep = select(report, args)?;
     if args.update_group.is_none() {
-        return Ok(vec![dep]);
+        return Ok(vec![select(report, args)?]);
     }
     let mut names = std::collections::BTreeSet::from([args.package.as_str()]);
     for name in &args.with_package {
@@ -193,13 +192,15 @@ fn group_member<'a>(
     if matches.next().is_some()
         || dep.catalog.is_some()
         || dep.workspace.is_some()
-        || dep.constraint != args.from
         || dep.version != args.from
     {
         return Err(Failure::new(
             5,
-            "pnpm group requires matching exact direct pins",
+            "pnpm group requires matching locked direct registry versions",
         ));
+    }
+    if dep.constraint != dep.version {
+        validate_range(dep, args)?;
     }
     Ok(dep)
 }
@@ -249,11 +250,8 @@ fn changed_owner<'a>(
     if report.input_sha256.get(file) != Some(&digest_bytes(source.as_bytes())) {
         return Err(Failure::new(5, "workspace changed during preparation"));
     }
-    if args.lockfile_only {
-        return Ok((file, source));
-    }
     let mut updated = source;
-    for dep in selected {
+    for dep in selected.iter().filter(|dep| dep.constraint == dep.version) {
         updated = edit_pin(args, dep, &updated)?;
     }
     Ok((file, updated))

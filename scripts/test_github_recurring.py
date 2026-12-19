@@ -53,12 +53,14 @@ class RecurringPolicyTests(unittest.TestCase):
                 return False
             def versions(self, name, baseline):
                 return ["19.3.2", "19.3.1"] if name == "first" else ["19.3.1"]
-        result = selection.grouped_candidate("runtime", members, [first, second], Metadata())
+        def compatible(_dep, versions, _group):
+            return versions[0] if versions else None
+        result = selection.grouped_candidate("runtime", members, [first, second], Metadata(), compatible)
         self.assertEqual(result, {"kind": "pnpm_group", "manifest": "package.json", "group": "dependencies", "package": "first", "target": "19.3.1", "update_group": "runtime", "packages": ["first", "second"]})
         incomplete = Metadata()
-        self.assertIsNone(selection.grouped_candidate("runtime", members, [first], incomplete))
+        self.assertIsNone(selection.grouped_candidate("runtime", members, [first], incomplete, compatible))
         self.assertFalse(incomplete.complete)
-        self.assertIsNone(selection.grouped_candidate("runtime", members, [first, {**second, "constraint": "^19.2.0"}], Metadata()))
+        self.assertEqual(selection.grouped_candidate("runtime", members, [first, {**second, "constraint": "^19.2.0"}], Metadata(), compatible), result)
         scope = policy.Scope("pnpm", SCOPE.resolver_image, ["package.json"], "")
         self.assertEqual(scope.seed_policy(REPOSITORY, BASE, result)["candidate"], result)
         from github_uv_cache import approved_policy
@@ -67,6 +69,20 @@ class RecurringPolicyTests(unittest.TestCase):
                  "pnpm_workspace": "", "approved_manifests": ["package.json"], "allow_public_registry": True}
         self.assertEqual(approved_policy(json.dumps(cache))["candidate"], result)
         Policy(cache_image="ghcr.io/lhajoosten/cache@sha256:" + "b" * 64, **cache).validate()
+
+    def test_group_target_validates_every_range_and_tries_next_common_version(self):
+        scope = policy.Scope("pnpm", SCOPE.resolver_image, ["frontend/package.json"], "frontend")
+        dep = {"name": "first", "manifest": "frontend/package.json", "group": "dependencies",
+               "version": "19.2.0", "constraint": "^19.2.0"}
+        with patch.object(selection, "native", side_effect=[SchedulerError("incompatible"), b"{}"]) as native:
+            target = selection.compatible_pnpm_target(("upkeep", Path("/checkout")), scope, dep,
+                                                       ["19.4.0", "19.3.1"], ("runtime", ("first", "second")))
+        self.assertEqual(target, "19.3.1")
+        first, second = [call.args[0] for call in native.call_args_list]
+        self.assertIn("19.4.0", first)
+        self.assertIn("19.3.1", second)
+        self.assertEqual(second[-4:], ["--update-group", "runtime", "--with-package", "second"])
+        self.assertNotIn("--lockfile-only", second)
 
     def test_workspace_scope_mismatch_precedes_metadata(self):
         runner = publisher.Runner(8, 9, 7, "secret", "upkeep")

@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import partial
+from typing import Callable
 from pathlib import Path
 
 from github_cargo import group as cargo_group
 from github_dependency_publisher import ConsumerCheckout, PlanOptions, select_plan
 from github_pin_publisher import Runner
-from github_pnpm import configured_groups, group_members, matching_group_pins, member_identity
+from github_pnpm import configured_groups, edit_args, group_members, matching_group_members, member_identity
 from github_recurring_policy import MINIMUM_DAYS, Scope
 from github_scheduler import SchedulerError
 from github_uv_cache import manifest_path, project_config, project_directory, validate_inputs
@@ -115,16 +117,18 @@ class MetadataCache:
         return compatible_versions(self.values[name], baseline)
 
 
-def compatible_pnpm_target(cli: str, checkout: Path, scope: Scope, dep: dict, versions: list[str]) -> str | None:
-    if dep["constraint"] == dep["version"]:
+def compatible_pnpm_target(workspace: tuple[str, Path], scope: Scope, dep: dict, versions: list[str],
+                           group: tuple[str, tuple[str, ...]] | None = None) -> str | None:
+    if group is None and dep["constraint"] == dep["version"]:
         return versions[0] if versions else None
-    workspace = relative(scope.workspace, root_allowed=True)
-    project = checkout.joinpath(*workspace.parts)
-    manifest = relative(dep["manifest"]).relative_to(workspace).as_posix()
+    cli, checkout = workspace
+    prefix = relative(scope.workspace, root_allowed=True)
+    project = checkout.joinpath(*prefix.parts)
+    owner = {**dep, "manifest": relative(dep["manifest"]).relative_to(prefix).as_posix()}
     for target in versions:
         try:
-            native([cli, "pnpm-edit", "--path", str(project), "--manifest", manifest, "--group", dep["group"],
-                    "--package", dep["name"], "--from", dep["version"], "--to", target, "--lockfile-only"], 1024 * 1024)
+            args = edit_args(owner, target, *group) if group else edit_args(owner, target)
+            native([cli, "pnpm-edit", "--path", str(project), *args], 1024 * 1024)
         except SchedulerError:
             continue
         return target
@@ -135,7 +139,7 @@ def workspace_candidate(cli: str, scope: Scope, checkout: Path, dep: dict, versi
     if not versions:
         return None
     if scope.ecosystem == "pnpm":
-        target = compatible_pnpm_target(cli, checkout, scope, dep, versions)
+        target = compatible_pnpm_target((cli, checkout), scope, dep, versions)
         group = dep["group"]
     else:
         target, group = versions[0], cargo_group(dep)
@@ -145,21 +149,23 @@ def workspace_candidate(cli: str, scope: Scope, checkout: Path, dep: dict, versi
             "package": dep["name"], "target": target}
 
 
-def grouped_candidate(name: str, members: list[dict], dependencies: list[dict], metadata: MetadataCache) -> dict | None:
+def grouped_candidate(name: str, members: list[dict], dependencies: list[dict], metadata: MetadataCache,
+                      compatible: Callable[[dict, list[str], tuple[str, tuple[str, ...]]], str | None]) -> dict | None:
     selected = group_members(dependencies, members)
-    if not matching_group_pins(selected, len(members)):
+    if not matching_group_members(selected, len(members)):
         metadata.complete = False
         return None
     packages = sorted(dep["name"] for dep in selected)
     if len(set(packages)) != len(packages):
         metadata.complete = False
         return None
-    first = selected[0]
+    first = next(dep for dep in selected if dep["name"] == packages[0])
     versions = common_versions(metadata, packages, first["version"])
-    if not versions:
+    target = compatible(first, versions, (name, tuple(packages))) if versions else None
+    if target is None:
         return None
     return {"kind": "pnpm_group", "manifest": first["manifest"], "group": first["group"],
-            "package": packages[0], "target": versions[0], "update_group": name, "packages": packages}
+            "package": packages[0], "target": target, "update_group": name, "packages": packages}
 
 
 def common_versions(metadata: MetadataCache, packages: list[str], baseline: str) -> list[str]:
@@ -173,10 +179,11 @@ def common_versions(metadata: MetadataCache, packages: list[str], baseline: str)
     return [version for version in first if all(version in other for other in others)]
 
 
-def configured_candidates(groups: dict, dependencies: list[dict], metadata: MetadataCache) -> list[dict]:
+def configured_candidates(groups: dict, dependencies: list[dict], metadata: MetadataCache,
+                          compatible: Callable[[dict, list[str], tuple[str, tuple[str, ...]]], str | None]) -> list[dict]:
     candidates = []
     for name, members in sorted(groups.items()):
-        candidate = grouped_candidate(name, members, dependencies, metadata)
+        candidate = grouped_candidate(name, members, dependencies, metadata, compatible)
         if candidate is not None:
             candidates.append(candidate)
         if len(candidates) >= MAX_CANDIDATES:
@@ -191,7 +198,8 @@ def workspace_candidates(runner: Runner, scope: Scope, checkout: Path, workspace
     lookup = npm_lookup_args(runner.upkeep, checkout, workspace) if scope.ecosystem == "pnpm" else [runner.upkeep, "inspect", "crates-io", "--minimum-days", str(MINIMUM_DAYS)]
     metadata = MetadataCache(lookup)
     groups = configured_groups(runner.upkeep, checkout, scope.workspace) if scope.ecosystem == "pnpm" else {}
-    candidates = configured_candidates(groups, report["dependencies"], metadata)
+    compatible = partial(compatible_pnpm_target, (runner.upkeep, checkout), scope)
+    candidates = configured_candidates(groups, report["dependencies"], metadata, compatible)
     grouped = [member for members in groups.values() for member in members]
     declarations = [dep for dep in workspace_declarations(report, scope.ecosystem) if member_identity(dep) not in grouped]
     return individual_candidates((runner.upkeep, checkout), scope, metadata, candidates, declarations)

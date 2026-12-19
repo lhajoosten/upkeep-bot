@@ -222,12 +222,11 @@ def seed_pnpm(resolver: str, project: Project, root: Path, cache: Path) -> None:
     # Verify both committed and updated locks online. Pnpm retains native
     # content-hash and policy-bound verification evidence for offline replay.
     run_seed(args + ["install", "--lockfile-only", "--frozen-lockfile", *options])
-    if project.lock_only:
+    project.apply_edit(root)
+    if project.range_selectors:
         directory = Path(project.dependency["manifest"]).parent.as_posix()
-        selector = f'{project.dependency["name"]}@{project.target}'
-        run_seed(args + ["--dir", f"/project/{directory}", "update", "--no-save", "--lockfile-only", *options, "--", selector])
+        run_seed(args + ["--dir", f"/project/{directory}", "update", "--no-save", "--lockfile-only", *options, "--", *project.range_selectors])
     else:
-        project.apply_edit(root)
         run_seed(args + ["install", "--lockfile-only", "--no-frozen-lockfile", *options])
     # Revalidate every resolved origin before materializing package bytes.
     run_seed([project.cli, "pnpm-inventory", "--path", str(root), "--preparation"])
