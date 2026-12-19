@@ -105,10 +105,18 @@ enum DeliveryCommand {
     AzureRun(azure::RunArgs),
     /// Prepare a bounded fixed Azure run from a trusted plan.
     AzurePrepareRun(prepare::RunArgs),
+    #[command(flatten)]
+    Git(GitDeliveryCommand),
+}
+
+#[derive(Subcommand)]
+enum GitDeliveryCommand {
     /// Preview and optionally inspect GitHub delivery for a verified patch.
     GithubPreview(github::Args),
     /// Create a verified GitHub draft pull request.
     GithubPublish(github::Args),
+    /// Synchronize a receipt-bound GitHub proposal with its current protected base.
+    GithubSync(github::SyncArgs),
     /// Preview and optionally inspect GitLab.com delivery for a verified patch.
     GitlabPreview(gitlab::Args),
     /// Publish a verified GitLab.com draft merge request.
@@ -258,10 +266,17 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
         DeliveryCommand::AzureRefresh(args) => azure::refresh(args),
         DeliveryCommand::AzureRun(args) => azure::run_once(args),
         DeliveryCommand::AzurePrepareRun(args) => prepare::prepare_run(args, config),
-        DeliveryCommand::GithubPreview(args) => github::run(args, false),
-        DeliveryCommand::GithubPublish(args) => github::run(args, true),
-        DeliveryCommand::GitlabPreview(args) => gitlab::run(args, false),
-        DeliveryCommand::GitlabPublish(args) => gitlab::run(args, true),
+        DeliveryCommand::Git(command) => run_git_delivery(command),
+    }
+}
+
+fn run_git_delivery(command: GitDeliveryCommand) -> Result<(), Failure> {
+    match command {
+        GitDeliveryCommand::GithubPreview(args) => github::run(args, false),
+        GitDeliveryCommand::GithubPublish(args) => github::run(args, true),
+        GitDeliveryCommand::GithubSync(args) => github::synchronize(args),
+        GitDeliveryCommand::GitlabPreview(args) => gitlab::run(args, false),
+        GitDeliveryCommand::GitlabPublish(args) => gitlab::run(args, true),
     }
 }
 

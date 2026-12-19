@@ -144,6 +144,7 @@ fn pending(candidate: &Candidate) -> Document {
                         .unwrap_or_else(|e| panic!("{}", e.message)),
                 ),
                 prior: None,
+                sync: None,
             },
         )]),
     }
@@ -223,6 +224,7 @@ fn reserves_before_publication_and_persists_verified_review_as_fast_forward() {
             candidate.scope().into(),
             Entry {
                 pending: None,
+                sync: None,
                 prior: Some(serde_json::from_value(review["review"].clone()).unwrap()),
             },
         )]),
@@ -432,6 +434,360 @@ fn stale_review_needs_exact_approval_or_reserved_intent() {
         let (remote, server) = serve(exchanges);
         let result = draft.prior_decision(&remote, &BTreeMap::new());
         assert_eq!(matches!(result, Ok(None)), allowed);
+        server.join().unwrap();
+    }
+}
+
+mod synchronization {
+    use super::*;
+    use crate::github::Target;
+    use crate::github::publish::sync::synchronize;
+
+    const OLD_BASE: &str = "0000000000000000000000000000000000000001";
+    const OLD_HEAD: &str = "0000000000000000000000000000000000000002";
+    const NEW_BASE: &str = "0000000000000000000000000000000000000003";
+    const NEW_HEAD: &str = "0000000000000000000000000000000000000004";
+    const OLD_TREE: &str = "0000000000000000000000000000000000000005";
+    const REVIEW_TREE: &str = "0000000000000000000000000000000000000006";
+    const BASE_TREE: &str = "0000000000000000000000000000000000000007";
+    const MERGED_TREE: &str = "0000000000000000000000000000000000000008";
+    const INITIAL_STATE: &str = "0000000000000000000000000000000000000009";
+    const RESERVED_STATE: &str = "0000000000000000000000000000000000000010";
+    const FINAL_STATE: &str = "0000000000000000000000000000000000000011";
+    const STATE_TREE: &str = "0000000000000000000000000000000000000012";
+    const RESERVE_TREE: &str = "0000000000000000000000000000000000000013";
+    const FINAL_TREE: &str = "0000000000000000000000000000000000000014";
+    const ORIGINAL_BLOB: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const REVIEWED_BLOB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const ORIGINAL_LOCK: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    const REVIEWED_LOCK: &str = "dddddddddddddddddddddddddddddddddddddddd";
+    const MAIN_BLOB: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+    struct Fixture {
+        candidate: Candidate,
+        review: Review,
+        target: Target,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Phase {
+        Initial,
+        Reserved,
+        Completed,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let candidate = candidate();
+            let output = candidate
+                .published(("pull_request", "created"), 42, OLD_HEAD, (TITLE, BODY))
+                .unwrap_or_else(|e| panic!("{}", e.message));
+            Self {
+                candidate,
+                review: serde_json::from_value(output["review"].clone()).unwrap(),
+                target: serde_json::from_value(json!({"owner":"example","repository":"repo","repository_id":7,"bot_id":11,"branch":"main"})).unwrap(),
+            }
+        }
+
+        fn document(&self, phase: Phase) -> Document {
+            let mut review = self.review.clone();
+            if matches!(phase, Phase::Completed) {
+                review.head = NEW_HEAD.into();
+                review.synchronized_base = Some(NEW_BASE.into());
+            }
+            let sync = matches!(phase, Phase::Reserved).then(|| SyncIntent {
+                base: NEW_BASE.into(),
+                head: NEW_HEAD.into(),
+            });
+            Document {
+                version: 1,
+                entries: BTreeMap::from([(
+                    self.candidate.scope().into(),
+                    Entry {
+                        prior: Some(review),
+                        pending: None,
+                        sync,
+                    },
+                )]),
+            }
+        }
+
+        fn read(&self, phase: Phase) -> Vec<Exchange> {
+            let (head, tree) = match phase {
+                Phase::Initial => (INITIAL_STATE, STATE_TREE),
+                Phase::Reserved => (RESERVED_STATE, RESERVE_TREE),
+                Phase::Completed => (FINAL_STATE, FINAL_TREE),
+            };
+            let mut steps = read_steps(&self.document(phase), head, tree);
+            steps.swap(0, 1);
+            steps.extend([
+                get("", json!({"id":7,"default_branch":"main"})),
+                get("/branches/main", json!({"name":"main","protected":true})),
+                get(
+                    &format!("/rules/branches/{}", self.review.source.replace('/', "%2F")),
+                    json!([{"type":"creation"},{"type":"update"},{"type":"non_fast_forward"}]),
+                ),
+            ]);
+            steps
+        }
+
+        fn snapshot(&self, head: &str, open: bool) -> Vec<Exchange> {
+            vec![
+                get(
+                    "/pulls/42",
+                    json!({"number":42,"draft":false,"state":if open {"open"}else{"closed"},"user":{"id":11},"title":TITLE,"body":BODY,
+                "head":{"ref":self.review.source,"sha":head,"repo":{"id":7}},"base":{"ref":"main","sha":OLD_BASE,"repo":{"id":7}}}),
+                ),
+                get(
+                    &format!("/git/ref/heads/{}", self.review.source),
+                    json!({"ref":format!("refs/heads/{}",self.review.source),"object":{"sha":head}}),
+                ),
+            ]
+        }
+    }
+
+    fn commit(head: &str, tree: &str, parents: &[&str]) -> Exchange {
+        get(
+            &format!("/git/commits/{head}"),
+            json!({"sha":head,"tree":{"sha":tree},"parents":parents.iter().map(|id|json!({"sha":id})).collect::<Vec<_>>()}),
+        )
+    }
+
+    fn blob(path: &str, id: &str) -> Value {
+        json!({"path":path,"mode":"100644","type":"blob","sha":id})
+    }
+
+    fn tree(id: &str, rows: Vec<Value>) -> Exchange {
+        get(
+            &format!("/git/trees/{id}?recursive=1"),
+            json!({"sha":id,"truncated":false,"tree":rows}),
+        )
+    }
+
+    fn main_ref() -> Exchange {
+        get(
+            "/git/ref/heads/main",
+            json!({"ref":"refs/heads/main","object":{"sha":NEW_BASE}}),
+        )
+    }
+
+    fn merge_tree() -> Vec<Value> {
+        vec![
+            blob("package.json", REVIEWED_BLOB),
+            blob("package-lock.json", REVIEWED_LOCK),
+            blob("README.md", MAIN_BLOB),
+        ]
+    }
+
+    fn plan_steps(overlap: bool) -> Vec<Exchange> {
+        vec![
+            commit(OLD_HEAD, REVIEW_TREE, &[OLD_BASE]),
+            get(
+                &format!("/compare/{OLD_BASE}...{NEW_BASE}"),
+                json!({"status":"ahead","base_commit":{"sha":OLD_BASE},"merge_base_commit":{"sha":OLD_BASE}}),
+            ),
+            commit(OLD_BASE, OLD_TREE, &[]),
+            tree(
+                OLD_TREE,
+                vec![
+                    blob("package.json", ORIGINAL_BLOB),
+                    blob("package-lock.json", ORIGINAL_LOCK),
+                ],
+            ),
+            tree(
+                REVIEW_TREE,
+                vec![
+                    blob("package.json", REVIEWED_BLOB),
+                    blob("package-lock.json", REVIEWED_LOCK),
+                ],
+            ),
+            commit(NEW_BASE, BASE_TREE, &[OLD_BASE]),
+            tree(
+                BASE_TREE,
+                vec![
+                    blob(
+                        "package.json",
+                        if overlap { MAIN_BLOB } else { ORIGINAL_BLOB },
+                    ),
+                    blob("package-lock.json", ORIGINAL_LOCK),
+                    blob("README.md", MAIN_BLOB),
+                ],
+            ),
+        ]
+    }
+
+    fn verified_sync_commit() -> Vec<Exchange> {
+        vec![
+            commit(NEW_HEAD, MERGED_TREE, &[OLD_HEAD, NEW_BASE]),
+            tree(MERGED_TREE, merge_tree()),
+        ]
+    }
+
+    fn prepare_commit() -> Vec<Exchange> {
+        let mut steps = vec![
+            write(
+                "POST",
+                "/git/trees",
+                json!({"base_tree":BASE_TREE,"tree":[blob("package-lock.json",REVIEWED_LOCK),blob("package.json",REVIEWED_BLOB)]}),
+                json!({"sha":MERGED_TREE}),
+            ),
+            tree(MERGED_TREE, merge_tree()),
+            write(
+                "POST",
+                "/git/commits",
+                json!({"message":"chore(upkeep): synchronize proposal with base","tree":MERGED_TREE,"parents":[OLD_HEAD,NEW_BASE]}),
+                json!({"sha":NEW_HEAD}),
+            ),
+        ];
+        steps.extend(verified_sync_commit());
+        steps
+    }
+
+    fn start(fixture: &Fixture, overlap: bool) -> Vec<Exchange> {
+        let mut steps = fixture.read(Phase::Initial);
+        steps.extend(fixture.snapshot(OLD_HEAD, true));
+        steps.extend([main_ref(), commit(OLD_HEAD, REVIEW_TREE, &[OLD_BASE])]);
+        steps.extend(plan_steps(overlap));
+        steps
+    }
+
+    #[test]
+    fn ready_review_synchronizes_exact_blobs_after_reservation_and_replay_is_current() {
+        let fixture = Fixture::new();
+        let mut steps = start(&fixture, false);
+        steps.extend(prepare_commit());
+        steps.push(main_ref());
+        steps.extend(fixture.snapshot(OLD_HEAD, true));
+        steps.extend(state_write(
+            &fixture.document(Phase::Reserved),
+            Some(INITIAL_STATE),
+            RESERVE_TREE,
+            RESERVED_STATE,
+        ));
+        steps.extend(fixture.snapshot(OLD_HEAD, true));
+        steps.extend(plan_steps(false));
+        steps.extend(verified_sync_commit());
+        steps.extend([main_ref(), reference(RESERVED_STATE)]);
+        steps.extend(fixture.snapshot(OLD_HEAD, true));
+        let mut ambiguous = write(
+            "PATCH",
+            &format!("/git/refs/heads/{}", fixture.review.source),
+            json!({"sha":NEW_HEAD,"force":false}),
+            json!({}),
+        );
+        ambiguous.status = "503 Service Unavailable";
+        steps.push(ambiguous);
+        steps.push(get(
+            &format!("/git/ref/heads/{}", fixture.review.source),
+            json!({"ref":format!("refs/heads/{}",fixture.review.source),"object":{"sha":NEW_HEAD}}),
+        ));
+        steps.extend(fixture.snapshot(NEW_HEAD, true));
+        steps.extend(state_write(
+            &fixture.document(Phase::Completed),
+            Some(RESERVED_STATE),
+            FINAL_TREE,
+            FINAL_STATE,
+        ));
+        let (remote, server) = serve(steps);
+        assert_eq!(
+            synchronize(&remote, &fixture.target, Some(42))
+                .unwrap_or_else(|e| panic!("{}", e.message))["outcome"],
+            "synchronized"
+        );
+        server.join().unwrap();
+        let mut steps = fixture.read(Phase::Completed);
+        steps.extend(fixture.snapshot(NEW_HEAD, true));
+        steps.extend([
+            main_ref(),
+            commit(NEW_HEAD, MERGED_TREE, &[OLD_HEAD, NEW_BASE]),
+        ]);
+        let (remote, server) = serve(steps);
+        assert_eq!(
+            synchronize(&remote, &fixture.target, Some(42))
+                .unwrap_or_else(|e| panic!("{}", e.message))["outcome"],
+            "current"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn interrupted_ref_write_reconciles_exact_commit_without_advancing_it_again() {
+        let fixture = Fixture::new();
+        let mut steps = fixture.read(Phase::Reserved);
+        steps.extend(fixture.snapshot(NEW_HEAD, true));
+        steps.extend(plan_steps(false));
+        steps.extend(verified_sync_commit());
+        steps.extend(fixture.snapshot(NEW_HEAD, true));
+        steps.extend(state_write(
+            &fixture.document(Phase::Completed),
+            Some(RESERVED_STATE),
+            FINAL_TREE,
+            FINAL_STATE,
+        ));
+        let (remote, server) = serve(steps);
+        assert_eq!(
+            synchronize(&remote, &fixture.target, None).unwrap_or_else(|e| panic!("{}", e.message))
+                ["outcome"],
+            "reconciled"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn changed_main_blob_defers_before_any_object_or_receipt_write() {
+        let fixture = Fixture::new();
+        let (remote, server) = serve(start(&fixture, true));
+        assert_eq!(
+            synchronize(&remote, &fixture.target, Some(42))
+                .unwrap_or_else(|e| panic!("{}", e.message)),
+            json!({"outcome":"deferred","reason":"conflicting_base"})
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn closed_review_cancels_unapplied_synchronization_receipt() {
+        let fixture = Fixture::new();
+        let mut steps = fixture.read(Phase::Reserved);
+        steps.extend(fixture.snapshot(OLD_HEAD, false));
+        steps.extend(state_write(
+            &fixture.document(Phase::Initial),
+            Some(RESERVED_STATE),
+            FINAL_TREE,
+            FINAL_STATE,
+        ));
+        let (remote, server) = serve(steps);
+        assert_eq!(
+            synchronize(&remote, &fixture.target, None).unwrap_or_else(|e| panic!("{}", e.message))
+                ["reason"],
+            "closed_review"
+        );
+        server.join().unwrap();
+    }
+    #[test]
+    fn altered_review_and_pending_publication_block_synchronization() {
+        let fixture = Fixture::new();
+        let mut steps = fixture.read(Phase::Initial);
+        let mut snapshot = fixture.snapshot(OLD_HEAD, true);
+        let mut pull: Value = serde_json::from_str(&snapshot[0].response).unwrap();
+        pull["title"] = json!("human edit");
+        snapshot[0].response = pull.to_string();
+        steps.push(snapshot.remove(0));
+        let (remote, server) = serve(steps);
+        assert_eq!(
+            synchronize(&remote, &fixture.target, Some(42))
+                .unwrap_or_else(|e| panic!("{}", e.message))["reason"],
+            "review_changed"
+        );
+        server.join().unwrap();
+        let mut steps = read_steps(&pending(&fixture.candidate), INITIAL_STATE, STATE_TREE);
+        steps.swap(0, 1);
+        let (remote, server) = serve(steps);
+        assert_eq!(
+            synchronize(&remote, &fixture.target, Some(42))
+                .unwrap_or_else(|e| panic!("{}", e.message))["reason"],
+            "publication_pending"
+        );
         server.join().unwrap();
     }
 }

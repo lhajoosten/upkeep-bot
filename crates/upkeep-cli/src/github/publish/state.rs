@@ -17,6 +17,32 @@ const MAX_ENTRIES: usize = 1024;
 struct Entry {
     prior: Option<Review>,
     pending: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sync: Option<SyncIntent>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SyncIntent {
+    pub base: String,
+    pub head: String,
+}
+
+impl Entry {
+    fn validate_sync(&self) -> Result<(), Failure> {
+        if let Some(intent) = &self.sync {
+            let prior = self.prior.as_ref().ok_or_else(invalid)?;
+            if self.pending.is_some()
+                || !sha(&intent.base)
+                || !sha(&intent.head)
+                || intent.head == prior.head
+                || intent.head == intent.base
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -55,6 +81,7 @@ impl Document {
             {
                 return Err(invalid());
             }
+            entry.validate_sync()?;
             if let Some(review) = &entry.prior {
                 review.validate(scope)?;
             }
@@ -102,6 +129,12 @@ impl State {
             Some(commit) => read_document(remote, commit)?,
             None => Document::default(),
         };
+        if document.entries.values().any(|entry| entry.sync.is_some()) {
+            return Err(Failure::new(
+                5,
+                "GitHub synchronization is interrupted; reconcile it first",
+            ));
+        }
         let state = Self {
             head,
             document,
@@ -176,24 +209,155 @@ impl State {
             Entry {
                 prior: Some(review),
                 pending: None,
+                sync: None,
             },
         );
         self.persist(remote)
     }
 
     fn persist(&mut self, remote: &Remote) -> Result<(), Failure> {
-        if remote.reference(BRANCH)? != self.head {
-            return Err(Failure::new(
-                5,
-                "GitHub publication state moved; retry from current state",
-            ));
+        persist_snapshot(remote, &mut self.head, &self.document)
+    }
+}
+
+fn check_snapshot(remote: &Remote, head: &Option<String>) -> Result<(), Failure> {
+    if &remote.reference(BRANCH)? != head {
+        return Err(Failure::new(
+            5,
+            "GitHub publication state moved; retry from current state",
+        ));
+    }
+    Ok(())
+}
+
+fn persist_snapshot(
+    remote: &Remote,
+    head: &mut Option<String>,
+    document: &Document,
+) -> Result<(), Failure> {
+    check_snapshot(remote, head)?;
+    let raw = document.encode()?;
+    let tree = write_tree(remote, &raw)?;
+    let commit = write_commit(remote, &tree, head.as_deref())?;
+    update_ref(remote, &commit, head.is_some())?;
+    *head = Some(commit);
+    Ok(())
+}
+
+pub(super) enum SyncSelection {
+    Ready(SyncState),
+    Deferred(&'static str),
+}
+
+pub(super) struct SyncState {
+    head: Option<String>,
+    document: Document,
+    scope: String,
+}
+
+impl SyncState {
+    pub(super) fn load(remote: &Remote, requested: Option<u64>) -> Result<SyncSelection, Failure> {
+        let Some(head) = remote.reference(BRANCH)? else {
+            return Ok(SyncSelection::Deferred("untracked"));
+        };
+        verify_rules(remote)?;
+        let document = read_document(remote, &head)?;
+        let scope = match Self::select(&document, requested)? {
+            Ok(scope) => scope,
+            Err(reason) => return Ok(SyncSelection::Deferred(reason)),
+        };
+        Ok(SyncSelection::Ready(Self {
+            head: Some(head),
+            document,
+            scope,
+        }))
+    }
+
+    fn select(
+        document: &Document,
+        requested: Option<u64>,
+    ) -> Result<Result<String, &'static str>, Failure> {
+        if document
+            .entries
+            .values()
+            .any(|entry| entry.pending.is_some())
+        {
+            return Ok(Err("publication_pending"));
         }
-        let raw = self.document.encode()?;
-        let tree = write_tree(remote, &raw)?;
-        let commit = write_commit(remote, &tree, self.head.as_deref())?;
-        update_ref(remote, &commit, self.head.is_some())?;
-        self.head = Some(commit);
-        Ok(())
+        let pending: Vec<_> = document
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.sync.is_some())
+            .collect();
+        match pending.as_slice() {
+            [(scope, entry)] => {
+                if requested
+                    .is_some_and(|id| entry.prior.as_ref().is_none_or(|review| review.id != id))
+                {
+                    return Ok(Err("sync_pending"));
+                }
+                return Ok(Ok((*scope).clone()));
+            }
+            [] => {}
+            _ => return Err(invalid()),
+        }
+        let Some(id) = requested else {
+            return Ok(Err("no_pending"));
+        };
+        let matches: Vec<_> = document
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.prior.as_ref().is_some_and(|review| review.id == id))
+            .collect();
+        match matches.as_slice() {
+            [(scope, _)] => Ok(Ok((*scope).clone())),
+            [] => Ok(Err("untracked")),
+            _ => Err(invalid()),
+        }
+    }
+
+    pub(super) fn prior(&self) -> Result<&Review, Failure> {
+        self.document
+            .entries
+            .get(&self.scope)
+            .and_then(|entry| entry.prior.as_ref())
+            .ok_or_else(invalid)
+    }
+
+    pub(super) fn intent(&self) -> Option<&SyncIntent> {
+        self.document.entries.get(&self.scope)?.sync.as_ref()
+    }
+
+    pub(super) fn check(&self, remote: &Remote) -> Result<(), Failure> {
+        check_snapshot(remote, &self.head)
+    }
+
+    pub(super) fn reserve(&mut self, remote: &Remote, intent: SyncIntent) -> Result<(), Failure> {
+        let entry = self
+            .document
+            .entries
+            .get_mut(&self.scope)
+            .ok_or_else(invalid)?;
+        if entry.sync.is_some() {
+            return Err(invalid());
+        }
+        entry.sync = Some(intent);
+        persist_snapshot(remote, &mut self.head, &self.document)
+    }
+
+    pub(super) fn finish(&mut self, remote: &Remote, advanced: bool) -> Result<(), Failure> {
+        let entry = self
+            .document
+            .entries
+            .get_mut(&self.scope)
+            .ok_or_else(invalid)?;
+        let intent = entry.sync.take().ok_or_else(invalid)?;
+        let prior = entry.prior.as_mut().ok_or_else(invalid)?;
+        if advanced {
+            prior.head = intent.head;
+            prior.synchronized_base = Some(intent.base);
+        }
+        persist_snapshot(remote, &mut self.head, &self.document)
     }
 }
 

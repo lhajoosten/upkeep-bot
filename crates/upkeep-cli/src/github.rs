@@ -4,6 +4,7 @@ mod publish;
 use super::{Failure, azure, delivery_files, pr_context, review};
 use clap::Args as ClapArgs;
 pub(super) use pins::PinRequest;
+pub(super) use publish::sync::{SyncArgs, run as synchronize};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Write},

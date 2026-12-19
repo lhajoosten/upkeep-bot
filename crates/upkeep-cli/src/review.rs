@@ -19,6 +19,8 @@ pub(super) struct Review {
     pub id: u64,
     pub source: String,
     pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synchronized_base: Option<String>,
     scope: String,
     targets: String,
     text: String,
@@ -87,6 +89,10 @@ impl Review {
         if self.id == 0
             || self.scope != scope
             || !valid_hex(&self.head, 40)
+            || self
+                .synchronized_base
+                .as_ref()
+                .is_some_and(|base| !valid_hex(base, 40) || base == &self.head)
             || !valid_hex(&self.targets, 64)
             || !valid_hex(&self.text, 64)
             || !self

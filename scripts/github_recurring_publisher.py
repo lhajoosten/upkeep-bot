@@ -7,12 +7,9 @@ The publisher logs aggregate outcomes only.
 """
 from __future__ import annotations
 
-import base64
 import collections
-import hashlib
 import json
 import os
-import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -20,55 +17,14 @@ from pathlib import Path
 
 from github_dependency_publisher import current_revision, docker
 from github_pin_publisher import PublicationFailure, Runner, SHA, command_json, open_proposals, stage, target_descriptor, write_json
+from github_receipts import SyncPending, count_pending, pending_intents
 from github_recurring_bundle import publish_bundle, recovery_bundle
 from github_recurring_candidates import candidates
 from github_recurring_policy import Refresh, Repository, Scope, ScopeRevision, policies
 from github_scheduler import GitHubRequestError, SchedulerError, api, checkout, discover_installation, installation_repositories, revoke
 from github_uv_cache import prepare_checked_out_cache
 
-FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 MAX_ATTEMPTS = 10
-
-
-def pending_intents(repo: dict, token: str) -> int:
-    root = f"/repos/{repo['full_name']}"
-    try:
-        ref = api(root + "/git/ref/heads/upkeep/state", token)
-    except GitHubRequestError as error:
-        if error.status == 404:
-            return 0
-        raise
-    head = ref["object"]["sha"]
-    if ref["ref"] != "refs/heads/upkeep/state" or ref["object"]["type"] != "commit" or not SHA.fullmatch(head):
-        raise SchedulerError("Invalid durable receipt ref.")
-    blob = api(root + f"/contents/state.json?ref={head}", token)
-    body = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
-    if blob["encoding"] != "base64" or len(body) > 1024 * 1024 or len(body) != blob["size"]:
-        raise SchedulerError("Invalid durable receipt input.")
-    blob_hash = hashlib.sha1(f"blob {len(body)}\0".encode() + body).hexdigest()
-    if blob_hash != blob["sha"]:
-        raise SchedulerError("Durable receipt blob identity differs.")
-    document = json.loads(body)
-    return count_pending(document)
-
-
-def count_pending(document: dict) -> int:
-    if set(document) != {"version", "entries"} or document["version"] != 1 or not isinstance(document["entries"], dict) or len(document["entries"]) > 1024:
-        raise SchedulerError("Invalid durable receipt document.")
-    return sum(entry_pending(scope, entry) for scope, entry in document["entries"].items())
-
-
-def entry_pending(scope: str, entry: dict) -> bool:
-    if not FINGERPRINT.fullmatch(scope) or set(entry) != {"prior", "pending"}:
-        raise SchedulerError("Invalid durable receipt entry.")
-    fingerprint = entry["pending"]
-    if fingerprint is None:
-        if entry["prior"] is None:
-            raise SchedulerError("Empty durable receipt entry.")
-        return False
-    if not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint):
-        raise SchedulerError("Invalid pending receipt fingerprint.")
-    return True
 
 
 def base_ref(repo: dict, token: str) -> str:
@@ -149,8 +105,11 @@ class Progress:
 def verify_idle(publication: Publication, base: str) -> str | None:
     token = publication.runner.token(publication.repo["id"], {"contents": "read", "pull_requests": "read"})
     try:
-        if pending_intents(publication.repo, token):
-            return "recovery_required"
+        try:
+            if pending_intents(publication.repo, token):
+                return "recovery_required"
+        except SyncPending:
+            return "sync_pending"
         if open_proposals(publication.repo, token):
             return "capacity_deferred"
         if base_ref(publication.repo, token) != base:
@@ -229,7 +188,10 @@ def checkout_decision(publication: Publication, policy: Repository, token: str) 
     with stage("recurring_capacity"):
         proposals = open_proposals(publication.repo, token)
     with stage("recurring_receipt"):
-        pending = pending_intents(publication.repo, token)
+        try:
+            pending = pending_intents(publication.repo, token)
+        except SyncPending:
+            return "sync_pending", bool(proposals)
     if pending > 1:
         return "recovery_required", False
     if pending == 1:
