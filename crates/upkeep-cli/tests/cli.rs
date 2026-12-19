@@ -81,6 +81,30 @@ fn check_reports_missing_invalid_and_explicit_configuration() {
 }
 
 #[test]
+fn group_policy_projects_only_validated_rules_for_the_selected_ecosystem() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("upkeep.yaml");
+    fs::write(&config, "version: 1\nupdates:\n  defaults:\n    major: skip\n  groups:\n    backend:\n      ecosystem: python\n      packages: [widget, other]\n      manifests: [backend/pyproject.toml]\n    frontend:\n      ecosystem: npm\n      packages: [react]\nfeeds:\n  python:\n    default: private-feed\n").unwrap();
+    let output = cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["group-policy", "--ecosystem", "python"])
+        .assert()
+        .success();
+    let rules: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(
+        rules,
+        serde_json::json!({"backend":{"ecosystem":"python","packages":["widget","other"],"exclude":[],"manifests":["backend/pyproject.toml"]}})
+    );
+    fs::remove_file(config).unwrap();
+    cargo_bin_cmd!("upkeep")
+        .current_dir(root.path())
+        .args(["group-policy", "--ecosystem", "python"])
+        .assert()
+        .success()
+        .stdout("{}\n");
+}
+
+#[test]
 fn help_version_and_invalid_arguments_have_expected_status() {
     for flag in ["--help", "--version"] {
         cargo_bin_cmd!("upkeep").arg(flag).assert().success();
