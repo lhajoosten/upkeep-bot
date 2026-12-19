@@ -11,6 +11,22 @@ import github_scheduler as scheduler
 
 
 class SchedulerTests(unittest.TestCase):
+    def test_publication_skips_archived_approved_repositories(self):
+        active = {"id": 1, "archived": False, "owner": {"login": "owner"}}
+        archived = {"id": 2, "archived": True, "owner": {"login": "owner"}}
+        foreign = {"id": 3, "archived": False, "owner": {"login": "other"}}
+        unapproved = {"id": 4, "archived": False, "owner": {"login": "owner"}}
+        repositories = [active, archived, foreign, unapproved]
+        self.assertEqual(
+            scheduler.publication_repositories(repositories, "owner", {1, 2}), [active, unapproved]
+        )
+        with self.assertRaises(scheduler.SchedulerError):
+            scheduler.publication_repositories(repositories, "owner", {1, 3})
+        with self.assertRaises(scheduler.SchedulerError):
+            scheduler.publication_repositories(repositories, "owner", {1, 5})
+        with self.assertRaises(scheduler.SchedulerError):
+            scheduler.publication_repositories([archived], "owner", {2})
+
     def test_private_consumer_skips_online_monitor_and_revokes_before_scan(self):
         repo = {"id": 42, "private": True}
         calls = []

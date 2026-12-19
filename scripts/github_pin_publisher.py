@@ -17,7 +17,7 @@ from pathlib import Path
 from github_receipts import read_receipts, synchronization_id
 from github_scheduler import (
     MAX_RESPONSE, REPOSITORY, GitHubRequestError, SchedulerError, api, checkout, discover_installation,
-    installation_repositories, jwt, list_items, mint, revoke,
+    installation_repositories, jwt, list_items, mint, publication_repositories, revoke,
 )
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -556,9 +556,7 @@ def run() -> int:
         approved = configured_policies(config, grouped)
         installation = discover_installation(app_id, owner, key)
         repositories = installation_repositories(installation, app_id, key)
-        active = [repo for repo in repositories if not repo["archived"] and repo["owner"]["login"] == owner]
-        if not active or not set(approved).issubset({repo["id"] for repo in active}):
-            raise SchedulerError("The approved consumer set differs from the installed repositories.")
+        active = publication_repositories(repositories, owner, set(approved))
         runner = Runner(app_id, bot_id, installation, key, binary)
         summary = collect_results(active, approved, runner)
         print(f"Active repositories evaluated: {len(active)}")

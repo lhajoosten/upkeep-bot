@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from github_workspace_inputs import WorkspaceSelection, relative
-from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, revoke
+from github_scheduler import SchedulerError, checkout, discover_installation, installation_repositories, publication_repositories, revoke
 from github_cargo import CargoProject, validate_policy as validate_cargo_policy
 from github_pnpm import Project, cache_version, validate_policy as validate_pnpm_policy
 from github_pnpm_tools import NODE_BASE, build_resolver
@@ -403,9 +403,7 @@ def run() -> int:
         approved = policies(config)
         installation = discover_installation(app_id, owner, key)
         repositories = installation_repositories(installation, app_id, key)
-        active = [repo for repo in repositories if not repo["archived"] and repo["owner"]["login"] == owner]
-        if not active or not set(approved).issubset({repo["id"] for repo in active}):
-            raise SchedulerError("Approved consumers differ from the installed repositories.")
+        active = publication_repositories(repositories, owner, set(approved))
         with tempfile.TemporaryDirectory(prefix="upkeep-docker-") as credentials:
             os.environ["DOCKER_CONFIG"] = credentials
             docker("login", "ghcr.io", "--username", owner, "--password-stdin", secret=registry_token)
