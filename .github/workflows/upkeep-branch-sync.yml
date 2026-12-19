@@ -1,0 +1,33 @@
+name: Upkeep branch synchronization
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upkeep-publisher
+  cancel-in-progress: false
+
+jobs:
+  synchronize:
+    if: github.repository == 'lhajoosten/upkeep-bot' && github.ref == 'refs/heads/main' && github.ref_protected && vars.UPKEEP_BRANCH_SYNC_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build locked Upkeep from protected provider revision
+        run: cargo build --locked --release -p upkeep-cli
+      - name: Synchronize verified Upkeep proposals
+        env:
+          UPKEEP_APP_ID: ${{ vars.UPKEEP_APP_ID }}
+          UPKEEP_BOT_ID: ${{ vars.UPKEEP_BOT_ID }}
+          UPKEEP_OWNER: lhajoosten
+          UPKEEP_BINARY: ${{ github.workspace }}/target/release/upkeep
+          UPKEEP_PRIVATE_KEY: ${{ secrets.UPKEEP_PRIVATE_KEY || secrets.UPKEEP_BOT_PRIVATE_KEY }}
+        run: python3 -B scripts/github_branch_sync.py

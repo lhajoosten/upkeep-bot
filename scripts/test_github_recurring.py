@@ -120,9 +120,9 @@ class RecoveryTests(unittest.TestCase):
         response = {"content": base64.b64encode(raw).decode(), "encoding": "base64", "size": len(raw),
                     "sha": hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()}
         ref = {"ref": "refs/heads/upkeep/state", "object": {"type": "commit", "sha": BASE}}
-        with patch.object(publisher, "api", side_effect=[ref, response]):
+        with patch("github_receipts.api", side_effect=[ref, response]):
             self.assertEqual(publisher.pending_intents(REPO, "read"), 1)
-        with patch.object(publisher, "api", side_effect=[ref, {**response, "sha": "0" * 40}]):
+        with patch("github_receipts.api", side_effect=[ref, {**response, "sha": "0" * 40}]):
             with self.assertRaises(SchedulerError):
                 publisher.pending_intents(REPO, "read")
         with self.assertRaises(SchedulerError):

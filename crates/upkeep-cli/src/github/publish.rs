@@ -1,5 +1,6 @@
 //! Create-only publication. Occupied refs require independently verifiable PR provenance.
 mod state;
+pub(super) mod sync;
 use super::{Failure, RefreshReview, Remote, Target, sha};
 use crate::branch_handoff::{self, Handoff};
 use crate::review::{Candidate, Review};
@@ -327,15 +328,8 @@ impl Draft<'_> {
             ));
         }
         let commit: Value = remote.required(&format!("/git/commits/{}", old.head), &[])?;
-        let parent = commit["parents"]
-            .as_array()
-            .and_then(|parents| match parents.as_slice() {
-                [parent] => parent["sha"].as_str(),
-                _ => None,
-            });
-        if commit["sha"] != old.head
-            || parent.is_none_or(|parent| !sha(parent) || parent == self.base)
-        {
+        let parent = sync::review_base(old, &commit)?;
+        if parent == self.base {
             return Err(Failure::new(
                 5,
                 "stale review does not have a different verified base",

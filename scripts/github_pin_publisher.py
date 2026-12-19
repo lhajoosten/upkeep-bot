@@ -14,6 +14,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from github_receipts import read_receipts, synchronization_id
 from github_scheduler import (
     MAX_RESPONSE, REPOSITORY, GitHubRequestError, SchedulerError, api, checkout, discover_installation,
     installation_repositories, jwt, list_items, mint, revoke,
@@ -52,6 +53,9 @@ NATIVE_ERRORS = {
     "GitHub repository identity differs from target": "repository_identity",
     "invalid or unverified GitHub publication state": "receipt_state",
     "GitHub publication state has an interrupted candidate; replay its exact inputs": "interrupted_candidate",
+    "GitHub synchronization is interrupted; reconcile it first": "sync_pending",
+    "GitHub synchronization head did not converge": "sync_head",
+    "GitHub synchronization requires receipt readback": "sync_readback",
     "GitHub publication state update did not converge": "receipt_readback",
     "GitHub publication state moved; retry from current state": "receipt_moved",
     "prior GitHub pull request identity changed": "prior_identity",
@@ -368,9 +372,28 @@ def recovery_base(repo: dict, token: str, proposal: dict, bot_id: int) -> str | 
         raise SchedulerError("Invalid existing proposal head.")
     commit = api(f"/repos/{repo['full_name']}/git/commits/{head}", token)
     parents = commit["parents"]
-    if commit["sha"] != head or len(parents) != 1 or not SHA.fullmatch(parents[0]["sha"]):
+    if commit["sha"] != head:
         raise SchedulerError("Existing proposal lacks a verified original base.")
-    return parents[0]["sha"]
+    if len(parents) == 1 and SHA.fullmatch(parents[0]["sha"]):
+        return parents[0]["sha"]
+    return synchronized_base(repo, token, proposal, parents)
+
+
+def synchronized_base(repo: dict, token: str, proposal: dict, parents: list[dict]) -> str | None:
+    if len(parents) != 2 or not all(SHA.fullmatch(parent["sha"]) for parent in parents):
+        raise SchedulerError("Existing proposal lacks a verified original base.")
+    document = read_receipts(repo, token)
+    matches = [entry for entry in document["entries"].values() if entry["prior"] is not None
+               and entry["prior"]["id"] == proposal["number"] and entry["prior"]["source"] == proposal["head"]["ref"]]
+    if len(matches) != 1:
+        raise SchedulerError("Synchronized proposal lacks a verified receipt.")
+    entry = matches[0]
+    prior = entry["prior"]
+    if entry.get("sync") is not None:
+        return None
+    if prior["head"] != proposal["head"]["sha"] or prior.get("synchronized_base") != parents[1]["sha"]:
+        raise SchedulerError("Synchronized proposal differs from its receipt.")
+    return parents[1]["sha"]
 
 
 def target_descriptor(repo: dict, app_id: int, bot_id: int) -> dict:
@@ -405,6 +428,15 @@ class Runner:
     def publish(self, repo: dict, args: list[str], authorization: Path) -> str:
         return self.invoke_publication(repo, args + ["--publish-github", str(authorization)], workflow=True)
 
+    def authorized_environment(self, repo: dict, token: str) -> dict[str, str]:
+        return {
+            **os.environ, "UPKEEP_GITHUB_TOKEN": token,
+            "UPKEEP_GITHUB_REPOSITORY_ID": str(repo["id"]),
+            "UPKEEP_GITHUB_TARGET_REF": "refs/heads/main",
+            "UPKEEP_GITHUB_APP_ID": str(self.app_id),
+            "UPKEEP_GITHUB_BOT_ID": str(self.bot_id),
+        }
+
     def invoke_publication(self, repo: dict, args: list[str], workflow: bool = False) -> str:
         permissions = {"contents": "write", "pull_requests": "write"}
         if workflow:
@@ -412,13 +444,7 @@ class Runner:
         with stage("publication_token"):
             token = self.token(repo["id"], permissions)
         try:
-            env = {
-                **os.environ, "UPKEEP_GITHUB_TOKEN": token,
-                "UPKEEP_GITHUB_REPOSITORY_ID": str(repo["id"]),
-                "UPKEEP_GITHUB_TARGET_REF": "refs/heads/main",
-                "UPKEEP_GITHUB_APP_ID": str(self.app_id),
-                "UPKEEP_GITHUB_BOT_ID": str(self.bot_id),
-            }
+            env = self.authorized_environment(repo, token)
             with stage("native_publication"):
                 _, report = command_json(args + ["--persist-state"], env)
             observation = report["observation"]
@@ -457,6 +483,8 @@ class Runner:
 
     def recovery_revision(self, repo: dict, token: str, proposals: list[dict]) -> str | None:
         if len(proposals) != 1:
+            return None
+        if synchronization_id(read_receipts(repo, token)) is not None:
             return None
         return recovery_base(repo, token, proposals[0], self.bot_id)
 

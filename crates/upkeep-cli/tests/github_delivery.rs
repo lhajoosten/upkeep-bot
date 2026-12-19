@@ -720,3 +720,28 @@ fn preview_and_inspection_check_exact_repository_refs_and_pr_author() {
     fs::write(root.join("patch"), b"tampered").unwrap();
     assert_eq!(run(&[]).status.code(), Some(5));
 }
+
+#[test]
+fn synchronization_defers_restricted_rollout_before_authorizing_remote() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("target.json");
+    for rollout in [
+        json!({"mode":"publish","ecosystems":["npm"]}),
+        json!({"mode":"publish","groups":["tools"]}),
+    ] {
+        fs::write(&target, json!({"owner":"example","repository":"repo","repository_id":7,"bot_id":11,"app_id":13,"branch":"main","rollout":rollout}).to_string()).unwrap();
+        let output = cargo_bin_cmd!("upkeep")
+            .current_dir(directory.path())
+            .args(["github-sync", "--target"])
+            .arg(&target)
+            .args(["--pull-request", "42"])
+            .env_remove("UPKEEP_GITHUB_REPOSITORY_ID")
+            .assert()
+            .success();
+        let result: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(
+            result,
+            json!({"outcome":"deferred","reason":"scope_unverified"})
+        );
+    }
+}
