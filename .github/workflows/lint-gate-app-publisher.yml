@@ -14,8 +14,9 @@ jobs:
   advisory:
     uses: lhajoosten/lint-gate/.github/workflows/publish-app-check.yml@9d31705b5de3a2829b42fd2be9bda4894845a9e3 # v0.8.0
     with:
-      enabled: ${{ vars.LINT_GATE_APP_PUBLISH == 'true' }}
-      app-id: ${{ vars.LINT_GATE_APP_ID }}
+      enabled: true
+      publish-conversations: true
+      app-id: '5874043'
       source-workflow: ci.yaml
       scanner-workflow: lhajoosten/lint-gate/.github/workflows/source-complexity.yml@9d31705b5de3a2829b42fd2be9bda4894845a9e3 # v0.8.0
       analysis-job: complexity / complexity
