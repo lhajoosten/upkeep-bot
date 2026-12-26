@@ -179,6 +179,17 @@ mod patch {
             run("source-preview", &["--inspect"]),
             "runner must allowlist",
         );
+        run("source-preview", &["--disposable-pilot"])
+            .assert()
+            .code(2);
+        assert_error(
+            run("source-preview", &["--inspect", "--disposable-pilot"]),
+            "runner must allowlist",
+        );
+        assert_error(
+            run("source-publish", &["--inspect", "--disposable-pilot"]),
+            "inspection is available only through source-preview",
+        );
         run("source-publish", &[]).assert().success();
         target["rollout"] = json!({"mode":"publish","groups":["frontend"],"ecosystems":["npm"]});
         fs::write(&target_path, target.to_string()).unwrap();

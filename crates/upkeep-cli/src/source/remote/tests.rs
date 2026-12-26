@@ -74,7 +74,9 @@ fn grant_scope_requires_one_picked_repo_and_exact_current_read_actions() {
         reply[field] = value;
         if let Ok(grant) = serde_json::from_value::<InstallationGrant>(reply) {
             assert!(
-                grant.verify(REPO, jiff::Timestamp::now()).is_err(),
+                grant
+                    .verify(REPO, GrantProfile::ReadOnly, jiff::Timestamp::now())
+                    .is_err(),
                 "{field}"
             );
         }
@@ -90,7 +92,8 @@ fn source_http_errors_exclude_response_text_and_credentials() {
             code,
             json!({"error":"secret-canary"}),
         )]);
-        let result = Remote::new(&origin).grant("install_456", "tsk_fixture", REPO);
+        let result =
+            Remote::new(&origin).grant("install_456", "tsk_fixture", REPO, GrantProfile::ReadOnly);
         let Err(failure) = result else {
             panic!("HTTP failure accepted");
         };
@@ -119,13 +122,21 @@ fn proposal() -> Proposal<'static> {
 
 #[test]
 fn app_installation_preflight_observes_exact_draft_without_repo_mutation() {
+    for profile in [GrantProfile::ReadOnly, GrantProfile::DisposablePilot] {
+        check_inspection_requests(profile);
+    }
+}
+
+fn check_inspection_requests(profile: GrantProfile) {
+    let mut response = grant_response();
+    response["actions"] = json!(profile.actions());
     let target = super::super::tests::target();
     let (origin, server) = script(vec![
         (
             "POST /api/v1/app/installs/install_456/token HTTP/1.1",
             "tsk_fixture",
             201,
-            grant_response(),
+            response,
         ),
         (
             "GET /api/v1/repos/lhajoosten/consumer HTTP/1.1",
@@ -149,16 +160,81 @@ fn app_installation_preflight_observes_exact_draft_without_repo_mutation() {
             draft(),
         ),
     ]);
-    let remote = Remote::new(&origin);
-    let grant = remote
-        .grant(&target.installation_id, "tsk_fixture", REPO)
+    let observed = Remote::new(&origin)
+        .inspect_installation(&target, "tsk_fixture", profile, &proposal())
         .unwrap_or_else(|e| panic!("{}", e.message));
-    let observed = remote
-        .observe(&grant, &target, &proposal())
-        .unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(
+        !serde_json::to_string(&observed)
+            .unwrap()
+            .contains("fixture-grant")
+    );
     server.join().unwrap();
     assert_eq!(observed.active_draft, Some(42));
     assert!(!observed.ref_verified);
+}
+
+#[test]
+fn installation_preflight_stops_before_repository_operations_on_unexpected_grants() {
+    let target = super::super::tests::target();
+    for (profile, field, replacement) in [
+        (GrantProfile::ReadOnly, "actions", json!(PILOT_ACTIONS)),
+        (
+            GrantProfile::DisposablePilot,
+            "actions",
+            json!(READ_ACTIONS),
+        ),
+        (
+            GrantProfile::DisposablePilot,
+            "actions",
+            json!([
+                "contents:read",
+                "contents:write",
+                "pulls:read",
+                "pulls:create",
+                "pulls:merge"
+            ]),
+        ),
+        (
+            GrantProfile::DisposablePilot,
+            "actions",
+            json!([
+                "contents:read",
+                "contents:write",
+                "pulls:read",
+                "pulls:create",
+                "pulls:create"
+            ]),
+        ),
+        (GrantProfile::DisposablePilot, "repos", json!("all")),
+        (
+            GrantProfile::DisposablePilot,
+            "repos",
+            json!([REPO, "lhajoosten/other"]),
+        ),
+        (GrantProfile::DisposablePilot, "expiresAt", json!(0)),
+    ] {
+        let mut response = grant_response();
+        response["actions"] = json!(PILOT_ACTIONS);
+        response[field] = replacement;
+        let (origin, server) = script(vec![(
+            "POST /api/v1/app/installs/install_456/token HTTP/1.1",
+            "tsk_fixture",
+            201,
+            response,
+        )]);
+        let result =
+            Remote::new(&origin).inspect_installation(&target, "tsk_fixture", profile, &proposal());
+        let Err(failure) = result else {
+            panic!("Accepted unexpected {field}");
+        };
+        assert!(
+            failure.message.starts_with("Source installation token"),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.message.contains("fixture-grant"));
+        server.join().unwrap();
+    }
 }
 
 #[test]

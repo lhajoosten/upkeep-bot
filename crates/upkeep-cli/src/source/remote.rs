@@ -4,7 +4,29 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
 
 const READ_ACTIONS: [&str; 2] = ["contents:read", "pulls:read"];
+const PILOT_ACTIONS: [&str; 5] = [
+    "contents:read",
+    "contents:write",
+    "pulls:read",
+    "pulls:create",
+    "surfaces:write",
+];
 const SOURCE: &str = "https://source.tanstack.com/api/v1";
+
+#[derive(Clone, Copy)]
+pub(super) enum GrantProfile {
+    ReadOnly,
+    DisposablePilot,
+}
+
+impl GrantProfile {
+    fn actions(self) -> &'static [&'static str] {
+        match self {
+            Self::ReadOnly => &READ_ACTIONS,
+            Self::DisposablePilot => &PILOT_ACTIONS,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +46,13 @@ enum Expiration {
 }
 
 impl InstallationGrant {
-    fn verify(&self, repository: &str, now: jiff::Timestamp) -> Result<(), Failure> {
+    fn verify(
+        &self,
+        repository: &str,
+        profile: GrantProfile,
+        now: jiff::Timestamp,
+    ) -> Result<(), Failure> {
+        let expected = profile.actions();
         let expiry = match &self.expires_at {
             Expiration::Milliseconds(value) => jiff::Timestamp::from_millisecond(*value)
                 .map_err(|_| error("invalid installation token expiration"))?,
@@ -34,15 +62,15 @@ impl InstallationGrant {
         };
         let remaining = expiry.as_millisecond() - now.as_millisecond();
         if self.repos != [repository]
-            || self.actions.len() != READ_ACTIONS.len()
-            || !READ_ACTIONS
+            || self.actions.len() != expected.len()
+            || !expected
                 .iter()
                 .all(|action| self.actions.iter().any(|grant| grant == action))
             || !credential(&self.token)
             || !(1..=3_600_000).contains(&remaining)
         {
             return Err(error(
-                "installation token is expired or differs from the single-repository read scope",
+                "installation token is expired or differs from the required single-repository grant profile",
             ));
         }
         Ok(())
@@ -125,6 +153,21 @@ fn credential(value: &str) -> bool {
     !value.is_empty() && value.len() <= 16_384 && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
+// The installation token can authorize writes at Source. Keep this transport
+// limited to named reads and construct every route from the verified repository.
+enum RepositoryRead<'a> {
+    Metadata,
+    OpenPulls { head: &'a str },
+    Pull { number: u64 },
+}
+
+fn bearer(value: &str) -> Result<ureq::http::HeaderValue, Failure> {
+    let mut header = ureq::http::HeaderValue::from_str(&format!("Bearer {value}"))
+        .map_err(|_| error("invalid credential header"))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 struct Remote<'a> {
     agent: ureq::Agent,
     origin: &'a str,
@@ -144,35 +187,58 @@ impl<'a> Remote<'a> {
         }
     }
 
+    fn inspect_installation(
+        &self,
+        target: &Target,
+        secret: &str,
+        profile: GrantProfile,
+        proposal: &Proposal<'_>,
+    ) -> Result<Observation, Failure> {
+        let grant = self.grant(
+            &target.installation_id,
+            secret,
+            &target.full_name(),
+            profile,
+        )?;
+        self.observe(&grant, target, proposal)
+    }
+
     fn grant(
         &self,
         installation: &str,
         app_secret: &str,
         repository: &str,
+        profile: GrantProfile,
     ) -> Result<InstallationGrant, Failure> {
         let response = self
             .agent
             .post(format!("{}/app/installs/{installation}/token", self.origin))
-            .header("Authorization", format!("Bearer {app_secret}"))
+            .header("Authorization", bearer(app_secret)?)
             .send(&[][..]);
         let grant: InstallationGrant = decode(response, "installation token exchange")?;
-        grant.verify(repository, jiff::Timestamp::now())?;
+        grant.verify(repository, profile, jiff::Timestamp::now())?;
         Ok(grant)
     }
 
     fn get<T: DeserializeOwned>(
         &self,
         grant: &InstallationGrant,
-        path: &str,
-        query: &[(&str, &str)],
+        operation: RepositoryRead<'_>,
     ) -> Result<T, Failure> {
-        let mut request = self
-            .agent
-            .get(format!("{}{path}", self.origin))
-            .header("Authorization", format!("Bearer {}", grant.token));
-        for (name, value) in query {
-            request = request.query(*name, *value);
+        let [repository] = grant.repos.as_slice() else {
+            return Err(error("inspection requires exactly one repository"));
+        };
+        let base = format!("{}/repos/{repository}", self.origin);
+        let request = match operation {
+            RepositoryRead::Metadata => self.agent.get(base),
+            RepositoryRead::OpenPulls { head } => self
+                .agent
+                .get(format!("{base}/pulls"))
+                .query("state", "open")
+                .query("head", head),
+            RepositoryRead::Pull { number } => self.agent.get(format!("{base}/pulls/{number}")),
         }
+        .header("Authorization", bearer(&grant.token)?);
         decode(request.call(), "repository inspection")
     }
 
@@ -182,14 +248,13 @@ impl<'a> Remote<'a> {
         target: &Target,
         proposal: &Proposal<'_>,
     ) -> Result<Observation, Failure> {
-        let repository = target.full_name();
-        let path = format!("/repos/{repository}");
-        let metadata: Repository = self.get(grant, &path, &[])?;
+        let metadata: Repository = self.get(grant, RepositoryRead::Metadata)?;
         metadata.verify(target)?;
         let pulls: PullPage = self.get(
             grant,
-            &format!("{path}/pulls"),
-            &[("state", "open"), ("head", proposal.branch)],
+            RepositoryRead::OpenPulls {
+                head: proposal.branch,
+            },
         )?;
         if pulls.next.is_some() {
             return Err(error("pull request result is paginated"));
@@ -201,7 +266,12 @@ impl<'a> Remote<'a> {
                 ref_verified: false,
             }),
             [item] if item.number > 0 && revision(&item.head_sha) => {
-                let pull: Pull = self.get(grant, &format!("{path}/pulls/{}", item.number), &[])?;
+                let pull: Pull = self.get(
+                    grant,
+                    RepositoryRead::Pull {
+                        number: item.number,
+                    },
+                )?;
                 verify_pull(&pull, item, target, proposal)?;
                 Ok(Observation {
                     active_draft: Some(pull.number),
@@ -271,7 +341,11 @@ fn verify_pull(
     Ok(())
 }
 
-pub(super) fn inspect(target: &Target, proposal: &Proposal<'_>) -> Result<Observation, Failure> {
+pub(super) fn inspect(
+    target: &Target,
+    profile: GrantProfile,
+    proposal: &Proposal<'_>,
+) -> Result<Observation, Failure> {
     if !std::env::var("UPKEEP_SOURCE_REPOSITORY_ID")
         .is_ok_and(|value| value == target.repository_id)
         || !std::env::var("UPKEEP_SOURCE_INSTALLATION_ID")
@@ -285,9 +359,7 @@ pub(super) fn inspect(target: &Target, proposal: &Proposal<'_>) -> Result<Observ
         .ok()
         .filter(|value| value.starts_with("tsk_") && credential(value))
         .ok_or_else(|| error("installation inspection requires the protected app secret"))?;
-    let remote = Remote::new(SOURCE);
-    let grant = remote.grant(&target.installation_id, &secret, &target.full_name())?;
-    remote.observe(&grant, target, proposal)
+    Remote::new(SOURCE).inspect_installation(target, &secret, profile, proposal)
 }
 
 #[cfg(test)]

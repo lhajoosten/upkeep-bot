@@ -16,6 +16,9 @@ pub(super) struct Args {
     /// Inspect Source using a single-repository, read-only app installation.
     #[arg(long)]
     inspect: bool,
+    /// Inspect an approved disposable installation with the exact five pilot grants.
+    #[arg(long, requires = "inspect")]
+    disposable_pilot: bool,
     /// Checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -153,6 +156,11 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     let observation = if args.inspect {
         Some(remote::inspect(
             &target,
+            if args.disposable_pilot {
+                remote::GrantProfile::DisposablePilot
+            } else {
+                remote::GrantProfile::ReadOnly
+            },
             &remote::Proposal {
                 branch: &candidate.source,
                 title: &title,
