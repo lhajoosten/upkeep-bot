@@ -6,7 +6,7 @@ use std::{
     net::TcpListener,
 };
 
-fn script(
+pub(super) fn script(
     steps: Vec<(&'static str, &'static str, u16, Value)>,
 ) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

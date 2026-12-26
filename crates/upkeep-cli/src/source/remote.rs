@@ -1,5 +1,7 @@
 //! TanStack Source installation preflight and read-only REST observations.
 use super::{Failure, Target, revision};
+mod publish;
+pub(super) use publish::publish;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
 
@@ -87,6 +89,7 @@ struct Repository {
     object_format: String,
     archived: bool,
     viewer_can_administer: bool,
+    visibility: Option<String>,
 }
 
 impl Repository {
@@ -157,7 +160,7 @@ fn credential(value: &str) -> bool {
 // limited to named reads and construct every route from the verified repository.
 enum RepositoryRead<'a> {
     Metadata,
-    OpenPulls { head: &'a str },
+    Pulls { head: &'a str, state: &'static str },
     Pull { number: u64 },
 }
 
@@ -231,10 +234,10 @@ impl<'a> Remote<'a> {
         let base = format!("{}/repos/{repository}", self.origin);
         let request = match operation {
             RepositoryRead::Metadata => self.agent.get(base),
-            RepositoryRead::OpenPulls { head } => self
+            RepositoryRead::Pulls { head, state } => self
                 .agent
                 .get(format!("{base}/pulls"))
-                .query("state", "open")
+                .query("state", state)
                 .query("head", head),
             RepositoryRead::Pull { number } => self.agent.get(format!("{base}/pulls/{number}")),
         }
@@ -250,10 +253,21 @@ impl<'a> Remote<'a> {
     ) -> Result<Observation, Failure> {
         let metadata: Repository = self.get(grant, RepositoryRead::Metadata)?;
         metadata.verify(target)?;
+        self.observe_pulls(grant, target, proposal, "open")
+    }
+
+    fn observe_pulls(
+        &self,
+        grant: &InstallationGrant,
+        target: &Target,
+        proposal: &Proposal<'_>,
+        state: &'static str,
+    ) -> Result<Observation, Failure> {
         let pulls: PullPage = self.get(
             grant,
-            RepositoryRead::OpenPulls {
+            RepositoryRead::Pulls {
                 head: proposal.branch,
+                state,
             },
         )?;
         if pulls.next.is_some() {
@@ -346,6 +360,11 @@ pub(super) fn inspect(
     profile: GrantProfile,
     proposal: &Proposal<'_>,
 ) -> Result<Observation, Failure> {
+    let secret = authorized_secret(target)?;
+    Remote::new(SOURCE).inspect_installation(target, &secret, profile, proposal)
+}
+
+fn authorized_secret(target: &Target) -> Result<String, Failure> {
     if !std::env::var("UPKEEP_SOURCE_REPOSITORY_ID")
         .is_ok_and(|value| value == target.repository_id)
         || !std::env::var("UPKEEP_SOURCE_INSTALLATION_ID")
@@ -355,11 +374,10 @@ pub(super) fn inspect(
             "runner must allowlist the repository and installation IDs",
         ));
     }
-    let secret = std::env::var("UPKEEP_SOURCE_APP_SECRET")
+    std::env::var("UPKEEP_SOURCE_APP_SECRET")
         .ok()
         .filter(|value| value.starts_with("tsk_") && credential(value))
-        .ok_or_else(|| error("installation inspection requires the protected app secret"))?;
-    Remote::new(SOURCE).inspect_installation(target, &secret, profile, proposal)
+        .ok_or_else(|| error("installation inspection requires the protected app secret"))
 }
 
 #[cfg(test)]
