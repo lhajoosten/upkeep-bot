@@ -1,0 +1,210 @@
+//! Public CLI checks for the Source capability boundary.
+#![allow(clippy::unwrap_used)]
+use assert_cmd::Command;
+
+#[test]
+fn source_pin_input_is_rejected_before_discovery_or_execution() {
+    let result = Command::new(assert_cmd::cargo::cargo_bin!("upkeep"))
+        .args(["workflow-pins", "--source", "secret-canary.ts"])
+        .assert()
+        .code(4);
+    let output = result.get_output();
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("Source TypeScript workflow pins are unsupported"));
+    assert!(!error.contains("secret-canary"));
+}
+
+#[test]
+fn source_commands_require_an_explicit_operator_target() {
+    for command in ["source-preview", "source-publish"] {
+        let result = Command::new(assert_cmd::cargo::cargo_bin!("upkeep"))
+            .arg(command)
+            .env("UPKEEP_SOURCE_TOKEN", "secret-canary")
+            .assert()
+            .code(2);
+        let output = result.get_output();
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("--target"));
+        assert!(!error.contains("secret-canary"));
+    }
+}
+
+mod patch {
+    use assert_cmd::cargo::cargo_bin_cmd;
+    use serde_json::{Value, json};
+    use std::{fs, path::Path, process::Command};
+
+    fn git(root: &Path, args: &[&str]) -> Vec<u8> {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn fixture(root: &Path, evidence: &Path) -> Value {
+        git(root, &["init", "-q", "--template="]);
+        git(root, &["config", "core.autocrlf", "false"]);
+        let manifest = |version| format!("{{\"dependencies\":{{\"widget\":\"{version}\"}}}}\n");
+        let lock = |version| {
+            format!(
+                "{{\"lockfileVersion\":3,\"packages\":{{\"\":{{\"dependencies\":{{\"widget\":\"{version}\"}}}},\"node_modules/widget\":{{\"version\":\"{version}\"}}}}}}\n"
+            )
+        };
+        let files = [
+            ("package.json", manifest("1.0.0"), manifest("1.0.1")),
+            ("package-lock.json", lock("1.0.0"), lock("1.0.1")),
+        ];
+        for (path, before, _) in &files {
+            fs::write(root.join(path), before).unwrap();
+        }
+        git(root, &["add", "--", "package.json", "package-lock.json"]);
+        git(
+            root,
+            &["-c", "core.hooksPath=/dev/null", "commit", "-qm", "base"],
+        );
+        let base = String::from_utf8(git(root, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let mut recorded = serde_json::Map::new();
+        for (path, before, after) in &files {
+            fs::write(root.join(path), after).unwrap();
+            recorded.insert((*path).into(), json!({
+                "before": digest(before.as_bytes()), "after": digest(after.as_bytes()), "content": after
+            }));
+        }
+        let patch = git(root, &["diff", "--no-ext-diff", "--no-textconv"]);
+        for (path, before, _) in &files {
+            fs::write(root.join(path), before).unwrap();
+        }
+        fs::write(evidence.join("patch"), &patch).unwrap();
+        let report = json!({
+            "schema_version": 1, "base_revision": base, "patch_sha256": digest(&patch),
+            "resolver_image": "offline-fixture", "update_group": "frontend", "files": recorded,
+            "updates": [{
+                "declaration": {"ecosystem":"npm","manifest":"package.json","name":"widget","group":"dependencies","requirement":"1.0.0","constraint":"1.0.0"},
+                "baseline":"1.0.0","target":"1.0.1","category":"patch","release_notes":null,
+                "lockfile":"package-lock.json","lockfile_only":false
+            }]
+        });
+        fs::write(evidence.join("report"), report.to_string()).unwrap();
+        json!({"owner":"lhajoosten","repository":"consumer","repository_id":"repo_123",
+            "installation_id":"install_456","branch":"main","base_revision":base})
+    }
+
+    fn assert_error(mut cli: assert_cmd::Command, message: &str) {
+        let result = cli.assert().code(5);
+        let output = result.get_output();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.stdout.is_empty(), "{message}");
+        assert!(error.contains(message), "{error}");
+        assert!(!error.contains("secret-canary"));
+    }
+
+    #[test]
+    fn report_only_is_stable_and_unsupported_publish_refuses_verified_patch() {
+        let checkout = tempfile::tempdir().unwrap();
+        let evidence = tempfile::tempdir().unwrap();
+        let target_path = evidence.path().join("target");
+        let mut target = fixture(checkout.path(), evidence.path());
+        let refs = git(checkout.path(), &["show-ref", "--head"]);
+        let run = |command: &str, extra: &[&str]| {
+            let mut cli = cargo_bin_cmd!("upkeep");
+            cli.current_dir(checkout.path())
+                .arg(command)
+                .args(extra)
+                .arg("--report")
+                .arg(evidence.path().join("report"))
+                .arg("--patch")
+                .arg(evidence.path().join("patch"))
+                .arg("--target")
+                .arg(&target_path)
+                .env_remove("UPKEEP_SOURCE_REPOSITORY_ID")
+                .env_remove("UPKEEP_SOURCE_INSTALLATION_ID")
+                .env("UPKEEP_SOURCE_APP_SECRET", "tsk_secret-canary");
+            cli
+        };
+        fs::write(&target_path, target.to_string()).unwrap();
+        let preview = run("source-preview", &[]).assert().success();
+        let bytes = &preview.get_output().stdout;
+        let observed: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(observed["publication"], "deferred");
+        assert_eq!(observed["reason"], "report_only");
+        assert_eq!(
+            observed["files"],
+            json!(["package-lock.json", "package.json"])
+        );
+        assert_eq!(observed["pull_request"]["draft"], true);
+        assert!(
+            observed["pull_request"]["head"]
+                .as_str()
+                .unwrap()
+                .starts_with("upkeep/")
+        );
+        assert_eq!(
+            &run("source-preview", &[])
+                .assert()
+                .success()
+                .get_output()
+                .stdout,
+            bytes
+        );
+        assert_error(
+            run("source-preview", &["--inspect"]),
+            "runner must allowlist",
+        );
+        run("source-preview", &["--disposable-pilot"])
+            .assert()
+            .code(2);
+        assert_error(
+            run("source-preview", &["--inspect", "--disposable-pilot"]),
+            "runner must allowlist",
+        );
+        assert_error(
+            run("source-publish", &["--inspect", "--disposable-pilot"]),
+            "inspection is available only through source-preview",
+        );
+        run("source-publish", &[]).assert().success();
+        target["rollout"] = json!({"mode":"publish","groups":["frontend"],"ecosystems":["npm"]});
+        fs::write(&target_path, target.to_string()).unwrap();
+        assert_error(run("source-publish", &[]), "Source publication unsupported");
+        target["base_revision"] = json!("c".repeat(40));
+        fs::write(&target_path, target.to_string()).unwrap();
+        assert_error(run("source-preview", &[]), "differs from expected base");
+        target["base_revision"] = observed["expected_base"].clone();
+        fs::write(&target_path, target.to_string()).unwrap();
+        fs::write(evidence.path().join("patch"), "tampered").unwrap();
+        assert_error(
+            run("source-preview", &[]),
+            "evidence and patch do not match",
+        );
+        assert_eq!(git(checkout.path(), &["show-ref", "--head"]), refs);
+        assert!(git(checkout.path(), &["status", "--porcelain"]).is_empty());
+    }
+}

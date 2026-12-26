@@ -131,6 +131,8 @@ A block uses an npm range or PEP 440 specifier set. npm block ranges are limited
 
 An advisory deferral applies only to the specified finding. The assessment retains direct and transitive findings, including those with no reported fix, and records matching rules under `deferrals`. A candidate that also fixes an active advisory remains eligible for that advisory. Ordinary planning still evaluates the package under its version policies.
 
+Source uses a separate operator-owned delivery descriptor. The shared discovery and policy settings above also apply to Source checkouts. See the [Source delivery setup](source-delivery.md).
+
 ## Registry feed routing
 
 Repository configuration selects aliases, never endpoints or credentials. The default is `public` for both ecosystems. Set an ecosystem default and optional package rules, for example:

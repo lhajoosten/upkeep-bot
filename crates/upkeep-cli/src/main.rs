@@ -18,6 +18,7 @@ mod release_evidence;
 mod resolver;
 mod review;
 mod runtime;
+mod source;
 mod tls;
 mod workflow_pins;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
@@ -98,6 +99,10 @@ enum DeliveryCommand {
 
 #[derive(Subcommand)]
 enum GitDeliveryCommand {
+    /// Preview a verified dependency proposal for TanStack Source offline.
+    SourcePreview(source::Args),
+    /// Check Source publication prerequisites. Native writes are currently blocked.
+    SourcePublish(source::Args),
     /// Preview and optionally inspect GitHub delivery for a verified patch.
     GithubPreview(github::Args),
     /// Create a verified GitHub draft pull request.
@@ -248,6 +253,8 @@ fn run_delivery(command: DeliveryCommand, config: Option<PathBuf>) -> Result<(),
 
 fn run_git_delivery(command: GitDeliveryCommand) -> Result<(), Failure> {
     match command {
+        GitDeliveryCommand::SourcePreview(args) => source::run(args, false),
+        GitDeliveryCommand::SourcePublish(args) => source::run(args, true),
         GitDeliveryCommand::GithubPreview(args) => github::run(args, false),
         GitDeliveryCommand::GithubPublish(args) => github::run(args, true),
         GitDeliveryCommand::GithubSync(args) => github::synchronize(args),

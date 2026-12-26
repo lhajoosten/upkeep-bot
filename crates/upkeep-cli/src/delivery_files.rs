@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>, Failure> {
+pub(super) fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>, Failure> {
     let result = Command::new("git")
         .current_dir(path)
         .env_clear()
