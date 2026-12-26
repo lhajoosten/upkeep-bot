@@ -143,38 +143,26 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     let target = Target::read(&args)?;
     let (report, title, body) = pr_context::render(&args.evidence, None)?;
     let changes = verified_changes(&args, &target, &report)?;
-    let candidate = review::Candidate::new(&target, &report, "source-v1", None)?;
+    let mut candidate = review::Candidate::new(&target, &report, "source-v1", None)?;
+    candidate.source = format!("upkeep/{}", &candidate.scope()[..32]);
     let reason = target.deferral(&report);
-    // A local target cannot attest remote installation scope or draft semantics.
-    // Never acquire credentials or stage a branch before both are established.
-    if publish && reason.is_none() {
-        return Err(Failure::new(
-            5,
-            "Source publication unsupported: app Git push and atomic exact-base, exact-head draft creation and retry safety are unverified",
-        ));
-    }
-    let observation = if args.inspect {
-        Some(remote::inspect(
-            &target,
-            if args.disposable_pilot {
-                remote::GrantProfile::DisposablePilot
-            } else {
-                remote::GrantProfile::ReadOnly
-            },
-            &remote::Proposal {
-                branch: &candidate.source,
-                title: &title,
-                body: &body,
-            },
-        )?)
+    let proposal = remote::Proposal {
+        branch: &candidate.source,
+        title: &title,
+        body: &body,
+    };
+    let receipt = if publish && reason.is_none() {
+        Some(remote::publish(&target, &proposal, &candidate, &changes)?)
     } else {
         None
     };
+    let observation = inspect(&args, &target, &proposal)?;
     let output = json!({
         "provider": "source",
         "mode": if publish { "publish" } else { "dry_run" },
-        "publication": "deferred",
-        "reason": reason.unwrap_or("source_publication_unverified"),
+        "publication": if receipt.is_some() { "published" } else { "deferred" },
+        "reason": if receipt.is_some() { None } else { Some(reason.unwrap_or("source_publication_unverified")) },
+        "receipt": receipt,
         "target": target,
         "expected_base": report.base_revision,
         "patch_sha256": report.patch_sha256,
@@ -192,6 +180,22 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         "observation": observation
     });
     output_line(&output.to_string())
+}
+
+fn inspect(
+    args: &Args,
+    target: &Target,
+    proposal: &remote::Proposal<'_>,
+) -> Result<Option<remote::Observation>, Failure> {
+    if !args.inspect {
+        return Ok(None);
+    }
+    let profile = if args.disposable_pilot {
+        remote::GrantProfile::DisposablePilot
+    } else {
+        remote::GrantProfile::ReadOnly
+    };
+    remote::inspect(target, profile, proposal).map(Some)
 }
 
 #[cfg(test)]

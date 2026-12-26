@@ -4,6 +4,7 @@ mod azure;
 mod branch_handoff;
 mod cargo_workspace;
 mod delivery_files;
+mod delivery_git;
 mod feeds;
 mod foundry;
 mod github;

@@ -24,7 +24,7 @@ upkeep source-preview --path . --target ../source.json \
 
 Preview reconstructs the prepared files from committed blobs and checks the patch and file digests. It prints the deterministic proposal head, files and draft title and body without network access. The expected base must be the current checkout HEAD and the report's full SHA-1 object ID. Source SHA-256 repositories and active-PR budgets are currently outside this adapter's supported scope.
 
-An optional rollout uses the existing report-only default and group and ecosystem filters. A policy deferral can be evaluated through source-publish. A publication-eligible request exits 5 with an explicit unsupported result before acquiring credentials or attempting repository writes.
+An optional rollout uses the existing report-only default and group and ecosystem filters. A policy deferral can be evaluated through source-publish. A publication-eligible request outside the explicitly authorized private pilot exits 5 before acquiring credentials.
 
 ## Inspect a picked installation
 
@@ -35,6 +35,14 @@ On the protected operator runner, set `UPKEEP_SOURCE_REPOSITORY_ID` and `UPKEEP_
 Upkeep checks expiration, the exact action set and the single picked repository before using the token. The transport can only GET metadata for that repository, GET its open PRs filtered by proposal head, and GET matching PR details. It never pushes Git refs, creates PRs, or writes cards. A matching draft must have the expected bot author, branch pair, repository, stored base, list/detail head, title and body. A match is an observation of Source's metadata. The live ref is explicitly unverified and an observation does not authorize mutation. Pagination, conflicting matches, changed text and unverifiable metadata fail closed.
 
 The app secret is used only at the install token route. The installation token is used only for repository REST reads. Neither is written to disk or printed. An HTTP error prints the status and operation without including response bodies. Calls have a timeout and do not follow redirects or automatically retry token exchanges. On 401 or 403, confirm installation and permissions before retrying. On 429 or service errors, wait and rerun the preflight. To revoke access, disable the operator invocation, uninstall the app and rotate the app secret if exposed. Preserve existing branches and proposals during rollback. [Source app guide](https://source.tanstack.com/docs/apps/build) · [Install an app](https://source.tanstack.com/docs/apps/install)
+
+## Create or reuse a draft in the private pilot
+
+The writer is restricted to the existing private `lhajoosten/source-app-pilot` repository and Upkeep app installation on `main`. Once the owner approves the exact prepared base and patch, set the same protected runner credential and IDs as for inspection. Set the external descriptor's rollout to publish for npm, and set `UPKEEP_SOURCE_PILOT_PUBLISH=true` only for the approved invocation of `source-publish` with the same report, patch and target arguments. Keep the exact five-grant installation. The tool returns a draft receipt only after checking the exact live refs and app-attributed draft.
+
+The proposal ref is stable for one repository and dependency group or declaration. An empty expected-value Git lease permits only ref creation. Only the process that receives explicit confirmation it created the ref may submit the draft. Other processes can reuse an exact existing draft after checking its author, state, revisions and text. Changed or closed drafts, and pre-existing branches without an exact draft, require operator review. An ambiguous PR response triggers bounded readback with no repeat create request.
+
+Source's documented draft API takes branch names. The pilot checks exact base and head around creation and withholds a receipt on drift. A draft may remain if a ref moves during the request or if the response cannot be reconciled. Inspect it manually and preserve any human changes. The pilot takes no actions to update, delete or merge branches or drafts. [Source draft API](https://source.tanstack.com/docs/pull-requests-drafts)
 
 ## Source CI examples
 
