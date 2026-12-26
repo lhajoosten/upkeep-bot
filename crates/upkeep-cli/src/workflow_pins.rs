@@ -15,6 +15,9 @@ pub(super) struct Args {
     /// Consumer root. GitHub discovery checks .github/workflows.
     #[arg(long, default_value = ".")]
     path: PathBuf,
+    /// Source TypeScript workflow input. Native pin semantics are unsupported.
+    #[arg(long)]
+    source: Option<PathBuf>,
     /// Repository-relative Azure pipeline YAML file, repeatable.
     #[arg(long)]
     azure: Vec<String>,
@@ -471,6 +474,12 @@ fn plan(
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
+    if args.source.is_some() {
+        return Err(Failure::new(
+            4,
+            "TanStack Source TypeScript workflow pins are unsupported",
+        ));
+    }
     if let Some(repository) = &args.repository
         && (!(2..=3).contains(&repository.split('/').count())
             || !repository.split('/').all(identity))
