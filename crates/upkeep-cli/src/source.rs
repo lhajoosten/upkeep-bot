@@ -1,4 +1,6 @@
 //! Offline TanStack Source dependency delivery and publication capability gate.
+mod remote;
+
 use crate::{Failure, azure, delivery_files, output_line, pr_context, review};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -10,6 +12,9 @@ pub(super) struct Args {
     /// Operator-owned Source target descriptor outside the checkout.
     #[arg(long)]
     target: PathBuf,
+    /// Inspect Source using a single-repository, read-only app installation.
+    #[arg(long)]
+    inspect: bool,
     /// Checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -53,8 +58,19 @@ fn revision(value: &str) -> bool {
 }
 
 impl Target {
+    fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.repository)
+    }
+
     fn read(args: &Args) -> Result<Self, Failure> {
-        let root = args.path.canonicalize().map_err(|_| invalid())?;
+        let root = delivery_files::git(&args.path, &["rev-parse", "--show-toplevel"])?;
+        let root = String::from_utf8(root).map_err(|_| invalid())?;
+        let root = PathBuf::from(root.trim_end_matches(['\r', '\n']))
+            .canonicalize()
+            .map_err(|_| invalid())?;
+        if args.path.canonicalize().map_err(|_| invalid())? != root {
+            return Err(invalid());
+        }
         let path = args.target.canonicalize().map_err(|_| invalid())?;
         if path.starts_with(root) {
             return Err(invalid());
@@ -95,17 +111,38 @@ impl Target {
     }
 }
 
-pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
-    let target = Target::read(&args)?;
-    let (report, title, body) = pr_context::render(&args.evidence, None)?;
-    if report.base_revision != target.base_revision {
-        return Err(Failure::new(5, "Source preparation differs from expected base"));
+fn verified_changes(
+    args: &Args,
+    target: &Target,
+    report: &pr_context::Prepared,
+) -> Result<std::collections::BTreeMap<PathBuf, String>, Failure> {
+    let head = delivery_files::git(&args.path, &["rev-parse", "--verify", "HEAD"])?;
+    if report.base_revision != target.base_revision
+        || !std::str::from_utf8(&head).is_ok_and(|head| head.trim_end() == target.base_revision)
+    {
+        return Err(Failure::new(
+            5,
+            "Source preparation differs from expected base",
+        ));
     }
-    let embedded = delivery_files::embedded(&report)?;
-    let changes = delivery_files::apply(&args.path, &report, &args.evidence.patch)?;
+    let embedded = delivery_files::embedded(report)?;
+    let changes = delivery_files::apply(&args.path, report, &args.evidence.patch)?;
     if changes.is_empty() || embedded.is_some_and(|files| files != changes) {
         return Err(Failure::new(5, "Source patch differs from preparation"));
     }
+    Ok(changes)
+}
+
+pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
+    if publish && args.inspect {
+        return Err(Failure::new(
+            5,
+            "Source inspection is available only through source-preview",
+        ));
+    }
+    let target = Target::read(&args)?;
+    let (report, title, body) = pr_context::render(&args.evidence, None)?;
+    let changes = verified_changes(&args, &target, &report)?;
     let candidate = review::Candidate::new(&target, &report, "source-v1", None)?;
     let reason = target.deferral(&report);
     // A local target cannot attest remote installation scope or draft semantics.
@@ -113,9 +150,21 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
     if publish && reason.is_none() {
         return Err(Failure::new(
             5,
-            "Source publication unsupported: installation scope, protected refs and native draft creation require verification",
+            "Source publication unsupported: app Git push and atomic exact-base, exact-head draft creation and retry safety are unverified",
         ));
     }
+    let observation = if args.inspect {
+        Some(remote::inspect(
+            &target,
+            &remote::Proposal {
+                branch: &candidate.source,
+                title: &title,
+                body: &body,
+            },
+        )?)
+    } else {
+        None
+    };
     let output = json!({
         "provider": "source",
         "mode": if publish { "publish" } else { "dry_run" },
@@ -135,7 +184,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
             "body": body,
             "draft": true
         },
-        "observation": null
+        "observation": observation
     });
     output_line(&output.to_string())
 }
@@ -144,7 +193,7 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
 mod tests {
     use super::*;
 
-    fn target() -> Target {
+    pub(super) fn target() -> Target {
         Target {
             owner: "lhajoosten".into(),
             repository: "consumer".into(),
@@ -174,7 +223,12 @@ mod tests {
 
     #[test]
     fn requires_a_full_nonzero_base_object_id() {
-        for base in ["main".into(), "a".repeat(39), "0".repeat(40), "g".repeat(40)] {
+        for base in [
+            "main".into(),
+            "a".repeat(39),
+            "0".repeat(40),
+            "g".repeat(40),
+        ] {
             let mut input = target();
             input.base_revision = base;
             assert!(input.validate().is_err());
