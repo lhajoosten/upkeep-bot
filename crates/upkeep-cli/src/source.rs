@@ -1,5 +1,6 @@
 //! Offline TanStack Source dependency delivery and publication capability gate.
 mod remote;
+mod target_file;
 
 use crate::{Failure, azure, delivery_files, output_line, pr_context, review};
 use serde::{Deserialize, Serialize};
@@ -71,11 +72,7 @@ impl Target {
         if args.path.canonicalize().map_err(|_| invalid())? != root {
             return Err(invalid());
         }
-        let path = args.target.canonicalize().map_err(|_| invalid())?;
-        if path.starts_with(root) {
-            return Err(invalid());
-        }
-        let bytes = pr_context::read(&args.target, 64 * 1024).map_err(|_| invalid())?;
+        let bytes = target_file::read(&args.target, &root)?;
         let target: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         target.validate()?;
         Ok(target)
