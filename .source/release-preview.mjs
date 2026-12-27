@@ -9,10 +9,22 @@ export async function inspect(root, repository, read, draft = false) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   const source = git('rev-parse', 'HEAD')
   const producer = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: new URL('../release-provider/', import.meta.url), encoding: 'utf8' }).trim()
+  const rebuild = (base, numbers) => compute(root, repository, read, producer, base, numbers)
+  const plan = await rebuild(source, await selfPullNumbers(root, ''))
+  if (draft) {
+    const { propose } = await import('./release-draft.mjs')
+    return propose(root, plan, read, rebuild)
+  }
+  return { kind: plan.kind, source, baseline: plan.baseline, previousVersion: plan.previousVersion, version: plan.review?.version,
+    pulls: plan.changes.map(item => item.number), writes: plan.writes }
+}
+
+// Source verifies the complete landing range even for a historical review.
+async function compute(root, repository, read, producer, source, numbers) {
   const config = await readReleaseConfig(root, source)
   const { baseline, previousVersion } = await boundary(root, source, config.startSha)
   const pulls = []
-  for (const n of await selfPullNumbers(root, '')) {
+  for (const n of numbers) {
     const pull = mergedPull(await read('/pulls/' + n), n)
     if (pull.headRepository !== repository) throw Error('Review cross-repository landing')
     pulls.push({ ...pull, repository, state: 'merged', base: 'main' })
@@ -25,12 +37,7 @@ export async function inspect(root, repository, read, draft = false) {
   }
   const changes = await sourceChanges({ root, repository, baseline, source, rows: pulls, readSquashedHeadTree: tree })
   const plan = await planSource({ root, repository, producer, source, baseline, previousVersion, changes, config, provider: 'source' })
-  if (draft) {
-    const { propose } = await import('./release-draft.mjs')
-    return propose(root, plan, read)
-  }
-  return { kind: plan.kind, source, baseline, previousVersion, version: plan.review?.version,
-    pulls: changes.map(item => item.number), writes: plan.writes }
+  return { ...plan, previousVersion }
 }
 
 // The public API supplies evidence for this public repository. Keep the

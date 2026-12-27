@@ -62,7 +62,35 @@ export async function buildHead(root, plan, title) {
   return plan.baseline === landing ? retainPrevious(root, head, source, title) : head
 }
 
-export async function propose(root, plan, read) {
+// A maintainer can advance the existing proposal without rewriting its history.
+// Rebuild both trees. Never take generated content from a PR or execute its code.
+export async function verifyRefresh(root, current, expected, plan, title, rebuild) {
+  const value = async (...args) => (await git(root, ...args)).trim()
+  await fetchSourceHead(root, current)
+  const parents = (await value('show', '-s', '--format=%P', current)).split(' ')
+  if (parents.length !== 2 || parents[0] !== plan.source
+    || await value('show', '-s', '--format=%B', current) !== title
+    || await value('rev-parse', current + '^{tree}') !== await value('rev-parse', expected + '^{tree}')) {
+    throw Error('Refresh does not match the generated proposal')
+  }
+  const previous = parents[1]
+  const base = await value('rev-parse', previous + '^1')
+  if (base === plan.source) throw Error('Expected an earlier review base')
+  await git(root, 'merge-base', '--is-ancestor', base, plan.source)
+  const { changes } = JSON.parse(await value('show', previous + ':.rolling-release/review.json'))
+  if (!Array.isArray(changes) || changes.length > 1000
+    || !changes.every(item => Number.isSafeInteger(item.number) && item.number > 0)) throw Error('Invalid review history')
+  const prior = await rebuild(base, changes.map(item => item.number))
+  if (prior.kind !== 'release' || prior.baseline !== plan.baseline) throw Error('Release boundary changed')
+  const priorTitle = 'chore(release): prepare v' + prior.review.version
+  const regenerated = await buildHead(root, prior, priorTitle)
+  if (await value('show', '-s', '--format=%B', previous) !== priorTitle
+    || await value('rev-parse', previous + '^{tree}') !== await value('rev-parse', regenerated + '^{tree}')) {
+    throw Error('Earlier proposal differs from its verified release plan')
+  }
+}
+
+export async function propose(root, plan, read, rebuild) {
   const { source, review } = plan
   const url = checkJob(process.env, source)
   const project = await native(url, '')
@@ -82,9 +110,14 @@ export async function propose(root, plan, read) {
   const title = 'chore(release): prepare v' + review.version
   const before = await current()
   const existing = await openDraft(read)
-  const head = await buildHead(root, plan, title)
+  let head = await buildHead(root, plan, title)
   await verifyGeneratedTree(root, source, head, plan.files)
   const migrating = before === previous && plan.baseline === landing
+  if (existing && before && before !== head) {
+    checkDraft(existing, plan, before, title)
+    await verifyRefresh(root, before, head, plan, title, rebuild)
+    head = before
+  }
   if (before && !migrating && before !== head) throw Error('Release branch differs from the verified plan')
   let number
   if (existing) {

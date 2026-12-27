@@ -1,6 +1,11 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { preparePilotCommit } from '../release-provider/src/source/proposal.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { checkJob, checkDraft } from './release-draft.mjs'
+import { checkJob, checkDraft, verifyRefresh } from './release-draft.mjs'
 
 const source = '1'.repeat(40)
 const head = '2'.repeat(40)
@@ -38,4 +43,39 @@ test('reuse requires exact bot ownership, draft status, both commits and release
     { baseSha: head }, { headSha: source }, { state: 'closed' }, { head: 'feature' },
     { base: 'feature' }, { title: '' }, { body: 'Other notes' }, { autoMerge: {} },
   ]) assert.throws(() => checkDraft({ ...draft, ...edit }, plan, head, title))
+})
+
+test('refresh verifies both trees, parent order, title and release boundary', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'refresh-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  git('init','-q')
+  git('config','user.name','Test')
+  git('config','user.email','fixture@example.invalid')
+  git('commit','-q','--allow-empty','-m','base')
+  const base = git('rev-parse','HEAD')
+  git('commit','-q','--allow-empty','-m','next')
+  const source = git('rev-parse','HEAD')
+  const files = new Map([['.rolling-release/review.json',JSON.stringify({ changes: [{number: 7}] })]])
+  const prior = {kind: 'release', source: base, files, baseline: base, review: {version:'1.2.3'}}
+  const plan = {source, baseline: base}
+  const previous = (await preparePilotCommit({root, source: base, files, title})).head
+  const expected = (await preparePilotCommit({root, source, files: new Map([['CHANGELOG.md','new']]), title})).head
+  const merge = (a,b,tree,subject) => git('commit-tree',tree+'^{tree}','-p',a,'-p',b,'-m',subject)
+  const good = merge(source,previous,expected,title)
+  const rebuild = (sha, numbers) => {
+    assert.equal(sha, base)
+    assert.deepEqual(numbers, [7])
+    return prior
+  }
+  const verify = (head, fn = rebuild) => verifyRefresh(root,head,expected,plan,title,fn)
+  await verify(good)
+  for (const bad of [expected, merge(previous,source,expected,title),
+    merge(source,previous,previous,title), merge(source,previous,expected,'wrong')]) {
+    await assert.rejects(verify(bad), /does not match/)
+  }
+  await assert.rejects(verify(good, () => ({ ...prior, baseline: source })), /boundary/)
+  const altered = new Map([...files, ['unreviewed', 'file']])
+  const bad = (await preparePilotCommit({root,source:base,files:altered,title})).head
+  await assert.rejects(verify(merge(source,bad,expected,title)), /Earlier proposal differs/)
 })
