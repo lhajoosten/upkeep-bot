@@ -2,25 +2,47 @@
 
 <img width="2172" height="724" alt="Upkeep Bot" src="https://github.com/user-attachments/assets/e0c743aa-508c-4bd9-9f08-6bb0dddc89d0" />
 
-Upkeep finds Python and npm dependencies, checks what the lockfiles actually installed, and proposes updates under your repository policy. You can review a plan locally, prepare a verified patch, then publish a draft pull request through Azure DevOps or GitHub, or a draft merge request on GitLab.com.
+Upkeep compares dependency declarations with locked versions and plans updates under your repository policy. Review the plan, prepare a patch in isolation, then decide whether to open a draft. Scanning and inventory run offline without package scripts or credentials.
 
-**Start read-only.** Scanning and inventory run offline without package scripts or credentials. Preparing a patch and publishing it are separate commands. Delivery defaults to report-only.
+[Configuration](docs/configuration.md) · [Preparation](docs/preparation.md) · [Operational readiness](docs/operational-readiness.md) · [Security](SECURITY.md)
 
-[Releases](https://github.com/lhajoosten/upkeep-bot/releases) · [Configuration](docs/configuration.md) · [Azure Pipelines](docs/monitoring.md) · [Operational readiness](docs/operational-readiness.md) · [Security](SECURITY.md)
+## Choose a provider
+
+| Provider | Workflow | Authentication for delivery |
+| --- | --- | --- |
+| [TanStack Source](docs/source-delivery.md) | Protected CI inventory and offline draft preview. Native draft creation is limited to the pilot. | Native job identity for inventory. Optional installation preflight runs separately. |
+| [GitHub](docs/github-delivery.md) | Preview, inspect and explicitly publish a draft PR. | A short-lived GitHub App installation token on the trusted runner. |
+| [Azure DevOps](docs/azure-delivery.md) | Preview an Azure Repos draft and use [Azure Pipelines](docs/monitoring.md) for controlled delivery. | Azure DevOps service connection with a short-lived Entra token. |
+| [GitLab.com](docs/gitlab-delivery.md) | Preview and create a draft merge request. | A scoped token on the delivery runner. |
+
+### TanStack Source
+
+In this repository, sign in with the Source CLI and run `src ci start upkeep-inventory --ref main`. The [manual job](.source/workflows/upkeep-inventory.ts) builds the exact protected commit under test and retains checksummed reports for three days. It cannot change dependencies or open a PR. For other repositories, pin the external Upkeep checkout to a reviewed commit and adjust the repository guard and inventory commands.
+
+### GitHub Actions and Azure Pipelines
+
+Install the CLI as described below. Keep target descriptors under operator control. Supply the report and patch from the same preparation run. Both preview commands work without credentials.
+
+```sh
+upkeep github-preview --target .upkeep/github.json --report prepared.json --patch update.patch
+upkeep azure-preview --target azure-target.json --report prepared.json --patch update.patch
+```
+
+Keep publication separate from preview. Review the provider-specific permissions in the table before enabling writes. Drafts remain subject to branch protection and human review.
 
 ## Scan your repository with Docker
 
-Run this in the repository you want to inspect. Docker needs access to GHCR to pull the Linux/amd64 image. If the pull returns `unauthorized`, authenticate to GHCR with package read access or use the source installation below.
+Run this in the repository you want to inspect. Set `UPKEEP_DIGEST` to the verified digest of a [published image](docs/container-evidence.md), including the `sha256:` prefix. Docker needs access to GHCR to pull the Linux/amd64 image. If the pull returns `unauthorized`, authenticate to GHCR with package read access or use the source installation below.
 
 ```sh
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  ghcr.io/lhajoosten/upkeep-bot:v0.5.1 scan --format json
+  "ghcr.io/lhajoosten/upkeep-bot@${UPKEEP_DIGEST:?set a verified sha256 digest}" scan --format json
 ```
 
 Look for `manifests`, `dependencies` and `diagnostics`. To see installed versions, replace `scan --format json` with `inventory`. Exit code **4** means coverage is incomplete. Check the diagnostics before acting on the results.
 
-The image runs as UID/GID 1000. On Linux, add `--user "$(id -u):$(id -g)"` before the image name if the checkout requires your user ID. For automation, [verify and pin an image digest](docs/container-evidence.md). The `latest` tag follows stable releases and `edge` follows verified main builds.
+The image runs as UID/GID 1000. On Linux, add `--user "$(id -u):$(id -g)"` before the image name if the checkout requires your user ID. For automation, [verify and pin an image digest](docs/container-evidence.md).
 
 Use [workflow-pins](docs/workflow-pins.md) for a separate offline inventory of GitHub reusable workflows and Azure pipeline template references, preview one verified commit update, or explicitly authorize a GitHub draft from that preview.
 
@@ -29,8 +51,9 @@ Use [workflow-pins](docs/workflow-pins.md) for a separate offline inventory of G
 Install [rustup](https://rustup.rs/), Git and a native linker such as Ubuntu's `build-essential`. The workspace pins the Rust toolchain. The initial install downloads dependencies.
 
 ```sh
-git clone https://github.com/lhajoosten/upkeep-bot.git
+git clone https://source.tanstack.com/@lhajoosten/upkeep-bot.git
 cd upkeep-bot
+git checkout --detach 9d522bf36f01953c6498f83c06fd486f21a65b20
 cargo install --locked --path crates/upkeep-cli
 upkeep --version
 ```

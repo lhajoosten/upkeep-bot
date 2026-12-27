@@ -1,6 +1,6 @@
 import { defineWorkflow, manual, setup } from '@tanstack-source/ci'
 
-const producer = '8df1f849a656d18020f403a71081f4b1ec61cac2'
+const producer = 'ad5099e0f71f23de9371bf17f9ff12fc6487536a'
 export default defineWorkflow('rolling-release-preview', {
   on: [manual({})],
 }).job('preview', {
