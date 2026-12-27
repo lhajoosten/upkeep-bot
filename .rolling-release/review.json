@@ -1,99 +1,87 @@
 {
   "schema": 1,
-  "producer": "98d74f7baf4977d3275f63a4dea05804e6fe2d80",
-  "publishImage": false,
+  "provider": "source",
+  "producer": "ad5099e0f71f23de9371bf17f9ff12fc6487536a",
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "f2febe048cc844b026265b7c07ade5c3e6b8bef7",
-  "source": "13c3d0173716f2609046a04b30e7f1b232d94f61",
-  "previousVersion": "0.11.0",
+  "baseline": "45716fe99f65855855c4c4562049062d1b7be476",
+  "source": "bc664964b0bc34235272345319136de998c6421e",
+  "previousVersion": "0.12.0",
   "changes": [
     {
-      "number": 259,
-      "title": "chore(deps): Update regex from 1.13.1 to 1.13.2",
+      "number": 279,
+      "title": "chore(deps): Update ureq from 3.5.2 to 3.6.0",
       "author": "up-keep-bot[bot]",
       "requiredAction": null
     },
     {
-      "number": 260,
-      "title": "ci(quality): enforce lint and configure dependency maintenance",
+      "number": 281,
+      "title": "feat(source): add verified dependency delivery previews",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 261,
-      "title": "feat(workflows): publish atomic reusable workflow pin groups",
+      "number": 282,
+      "title": "feat(source): publish and reconcile create-only pilot drafts",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 263,
-      "title": "refactor(quality): resolve strict lint gate violations",
+      "number": 283,
+      "title": "fix(source): bind picked grants and prepare registry-free resolvers",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 268,
-      "title": "feat(pnpm): maintain compatible version-range groups",
+      "number": 284,
+      "title": "ci(source): enforce strict lint and add read-only project reports",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 269,
-      "title": "feat(github): synchronize receipt-bound proposal branches",
+      "number": 285,
+      "title": "fix(source): build from protected main and restore release previews",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 270,
-      "title": "feat(python): publish recurring dependency groups",
+      "number": 286,
+      "title": "ci(source): prepare verified native release drafts on protected main",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 272,
-      "title": "fix(github): wait for synchronization readback",
+      "number": 288,
+      "title": "ci(source): prepare Docker Hub revision tags and image descriptions",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 275,
-      "title": "fix(github): skip archived installed consumers",
+      "number": 289,
+      "title": "docs(readme): refresh the Upkeep header",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 276,
-      "title": "fix(pnpm): disable skill linking during preparation",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 277,
-      "title": "chore(deps): Update serde-saphyr from 2.1.1 to 2.2.0",
-      "author": "up-keep-bot[bot]",
-      "requiredAction": null
-    },
-    {
-      "number": 278,
-      "title": "fix(npm): handle larger public registry packuments",
+      "number": 290,
+      "title": "fix(source): verify refreshed drafts against both release plans",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.12.0",
+  "version": "0.13.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "f77b87c6eade1336823c96fa332d76415abd061107b78b7fbc7eae39eb7f655b"
+      "sha256": "5fccd7239d6506f86fe7aa6c0cc4820a9f54bfdbbbd1c8983e76c00c4b155768"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "fff705a871d5dfa639c8ee165186b5a38d40682bfd8630cbf46ce919a67b75e2"
+      "sha256": "1df52fe2e35092f17857e356d17cda42acc66f74233639def7336a3ad161e99c"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "0f394b7333e706a88612ddb58d4c91dc1e015f87cb2a82ae59fb2ed3a1195385"
+      "sha256": "2c78e81548d49ea18f9f6168c906b53015b7d8eef229f7558aa6a48ebdc7fe68"
     }
   ]
 }

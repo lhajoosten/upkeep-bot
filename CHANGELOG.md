@@ -2,6 +2,30 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.13.0
+
+### ✨ Features
+
+- add verified dependency delivery previews ([#281](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/281)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- publish and reconcile create-only pilot drafts ([#282](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/282)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+
+### 🐛 Fixes
+
+- bind picked grants and prepare registry-free resolvers ([#283](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/283)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- build from protected main and restore release previews ([#285](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/285)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- verify refreshed drafts against both release plans ([#290](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/290)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+
+### 📚 Documentation
+
+- refresh the Upkeep header ([#289](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/289)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+
+### 🔧 Internal maintenance
+
+- Update ureq from 3.5.2 to 3.6.0 ([#279](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/279)) by [@up-keep-bot&#91;bot&#93;](https://source.tanstack.com/@up-keep-bot%5Bbot%5D)
+- enforce strict lint and add read-only project reports ([#284](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/284)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- prepare verified native release drafts on protected main ([#286](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/286)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- prepare Docker Hub revision tags and image descriptions ([#288](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/288)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+
 ## v0.12.0
 
 ### ✨ Features
