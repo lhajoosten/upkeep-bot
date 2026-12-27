@@ -270,3 +270,46 @@ fn changed_or_foreign_drafts_fail_closed() {
         );
     }
 }
+
+#[test]
+fn shared_grant_cannot_choose_the_operator_binding_or_redirect_a_read() {
+    let mut reply = grant_response();
+    reply["actions"] = json!(PILOT_ACTIONS);
+    reply["repos"] = json!(["lhajoosten/other", REPO]);
+    reply["binding"] = json!({"target": "lhajoosten/other", "approved": "lhajoosten/other"});
+    let mut grant: InstallationGrant = serde_json::from_value(reply).unwrap();
+    let now = jiff::Timestamp::now();
+    assert!(grant.binding.is_none());
+    assert!(
+        grant
+            .verify(REPO, GrantProfile::DisposablePilot, now)
+            .is_err()
+    );
+    grant.binding = Some(PickedBinding {
+        target: REPO.into(),
+        approved: format!("{REPO},lhajoosten/other"),
+    });
+    assert!(grant.verify(REPO, GrantProfile::ReadOnly, now).is_err());
+    assert!(
+        grant
+            .verify("lhajoosten/other", GrantProfile::DisposablePilot, now)
+            .is_err()
+    );
+    assert!(
+        grant
+            .verify(REPO, GrantProfile::DisposablePilot, now)
+            .is_ok()
+    );
+    let (origin, server) = script(vec![(
+        "GET /api/v1/repos/lhajoosten/consumer HTTP/1.1",
+        "fixture-grant",
+        200,
+        json!({"id":"selected"}),
+    )]);
+    let response: Value = Remote::new(&origin)
+        .get(&grant, RepositoryRead::Metadata)
+        .ok()
+        .unwrap();
+    assert_eq!(response["id"], "selected");
+    server.join().unwrap();
+}

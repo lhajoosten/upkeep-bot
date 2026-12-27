@@ -1,5 +1,6 @@
 //! TanStack Source installation preflight and read-only REST observations.
 use super::{Failure, Target, revision};
+mod picked;
 mod publish;
 pub(super) use publish::publish;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -38,6 +39,14 @@ struct InstallationGrant {
     actions: Vec<String>,
     // Source returns a list for picked repositories and "all" for account-wide scope.
     repos: Vec<String>,
+    // Only the protected operator can supply this target and selection.
+    #[serde(skip)]
+    binding: Option<PickedBinding>,
+}
+
+struct PickedBinding {
+    target: String,
+    approved: String,
 }
 
 #[derive(Deserialize)]
@@ -63,7 +72,15 @@ impl InstallationGrant {
                 .map_err(|_| error("invalid installation token expiration"))?,
         };
         let remaining = expiry.as_millisecond() - now.as_millisecond();
-        if self.repos != [repository]
+        let scoped = match &self.binding {
+            None => self.repos == [repository],
+            Some(binding) => {
+                matches!(profile, GrantProfile::DisposablePilot)
+                    && binding.target == repository
+                    && picked::matches(&self.repos, repository, &binding.approved)
+            }
+        };
+        if !scoped
             || self.actions.len() != expected.len()
             || !expected
                 .iter()
@@ -72,7 +89,7 @@ impl InstallationGrant {
             || !(1..=3_600_000).contains(&remaining)
         {
             return Err(error(
-                "installation token is expired or differs from the required single-repository grant profile",
+                "installation token is expired or differs from the required picked grant profile",
             ));
         }
         Ok(())
@@ -218,7 +235,17 @@ impl<'a> Remote<'a> {
             .post(format!("{}/app/installs/{installation}/token", self.origin))
             .header("Authorization", bearer(app_secret)?)
             .send(&[][..]);
-        let grant: InstallationGrant = decode(response, "installation token exchange")?;
+        let mut grant: InstallationGrant = decode(response, "installation token exchange")?;
+        if matches!(profile, GrantProfile::DisposablePilot)
+            && let Some(value) = std::env::var_os("UPKEEP_SOURCE_PICKED_REPOSITORIES")
+        {
+            grant.binding = Some(PickedBinding {
+                target: repository.to_owned(),
+                approved: value
+                    .into_string()
+                    .map_err(|_| error("invalid picked list"))?,
+            });
+        }
         grant.verify(repository, profile, jiff::Timestamp::now())?;
         Ok(grant)
     }
@@ -228,8 +255,10 @@ impl<'a> Remote<'a> {
         grant: &InstallationGrant,
         operation: RepositoryRead<'_>,
     ) -> Result<T, Failure> {
-        let [repository] = grant.repos.as_slice() else {
-            return Err(error("inspection requires exactly one repository"));
+        let repository = match (&grant.binding, grant.repos.as_slice()) {
+            (Some(binding), _) => &binding.target,
+            (None, [only]) => only,
+            _ => return Err(error("inspection requires exactly one bound repository")),
         };
         let base = format!("{}/repos/{repository}", self.origin);
         let request = match operation {

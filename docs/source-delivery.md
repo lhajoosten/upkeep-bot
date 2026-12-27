@@ -36,6 +36,10 @@ Upkeep checks expiration, the exact action set and the single picked repository 
 
 The app secret is used only at the install token route. The installation token is used only for repository REST reads. Neither is written to disk or printed. An HTTP error prints the status and operation without including response bodies. Calls have a timeout and do not follow redirects or automatically retry token exchanges. On 401 or 403, confirm installation and permissions before retrying. On 429 or service errors, wait and rerun the preflight. To revoke access, disable the operator invocation, uninstall the app and rotate the app secret if exposed. Preserve existing branches and proposals during rollback. [Source app guide](https://source.tanstack.com/docs/apps/build) · [Install an app](https://source.tanstack.com/docs/apps/install)
 
+## Shared picked installation
+
+The default is one picked repository. For the existing five-grant pilot only, the protected operator can set `UPKEEP_SOURCE_PICKED_REPOSITORIES` to an independently approved comma-separated list of exact same-owner `owner/name` values including the target. Reconcile all repository IDs with the owner installation before changing this setting. Never take this list from a job, a checkout or a token response. The whole selection must match on exchange and before publication. Each invocation still reads only its independently bound target. The publisher remains limited to the original private pilot and its fixed installation, repository ID and main branch.
+
 ## Create or reuse a draft in the private pilot
 
 The writer is restricted to the existing private `lhajoosten/source-app-pilot` repository and Upkeep app installation on `main`. Once the owner approves the exact prepared base and patch, set the same protected runner credential and IDs as for inspection. Set the external descriptor's rollout to publish for npm, and set `UPKEEP_SOURCE_PILOT_PUBLISH=true` only for the approved invocation of `source-publish` with the same report, patch and target arguments. Keep the exact five-grant installation. The tool returns a draft receipt only after checking the exact live refs and app-attributed draft.
