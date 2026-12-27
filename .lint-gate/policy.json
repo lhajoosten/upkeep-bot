@@ -1,5 +1,6 @@
 {
   "mode": "strict",
+  "allow_empty": false,
   "nesting_limits": {"rust": 3, "python": 3},
   "parameter_limits": {"rust": 5, "python": 5},
   "severities": {

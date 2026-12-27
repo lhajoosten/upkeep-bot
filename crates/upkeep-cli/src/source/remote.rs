@@ -57,6 +57,17 @@ enum Expiration {
 }
 
 impl InstallationGrant {
+    fn matches_scope(&self, repository: &str, profile: GrantProfile) -> bool {
+        match &self.binding {
+            None => self.repos == [repository],
+            Some(binding) => {
+                matches!(profile, GrantProfile::DisposablePilot)
+                    && binding.target == repository
+                    && picked::matches(&self.repos, repository, &binding.approved)
+            }
+        }
+    }
+
     fn verify(
         &self,
         repository: &str,
@@ -72,15 +83,7 @@ impl InstallationGrant {
                 .map_err(|_| error("invalid installation token expiration"))?,
         };
         let remaining = expiry.as_millisecond() - now.as_millisecond();
-        let scoped = match &self.binding {
-            None => self.repos == [repository],
-            Some(binding) => {
-                matches!(profile, GrantProfile::DisposablePilot)
-                    && binding.target == repository
-                    && picked::matches(&self.repos, repository, &binding.approved)
-            }
-        };
-        if !scoped
+        if !self.matches_scope(repository, profile)
             || self.actions.len() != expected.len()
             || !expected
                 .iter()
