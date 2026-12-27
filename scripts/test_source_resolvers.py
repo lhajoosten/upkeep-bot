@@ -6,7 +6,6 @@ import unittest
 
 
 SCRIPT = Path(__file__).with_name("source-resolvers.sh")
-BASE = "ghcr.io/astral-sh/uv@sha256:93691a80d82f3b979ffc967c95354ed4b1c0bb17d035208d73a648872e7a3b1c"
 
 
 class ResolverTests(unittest.TestCase):
@@ -20,22 +19,17 @@ test "$1" = --host && test "$2" = unix:///var/run/docker.sock || exit 7
 shift 2
 test -d "$DOCKER_CONFIG"
 case "$1" in
-  image)
-    if [ "$#" = 3 ]; then test "$FAIL" = cached; exit; fi
-    case "$5" in
-      *Architecture*) echo linux/amd64 ;;
-      *) printf 'sha256:%064d\\n' 1 ;;
-    esac ;;
-  pull) test "$FAIL" != pull ;;
+  info) echo linux/x86_64 ;;
   build)
-    cat Dockerfile >> "$LOG"
+    cat "$6/Dockerfile" >> "$LOG"
     test "$4" = --iidfile
-    printf 'sha256:%064d\\n' 2 > "$5" ;;
+    if [ "$6" = npm ]; then echo "$NPM" > "$5"; else echo "$UV" > "$5"; fi ;;
   run) test "$FAIL" != probe ;;
   *) exit 7 ;;
 esac
 """,
-                "curl": "true",
+                "curl": 'for arg do last=$arg; done; touch "$last"',
+                "unzip": "true",
                 "dpkg-deb": "true",
                 "sha256sum": 'read -r sum file; test "$FAIL" != "$file"',
             }.items():
@@ -45,24 +39,25 @@ esac
             run = subprocess.run(
                 ["bash", str(SCRIPT)], capture_output=True, text=True, timeout=10,
                 env={"PATH": f"{root}:/usr/bin:/bin", "LOG": str(log),
-                     "FAIL": failure, "TMPDIR": directory},
+                     "FAIL": failure, "TMPDIR": directory,
+                     "NPM": f"sha256:{2:064d}", "UV": f"sha256:{1:064d}"},
             )
             return run, log.read_text()
 
-    def test_cold_and_warm(self):
-        for mode in ["", "cached"]:
-            run, log = self.simulate(mode)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual(run.stdout.splitlines(), [f"sha256:{i:064d}" for i in [2, 1]])
-            self.assertEqual(log.count(" pull "), int(not mode))
-            self.assertIn("FROM " + BASE, log)
-            self.assertIn("build --pull=false --network=none", log)
-            self.assertEqual(log.count("--pull=never --network=none"), 2)
-            self.assertNotIn("docker.io", log)
-            self.assertNotIn(" push ", log)
+    def test_no_registry_or_build_network(self):
+        run, log = self.simulate()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [f"sha256:{i:064d}" for i in [2, 1]])
+        self.assertEqual(log.count("FROM scratch"), 2)
+        self.assertEqual(log.count("build --pull=false --network=none"), 2)
+        self.assertEqual(log.count("--pull=never --network=none"), 2)
+        self.assertEqual(log.count("sha256sum --check"), 5)
+        for forbidden in ["docker.io", "ghcr.io", " pull ", " push "]:
+            self.assertNotIn(forbidden, log)
 
     def test_refuse_unavailable_or_unverified_inputs(self):
-        for failure in ["pull", "node.tar.xz", "../atomic.deb", "probe"]:
+        for failure in ["npm/rootfs.tar.gz", "npm/node.tar.xz", "atomic.deb",
+                        "python/cpython.tar.gz", "uv.whl", "probe"]:
             with self.subTest(failure=failure):
                 run, log = self.simulate(failure)
                 self.assertNotEqual(run.returncode, 0)
