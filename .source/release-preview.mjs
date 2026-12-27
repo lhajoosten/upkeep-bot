@@ -5,7 +5,7 @@ import { selfPullNumbers } from '../release-provider/src/source/self-consumer.ts
 import { sourceChanges, planSource } from '../release-provider/src/source/preview.ts'
 import { mergedPull } from '../release-provider/src/source/remote.ts'
 
-export async function inspect(root, repository, read) {
+export async function inspect(root, repository, read, draft = false) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   const source = git('rev-parse', 'HEAD')
   const producer = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: new URL('../release-provider/', import.meta.url), encoding: 'utf8' }).trim()
@@ -25,6 +25,10 @@ export async function inspect(root, repository, read) {
   }
   const changes = await sourceChanges({ root, repository, baseline, source, rows: pulls, readSquashedHeadTree: tree })
   const plan = await planSource({ root, repository, producer, source, baseline, previousVersion, changes, config, provider: 'source' })
+  if (draft) {
+    const { propose } = await import('./release-draft.mjs')
+    return propose(root, plan, read)
+  }
   return { kind: plan.kind, source, baseline, previousVersion, version: plan.review?.version,
     pulls: changes.map(item => item.number), writes: plan.writes }
 }
@@ -34,13 +38,18 @@ export async function inspect(root, repository, read) {
 const repository = 'lhajoosten/upkeep-bot'
 if (process.env.TSS_REPO !== repository) throw Error('Unexpected Source repository')
 const endpoint = 'https://source.tanstack.com/api/v1/repos/' + repository
-const read = async path => {
-  if (path !== '' && !/^\/(pulls\/[1-9]\d*|commits\/[0-9a-f]{40})$/.test(path)) {
+const read = async (path, attempt = 0) => {
+  if (path !== '' && path !== '/pulls?state=open&head=release%2Fnext'
+    && !/^\/releases\/tags\/v\d+\.\d+\.\d+$/.test(path) && !/^\/(pulls\/[1-9]\d*|commits\/[0-9a-f]{40})$/.test(path)) {
     throw Error('Unsupported request')
   }
   const response = await fetch(endpoint + path, {
     credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
   })
+  if (response.status === 404 && path.startsWith('/pulls/') && attempt < 3) {
+    await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)))
+    return read(path, attempt + 1)
+  }
   if (!response.ok) throw Error('Source release evidence unavailable, HTTP ' + response.status)
   return response.json()
 }
@@ -48,4 +57,4 @@ const project = await read('')
 if (project.id !== '03ca10fc-3610-4ac7-8a2c-165105913f5a' || project.visibility !== 'public') {
   throw Error('Expected the public Source repository')
 }
-console.log(JSON.stringify(await inspect(process.cwd(), repository, read)))
+console.log(JSON.stringify(await inspect(process.cwd(), repository, read, process.argv[2] === '--draft')))
