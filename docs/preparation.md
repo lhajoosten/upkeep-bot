@@ -53,6 +53,23 @@ To rehearse the local producer with a real offline npm resolver, run `python3 sc
 
 `upkeep prepare-select --path CHECKOUT --plan REPORT --limit 10` emits deterministic JSON containing `total` eligible logical candidates and the bounded `candidates` list. The report can be a plan or a monitor report. Pass a runner-owned `--approved` JSON selection to filter before applying the limit. `--seed-manifest` additionally produces a temporary constrained manifest for one approved Python or npm declaration or a named group in one Python project, preserving the actual consumer checkout. `--group-members` includes the precise individual selections for each returned named group. `--prefer-groups` places named groups before individual candidates when applying the limit. Selection verifies completeness, Git revision, input hashes and configuration before choosing the highest proposed version of an individual dependency and one candidate per configured group. It refuses ambiguous proposals and leaves all resolution and patch verification to `upkeep prepare`. The Azure run producer uses the same selection logic while retaining its limit of ten candidates per fixed run.
 
+### Local resolver images for Source CI
+
+On a trusted Linux amd64 machine with Bash, curl, sha256sum, dpkg-deb and a dedicated local Docker daemon, run the following from a reviewed Upkeep checkout. Use a temporary directory outside the target checkout.
+
+```sh
+ids=$(mktemp)
+bash scripts/source-resolvers.sh > "$ids" || exit 1
+npm_id=$(sed -n '1p' "$ids")
+uv_id=$(sed -n '2p' "$ids")
+```
+
+The two lines are local image IDs in npm and Python order. Pass the appropriate one to `prepare --resolver-image` with a separately seeded cache. The CLI still runs the project resolution offline. The Upkeep release container is a static CLI image and lacks the shell and managers required to resolve a lockfile.
+
+The bootstrap reuses the pinned public Astral Python 3.14.11 and uv 0.13.15 image or pulls it once from GHCR. It builds the npm resolver locally from the same base, the official Node 26.15.1 Linux x64 archive and Debian trixie's matching libatomic1. It never publishes an image. Refresh the base manifest digest, [Node checksum](https://nodejs.org/dist/v26.15.1/SHASUMS256.txt) and [Debian package checksum](https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz) together under review. Record the actual IDs with the reports since locally built IDs can vary by daemon and build time.
+
+Use an ordinary [Source Docker job](https://source.tanstack.com/docs/ci/custom-images) with egress to ghcr.io, pkg-containers.githubusercontent.com, nodejs.org and deb.debian.org for bootstrap. Keep the job free of app credentials. Only the input download and separate seed phase require network access. Test bootstrap failures with `python3 scripts/test_source_resolvers.py`.
+
 ## Scheduled Azure producer
 
 The scheduled producer supplies the cadence for the fixed-run consumer. Name the producer pipeline `upkeep-prepare` or change the consumer resource to match. [Producer caller](../examples/azure-pipelines/prepare.yml) · [Consumer caller](../examples/azure-pipelines/run.yml)
