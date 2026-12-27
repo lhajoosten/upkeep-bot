@@ -1,6 +1,6 @@
 # Upkeep Bot
 
-<img width="2172" height="724" alt="Upkeep Bot" src="https://github.com/user-attachments/assets/e0c743aa-508c-4bd9-9f08-6bb0dddc89d0" />
+![Upkeep turns Cargo, npm and Python manifests into dependency update proposals.](docs/assets/upkeep-header.webp)
 
 Upkeep compares dependency declarations with locked versions and plans updates under your repository policy. Review the plan, prepare a patch in isolation, then decide whether to open a draft. Scanning and inventory run offline without package scripts or credentials.
 
