@@ -53,6 +53,25 @@ To rehearse the local producer with a real offline npm resolver, run `python3 sc
 
 `upkeep prepare-select --path CHECKOUT --plan REPORT --limit 10` emits deterministic JSON containing `total` eligible logical candidates and the bounded `candidates` list. The report can be a plan or a monitor report. Pass a runner-owned `--approved` JSON selection to filter before applying the limit. `--seed-manifest` additionally produces a temporary constrained manifest for one approved Python or npm declaration or a named group in one Python project, preserving the actual consumer checkout. `--group-members` includes the precise individual selections for each returned named group. `--prefer-groups` places named groups before individual candidates when applying the limit. Selection verifies completeness, Git revision, input hashes and configuration before choosing the highest proposed version of an individual dependency and one candidate per configured group. It refuses ambiguous proposals and leaves all resolution and patch verification to `upkeep prepare`. The Azure run producer uses the same selection logic while retaining its limit of ten candidates per fixed run.
 
+### Local resolver images for Source CI
+
+On a trusted Linux amd64 machine with Bash, curl, sha256sum, unzip, dpkg-deb and a dedicated local Docker daemon, run the following from a reviewed Upkeep checkout. Use a temporary directory outside the target checkout.
+
+```sh
+ids=$(mktemp)
+bash scripts/source-resolvers.sh > "$ids" || exit 1
+npm_id=$(sed -n '1p' "$ids")
+uv_id=$(sed -n '2p' "$ids")
+```
+
+The two lines are local image IDs in npm and Python order. Pass the appropriate one to `prepare --resolver-image` with a separately seeded cache. The CLI still runs the project resolution offline. The Upkeep release container is a static CLI image and lacks the shell and managers required to resolve a lockfile.
+
+The bootstrap uses two local `FROM scratch` builds. No registry login, image pull or push is needed. Only the archive downloads and the separately controlled cache seed require network access. The local image IDs can vary with build time and daemon version. Keep the IDs, exact bootstrap commit and input hashes with the reports.
+
+Refresh each pinned SHA-256 under review from its publisher. Use the amd64 [Debian Official Image metadata](https://github.com/docker-library/official-images/blob/master/library/debian) and that commit's trixie/slim OCI layer digest, [Debian libatomic1](https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz), [Node 26.15.1](https://nodejs.org/dist/v26.15.1/SHASUMS256.txt), [Astral CPython 3.14.11](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) and [uv 0.13.15](https://pypi.org/project/uv/0.13.15/#files). Each archive is checked before extraction. The builds and non-root tool probes run with networking disabled.
+
+Use an ordinary [Source Docker job](https://source.tanstack.com/docs/ci/custom-images) with bootstrap egress to raw.githubusercontent.com, github.com, release-assets.githubusercontent.com, nodejs.org, deb.debian.org and files.pythonhosted.org. Keep app credentials out of the job. Test bootstrap failures with `python3 scripts/test_source_resolvers.py`.
+
 ## Scheduled Azure producer
 
 The scheduled producer supplies the cadence for the fixed-run consumer. Name the producer pipeline `upkeep-prepare` or change the consumer resource to match. [Producer caller](../examples/azure-pipelines/prepare.yml) · [Consumer caller](../examples/azure-pipelines/run.yml)

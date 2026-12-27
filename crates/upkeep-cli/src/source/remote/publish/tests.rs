@@ -67,6 +67,7 @@ fn fixture() -> (tempfile::TempDir, Git, Target, String) {
 fn grant() -> InstallationGrant {
     InstallationGrant {
         token: "fixture".into(),
+        binding: None,
         repos: vec![PILOT_REPO.into()],
         actions: PILOT_ACTIONS.iter().map(|value| (*value).into()).collect(),
         expires_at: Expiration::Milliseconds(jiff::Timestamp::now().as_millisecond() + 300_000),
