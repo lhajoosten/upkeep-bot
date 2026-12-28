@@ -6,6 +6,8 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 
 [Configuration](docs/configuration.md) · [Preparation](docs/preparation.md) · [Operational readiness](docs/operational-readiness.md) · [Security](SECURITY.md)
 
+[Architecture diagram](docs/architecture-diagram.md).
+
 ## Choose a provider
 
 | Provider | Workflow | Authentication for delivery |

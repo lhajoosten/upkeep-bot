@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Upkeep — verified dependency updates",
+    "subtitle": "Source main · b40fb88 · Inventory → policy → isolated patch → authorized draft",
+    "locale": "en",
+    "output": "upkeep.html",
+    "visual_preset": "blueprint",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "views": [
+      {
+        "id": "inventory-view",
+        "label": "Offline inventory",
+        "focus": [
+          "checkout",
+          "inventory",
+          "reports"
+        ],
+        "note": "Scan declarations and lockfiles without scripts or credentials; incomplete coverage exits 4."
+      },
+      {
+        "id": "plan-view",
+        "label": "Policy and preparation",
+        "focus": [
+          "policy",
+          "registry",
+          "plan",
+          "prepare"
+        ],
+        "note": "Review evidence and policy first; resolve only a selected proposal in isolation."
+      },
+      {
+        "id": "delivery-view",
+        "label": "Provider delivery",
+        "focus": [
+          "prepare",
+          "preview",
+          "delivery",
+          "forge"
+        ],
+        "note": "Preview is offline; writing requires a separate authorized delivery step."
+      }
+    ],
+    "legend": {
+      "entries": {
+        "database": {
+          "label": "Report artifact"
+        },
+        "cloud": {
+          "label": "Repository forge"
+        },
+        "external": {
+          "label": "Inputs"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "grid",
+    "gapX": 74,
+    "gapY": 92,
+    "cellW": 178,
+    "cellH": 78
+  },
+  "components": [
+    {
+      "id": "checkout",
+      "type": "external",
+      "label": "Project checkout",
+      "sublabel": "Manifests + lockfiles",
+      "row": 1,
+      "col": 0,
+      "detail": "README.md:5–7,79–89; docs/architecture.md:22–24. Local source tree, e.g. Cargo, npm/pnpm or Python. Bounded capability-relative reads; no package scripts or credentials for scan/inventory.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "inventory",
+      "type": "backend",
+      "label": "Inventory",
+      "sublabel": "upkeep-managers",
+      "row": 1,
+      "col": 1,
+      "detail": "docs/architecture.md:5–16,22–34. Parsers and traversal compare declarations with supported lockfiles, including dedicated Cargo workspace and pnpm inventories; unsupported inputs become diagnostic gaps.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "policy",
+      "type": "security",
+      "label": "Repository policy",
+      "sublabel": "upkeep-config · YAML",
+      "row": 0,
+      "col": 1,
+      "detail": "docs/architecture.md:5–20; README.md:88–90. Strict schema and manager validation; config crate performs no I/O. CLI reads upkeep.yaml and applies validated policy.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "registry",
+      "type": "external",
+      "label": "Release evidence",
+      "sublabel": "Registry or recorded JSON",
+      "row": 0,
+      "col": 2,
+      "detail": "docs/architecture.md:26–30; README.md:61–76,90. upkeep-registry checks bounded npm/PyPI response identity and timestamps; crates.io release decoding, and offline recorded data also supported. Private feed routing before online lookup.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "plan",
+      "type": "backend",
+      "label": "Plan updates",
+      "sublabel": "upkeep-core · rules",
+      "row": 1,
+      "col": 2,
+      "detail": "docs/architecture.md:5–12,16,26–30; README.md:72–91. Pure dependency models and policy decisions, orchestrated by CLI; proposal records selected version, policy and affected files. No provider writes.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "reports",
+      "type": "database",
+      "label": "Inventory reports",
+      "sublabel": "Coverage + diagnostics",
+      "row": 2,
+      "col": 1,
+      "detail": "README.md:20,43,86–88; docs/architecture.md:22–34; .source/workflows/upkeep-inventory.ts:14–50. Read-only report output; protected Source main job builds exact commit, checksums report, retains 3 days, cannot open PR. Exit 4 signals incomplete coverage.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "prepare",
+      "type": "backend",
+      "label": "Isolated resolver",
+      "sublabel": "Resolver + upkeep-edit",
+      "row": 1,
+      "col": 3,
+      "detail": "docs/architecture.md:11,36; README.md:24,90–91,99–108. CLI owns isolated Git working copy, offline resolver container with trusted cache, inventory verification and patch output. Edit library returns minimally edited verified bytes.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "preview",
+      "type": "backend",
+      "label": "Offline preview",
+      "sublabel": "Verified report + patch",
+      "row": 2,
+      "col": 2,
+      "detail": "README.md:13–31,103–106. Provider-specific formatting/preview from matching report and patch; target descriptor remains operator-controlled; no credentials required for preview.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "delivery",
+      "type": "security",
+      "label": "Scoped delivery",
+      "sublabel": "Explicit write permission",
+      "row": 2,
+      "col": 3,
+      "detail": "README.md:11–16,24–31,104–106; docs/architecture.md:26. Provider delivery adapters live in CLI. GitHub App installation token, Azure DevOps short-lived Entra connection, GitLab scoped token; Source native draft pilot only, protected inventory remains read-only.",
+      "size": [
+        150,
+        68
+      ]
+    },
+    {
+      "id": "forge",
+      "type": "cloud",
+      "label": "Git provider drafts",
+      "sublabel": "GitHub · ADO · Source · GitLab",
+      "row": 2,
+      "col": 4,
+      "detail": "README.md:11–20,31,104–106. Creates draft PR/MR via provider-specific, explicitly authorized delivery. Drafts remain subject to branch protection and human review. Source native publication is gated; no automatic broad rollout claimed.",
+      "size": [
+        150,
+        68
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "read",
+      "from": "checkout",
+      "to": "inventory",
+      "label": "Read files",
+      "variant": "emphasis",
+      "detail": "docs/architecture.md:22–24 and 32–34"
+    },
+    {
+      "id": "validate",
+      "from": "policy",
+      "to": "inventory",
+      "label": "Manager config",
+      "detail": "docs/architecture.md:20–22"
+    },
+    {
+      "id": "report",
+      "from": "inventory",
+      "to": "reports",
+      "label": "Report coverage",
+      "detail": "README.md:43,88; .source/workflows/upkeep-inventory.ts:45–50"
+    },
+    {
+      "id": "versions",
+      "from": "inventory",
+      "to": "plan",
+      "label": "Declared + locked",
+      "variant": "emphasis",
+      "detail": "README.md:5,72–76"
+    },
+    {
+      "id": "rules",
+      "from": "policy",
+      "to": "plan",
+      "label": "Validated rules",
+      "detail": "README.md:88–90; docs/architecture.md:26"
+    },
+    {
+      "id": "evidence",
+      "from": "registry",
+      "to": "plan",
+      "label": "Releases / age",
+      "detail": "docs/architecture.md:26–30"
+    },
+    {
+      "id": "select",
+      "from": "plan",
+      "to": "prepare",
+      "label": "Reviewed selection",
+      "variant": "emphasis",
+      "detail": "README.md:90–91"
+    },
+    {
+      "id": "patch",
+      "from": "prepare",
+      "to": "preview",
+      "label": "Verified patch",
+      "variant": "emphasis",
+      "detail": "docs/architecture.md:36; README.md:24–31"
+    },
+    {
+      "id": "approve",
+      "from": "preview",
+      "to": "delivery",
+      "label": "Authorize writes",
+      "variant": "emphasis",
+      "detail": "README.md:24–31"
+    },
+    {
+      "id": "draft",
+      "from": "delivery",
+      "to": "forge",
+      "label": "Create draft",
+      "variant": "emphasis",
+      "detail": "README.md:11–16,104–106"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Inventory is not publication",
+      "items": [
+        "Scan and inventory are offline; exit 4 flags incomplete coverage.",
+        "Protected Source CI inventory produces checksummed reports only."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Preparation boundary",
+      "items": [
+        "Resolve a chosen update in an isolated working copy using a trusted offline cache.",
+        "Review the resulting patch and use the exact preparation report."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Provider boundaries",
+      "items": [
+        "GitHub, Azure DevOps and GitLab support controlled draft delivery.",
+        "Source supports protected inventory and offline preview; native draft creation remains limited to the pilot."
+      ]
+    }
+  ]
+}
