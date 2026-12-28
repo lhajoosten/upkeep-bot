@@ -222,3 +222,113 @@ test("the protected builder only exports a smoke-tested image by ID", () => {
   assert(script.indexOf('docker image save --output release-image.tar "$id"') > build);
   assert.match(script, /test ! -L release-image.tar/);
 });
+
+import { receipt, dispatch, loadArchive } from "./publish-image.mjs";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+
+test("one command selects only the current repository or all three in order", async () => {
+  const calls = [];
+  const send = async (name, dry) => {
+    calls.push([name, dry]);
+    return name;
+  };
+  const all = ["rolling-release", "lint-gate", "upkeep-bot"];
+  assert.deepEqual(await dispatch(["--publish", "--all"], send), all);
+  assert.deepEqual(
+    calls,
+    all.map((n) => [n, false]),
+  );
+  assert.equal((await dispatch(["--check"], send)).length, 1);
+  assert.equal(calls.at(-1)[1], true);
+  for (const args of [[], ["--publish", "other"], ["--all"], ["--check", "--all", "extra"]])
+    await assert.rejects(dispatch(args, send));
+  assert.equal(calls.length, 4);
+});
+
+test("protected exports bind both successful jobs to the exact release", () => {
+  const workflow = "rolling-release";
+  const run = {
+    workflow,
+    ref: "refs/heads/main",
+    event: "push",
+    headSha: landing,
+    trust: "protected",
+    status: "completed",
+    conclusion: "success",
+    jobs: [
+      { key: "publish", conclusion: "success", outputs: { landing } },
+      { key: "docker-hub", conclusion: "success", outputs: { archiveSha256: "a".repeat(64) } },
+    ],
+  };
+  assert.equal(receipt(t, run, workflow), "a".repeat(64));
+  const retry = {
+    ...run,
+    event: "manual",
+    inputs: { retryLanding: landing },
+    headSha: "2".repeat(40),
+  };
+  assert.equal(receipt(t, retry, workflow), "a".repeat(64));
+  for (const patch of [
+    { workflow: "unrelated" },
+    { ref: "refs/heads/test" },
+    { trust: "trusted" },
+    { status: "running" },
+    { event: "pull_request" },
+    { event: "manual", inputs: { imageCheck: landing } },
+    { headSha: "2".repeat(40) },
+    { conclusion: "failure" },
+    { jobs: [] },
+    { jobs: [...run.jobs, run.jobs[1]] },
+  ]) {
+    assert.throws(() => receipt(t, { ...run, ...patch }, workflow));
+  }
+  for (const index of [0, 1])
+    for (const patch of [{ reusedFrom: {} }, { conclusion: "skipped" }, { outputs: {} }]) {
+      const bad = structuredClone(run);
+      Object.assign(bad.jobs[index], patch);
+      assert.throws(() => receipt(t, bad, workflow));
+    }
+});
+
+test("an archive cannot change a local tag or bypass its protected checksum", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "source-proof-"));
+  try {
+    const calls = [];
+    const run = (...args) => {
+      calls.push(args);
+      return "Loaded image ID: " + id;
+    };
+    const make = (tags, annotations = {}) => {
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify([{ RepoTags: tags }]));
+      writeFileSync(
+        join(dir, "index.json"),
+        JSON.stringify({ schemaVersion: 2, manifests: [{ digest: id, annotations }] }),
+      );
+      execFileSync("tar", ["-cf", "release-image.tar", "manifest.json", "index.json"], {
+        cwd: dir,
+      });
+      return createHash("sha256")
+        .update(readFileSync(join(dir, "release-image.tar")))
+        .digest("hex");
+    };
+    await assert.rejects(loadArchive(dir, make(["other:latest"]), run), /untagged/);
+    await assert.rejects(
+      loadArchive(dir, make(null, { "org.opencontainers.image.ref.name": "other:latest" }), run),
+    );
+    const good = make(null);
+    await assert.rejects(loadArchive(dir, "0".repeat(64), run), /checksum/);
+    assert.equal(calls.length, 0);
+    assert.equal(await loadArchive(dir, good, run), id);
+    assert.deepEqual(calls, [["image", "load", "--input", join(dir, "release-image.tar")]]);
+    await assert.rejects(
+      loadArchive(dir, good, () => "Loaded image ID: " + hash),
+      /identity/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

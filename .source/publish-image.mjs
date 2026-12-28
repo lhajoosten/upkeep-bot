@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import { createReadStream, createWriteStream, openSync, closeSync } from "node:fs";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -245,7 +247,7 @@ function docker(...args) {
     stdio: ["ignore", "pipe", "inherit"],
   }).trim();
 }
-function smoke(t, ref) {
+function inspect(t, ref) {
   const [info] = JSON.parse(docker("image", "inspect", ref));
   assert.equal(info.Os, "linux");
   assert.equal(info.Architecture, "amd64");
@@ -254,6 +256,10 @@ function smoke(t, ref) {
   assert.equal(labels["org.opencontainers.image.revision"], t.landing);
   assert.equal(labels["org.opencontainers.image.source"], t.url);
   assert.equal(labels["org.opencontainers.image.version"], t.tag);
+  return info;
+}
+function smoke(t, ref) {
+  const info = inspect(t, ref);
   assert(
     docker(
       "run",
@@ -330,7 +336,8 @@ async function main([mode, name, tag, landing, expected, ...extra]) {
   const t = target(name, tag, landing);
   assert(["--plan", "--build", "--push", "--verify"].includes(mode));
   assert.equal(extra.length, 0);
-  if (mode === "--push" && process.env.TANSTACK_SOURCE_JOB_ID) throw Error("Use a separate Docker Hub publisher");
+  if (mode === "--push" && process.env.TANSTACK_SOURCE_JOB_ID)
+    throw Error("Use a separate Docker Hub publisher");
   if (mode === "--verify") assert.match(expected, digest);
   else assert.equal(expected, undefined);
   const dir = mkdtempSync(join(tmpdir(), "source-image-"));
@@ -365,4 +372,202 @@ async function main([mode, name, tag, landing, expected, ...extra]) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-if (import.meta.main) console.log(JSON.stringify(await main(process.argv.slice(2))));
+// Only the protected release job may supply an image. Treat the run list as
+// discovery only. Re-read the run, its exact landing and its artifact.
+export function receipt(t, run, workflow) {
+  assert.equal(run.workflow, workflow);
+  assert.equal(run.trust, "protected");
+  assert.equal(run.ref, "refs/heads/main");
+  assert.equal(run.status, "completed");
+  assert.equal(run.conclusion, "success");
+  assert(["push", "manual"].includes(run.event));
+  assert.match(run.headSha, sha);
+  const job = (key) => {
+    const matches = run.jobs.filter((j) => j.key === key);
+    assert.equal(matches.length, 1);
+    const [j] = matches;
+    assert.equal(j.conclusion, "success");
+    assert(!j.reusedFrom);
+    return j.outputs;
+  };
+  assert.equal(job("publish").landing, t.landing);
+  if (run.event === "push") assert.equal(run.headSha, t.landing);
+  else {
+    assert.equal(run.inputs.retryLanding, t.landing);
+    assert(!run.inputs.imageCheck);
+  }
+  const hash = job("docker-hub").archiveSha256;
+  assert.match(hash, /^[a-f0-9]{64}$/);
+  return hash;
+}
+
+async function releaseArtifact(t, root) {
+  const workflow = t.name === "rolling-release" ? "rolling-release" : "rolling-release-publish";
+  const page = await source(t, "/ci/runs?workflow=" + workflow + "&ref=main&limit=50");
+  for (const item of page.items) {
+    if (item.trust !== "protected" || (item.event !== "manual" && item.headSha !== t.landing))
+      continue;
+    assert.match(item.id, /^[a-f0-9-]{36}$/);
+    const path = "/ci/runs/" + item.id;
+    const run = await source(t, path);
+    assert.equal(run.id, item.id);
+    if (run.event === "manual" && run.inputs?.retryLanding !== t.landing) continue;
+    const hash = receipt(t, run, workflow);
+    git(root, "merge-base", "--is-ancestor", t.landing, run.headSha);
+    git(root, "merge-base", "--is-ancestor", run.headSha, "origin/main");
+    const files = (await source(t, path + "/artifacts")).filter(
+      (a) => a.job === "docker-hub" && a.name === "release-image",
+    );
+    assert.equal(
+      files.length,
+      1,
+      "Expected one protected release-image artifact. Check retention or reruns.",
+    );
+    const [file] = files;
+    assert.match(file.id, /^[a-f0-9-]{36}$/);
+    assert.equal(file.downloadUrl, t.url + "/artifacts/" + file.id);
+    assert(Number.isSafeInteger(file.size) && file.size > 0 && file.size <= 1024 ** 3);
+    return { file, hash };
+  }
+  throw Error("No matching protected export. Check the release workflow and artifact retention.");
+}
+
+export async function loadArchive(dir, hash, runDocker) {
+  const archive = join(dir, "release-image.tar");
+  const sum = createHash("sha256");
+  for await (const chunk of createReadStream(archive)) sum.update(chunk);
+  assert.equal(sum.digest("hex"), hash, "Source archive checksum mismatch");
+  const data = (name) =>
+    JSON.parse(execFileSync("tar", ["-xOf", archive, name], { maxBuffer: 1024 ** 2 }));
+  const manifest = data("manifest.json");
+  const index = data("index.json");
+  assert.equal(manifest.length, 1);
+  assert(!manifest[0].RepoTags?.length, "Expected an untagged archive");
+  assert.equal(index.manifests.length, 1);
+  const [entry] = index.manifests;
+  assert(
+    !entry.annotations?.["org.opencontainers.image.ref.name"] &&
+      !entry.annotations?.["io.containerd.image.name"],
+  );
+  assert.match(entry.digest, digest);
+  const loaded = runDocker("image", "load", "--input", archive);
+  assert.equal(loaded, "Loaded image ID: " + entry.digest, "Unexpected image identity");
+  return entry.digest;
+}
+
+async function candidate(t, root, dir) {
+  const { file, hash } = await releaseArtifact(t, root);
+  const response = await fetch(file.downloadUrl, {
+    redirect: "error",
+    credentials: "omit",
+    signal: AbortSignal.timeout(180000),
+  });
+  assert.equal(response.status, 200, "Cannot download protected image");
+  assert.equal(Number(response.headers.get("content-length")), file.size);
+  const bundle = join(dir, "artifact.tar.gz");
+  await pipeline(response.body, createWriteStream(bundle, { flags: "wx" }));
+  assert.equal(execFileSync("tar", ["-tzf", bundle], { encoding: "utf8" }), "release-image.tar\n");
+  // Only write stdout to our private file. Never extract paths or links.
+  const fd = openSync(join(dir, "release-image.tar"), "wx");
+  try {
+    execFileSync("tar", ["-xOzf", bundle, "release-image.tar"], {
+      stdio: ["ignore", fd, "inherit"],
+      timeout: 120000,
+    });
+  } finally {
+    closeSync(fd);
+  }
+  return smoke(t, await loadArchive(dir, hash, docker));
+}
+
+export function latest(root, name) {
+  assert(products.has(name));
+  const path = ".rolling-release/review.json";
+  const landing = git(
+    root,
+    "log",
+    "-1",
+    "--first-parent",
+    "--format=%H",
+    "origin/main",
+    "--",
+    path,
+  );
+  assert.match(landing, sha);
+  const review = JSON.parse(git(root, "show", landing + ":" + path));
+  assert.equal(review.repository, "lhajoosten/" + name);
+  return target(name, "v" + review.version, landing);
+}
+
+async function publishCurrent(name, checkOnly) {
+  assert(products.has(name));
+  assert(!process.env.TANSTACK_SOURCE_JOB_ID, "Use a separate Docker Hub publisher");
+  const dir = mkdtempSync(join(tmpdir(), "source-publish-"));
+  try {
+    const root = join(dir, "source");
+    git(
+      dir,
+      "clone",
+      "--quiet",
+      "--no-checkout",
+      "--single-branch",
+      "--branch",
+      "main",
+      "https://source.tanstack.com/@lhajoosten/" + name + ".git",
+      root,
+    );
+    const t = latest(root, name);
+    const check = async () => {
+      await verify(t, root);
+      assert.equal(
+        git(root, "ls-remote", t.url + ".git", "refs/heads/main"),
+        git(root, "rev-parse", "origin/main") + "\trefs/heads/main",
+        "Source main changed, run again",
+      );
+    };
+    await check();
+    const existing = await current(t);
+    if (existing) {
+      // Inspect a pinned image without executing an unknown registry entry.
+      const ref = t.image + "@" + existing;
+      docker("pull", "--platform", "linux/amd64", ref);
+      inspect(t, ref);
+      assert.equal(await current(t), existing, "Docker Hub changed during inspection");
+      return { ref: t.ref, digest: existing, status: "already published", pushed: false };
+    }
+    const id = await candidate(t, root, dir);
+    if (checkOnly) return { ref: t.ref, id, pushed: false };
+    return await publishOnce(t, id, check, current, docker, readBack);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function dispatch(args, send = publishCurrent) {
+  const [mode, scope] = args;
+  assert(
+    ["--publish", "--check"].includes(mode) &&
+      (args.length === 1 || (args.length === 2 && scope === "--all")),
+    "Use --publish or --check, optionally followed by --all",
+  );
+  const names = scope
+    ? [...products.keys()]
+    : [
+        JSON.parse(
+          readFileSync(new URL("../.rolling-release/review.json", import.meta.url), "utf8"),
+        ).repository.replace(/^lhajoosten\//, ""),
+      ];
+  const results = [];
+  for (const name of names) {
+    assert(products.has(name));
+    results.push(await send(name, mode === "--check"));
+  }
+  return results;
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (["--publish", "--check"].includes(args[0])) {
+    for (const result of await dispatch(args)) console.log(JSON.stringify(result));
+  } else console.log(JSON.stringify(await main(args)));
+}
