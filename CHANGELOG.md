@@ -2,6 +2,23 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.13.1
+
+### 🐛 Fixes
+
+- publish reviewed releases and verify Docker Hub delivery ([#292](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/292)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- separate protected image builds from Docker Hub delivery ([#293](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/293)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- publish verified release images with one command ([#294](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/294)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+- stage the pinned Lint Gate scanner for offline bot checks ([#296](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/296)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+
+### 📚 Documentation
+
+- add verified architecture diagram ([#291](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/291)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+
+### 🔧 Internal maintenance
+
+- use one shared Rolling Release workflow ([#297](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/297)) by [@lhajoosten](https://source.tanstack.com/@lhajoosten)
+
 ## v0.13.0
 
 ### ✨ Features

@@ -1,87 +1,63 @@
 {
   "schema": 1,
   "provider": "source",
-  "producer": "ad5099e0f71f23de9371bf17f9ff12fc6487536a",
+  "producer": "5617b2937294fbc14115e480da5f0401fbe7cd4e",
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "45716fe99f65855855c4c4562049062d1b7be476",
-  "source": "bc664964b0bc34235272345319136de998c6421e",
-  "previousVersion": "0.12.0",
+  "baseline": "b40fb88b594ace1fbf1048413cc81aa3aba377f8",
+  "source": "2f38c6ebada01071080f21b1b451be730b3304ff",
+  "previousVersion": "0.13.0",
   "changes": [
     {
-      "number": 279,
-      "title": "chore(deps): Update ureq from 3.5.2 to 3.6.0",
-      "author": "up-keep-bot[bot]",
-      "requiredAction": null
-    },
-    {
-      "number": 281,
-      "title": "feat(source): add verified dependency delivery previews",
+      "number": 291,
+      "title": "docs(architecture): add verified architecture diagram",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 282,
-      "title": "feat(source): publish and reconcile create-only pilot drafts",
+      "number": 292,
+      "title": "fix(source): publish reviewed releases and verify Docker Hub delivery",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 283,
-      "title": "fix(source): bind picked grants and prepare registry-free resolvers",
+      "number": 293,
+      "title": "fix(source): separate protected image builds from Docker Hub delivery",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 284,
-      "title": "ci(source): enforce strict lint and add read-only project reports",
+      "number": 294,
+      "title": "fix(source): publish verified release images with one command",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 285,
-      "title": "fix(source): build from protected main and restore release previews",
+      "number": 296,
+      "title": "fix(ci): stage the pinned Lint Gate scanner for offline bot checks",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 286,
-      "title": "ci(source): prepare verified native release drafts on protected main",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 288,
-      "title": "ci(source): prepare Docker Hub revision tags and image descriptions",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 289,
-      "title": "docs(readme): refresh the Upkeep header",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 290,
-      "title": "fix(source): verify refreshed drafts against both release plans",
+      "number": 297,
+      "title": "refactor(ci): use one shared Rolling Release workflow",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.13.0",
+  "version": "0.13.1",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "5fccd7239d6506f86fe7aa6c0cc4820a9f54bfdbbbd1c8983e76c00c4b155768"
+      "sha256": "aab3c9ee8cc52de4246119ce439896f622b2f9bc856d86043d5c30e44868bdb8"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "1df52fe2e35092f17857e356d17cda42acc66f74233639def7336a3ad161e99c"
+      "sha256": "2d6c864fc3b23fd09d7f3a96c6b58a57bbcf9e858a8197bd19c2aa87f73fc50f"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "2c78e81548d49ea18f9f6168c906b53015b7d8eef229f7558aa6a48ebdc7fe68"
+      "sha256": "60c3551be77f18c5361346ccfb928a65c8a9f3b79481a057542eb08512bed1cd"
     }
   ]
 }
