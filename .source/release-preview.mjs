@@ -64,4 +64,14 @@ const project = await read('')
 if (project.id !== '03ca10fc-3610-4ac7-8a2c-165105913f5a' || project.visibility !== 'public') {
   throw Error('Expected the public Source repository')
 }
-console.log(JSON.stringify(await inspect(process.cwd(), repository, read, process.argv[2] === '--draft')))
+if (process.argv[2] === '--publish') {
+  const { publish } = await import('./release-publish.mjs')
+  console.log(JSON.stringify(await publish(process.cwd(), read, compute)))
+} else if (process.argv[2] === '--inspect-landing') {
+  const { reconstruct } = await import('./release-publish.mjs')
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  const { tag, landing, number } = await reconstruct(process.cwd(), head, process.argv[3], null, read, compute)
+  console.log(JSON.stringify({ tag, landing, number, writes: false }))
+} else {
+  console.log(JSON.stringify(await inspect(process.cwd(), repository, read, process.argv[2] === '--draft')))
+}

@@ -12,19 +12,19 @@ import { sourceRefs, sourceCheckoutOrigin } from '../release-provider/src/source
 import { preparePilotCommit, pushNewSourceProposal } from '../release-provider/src/source/proposal.ts'
 import { requirePublishedSourceBoundary } from '../release-provider/src/source/self-consumer.ts'
 
-const repository = 'lhajoosten/upkeep-bot'
-const identity = '03ca10fc-3610-4ac7-8a2c-165105913f5a'
+export const repository = 'lhajoosten/upkeep-bot'
+export const identity = '03ca10fc-3610-4ac7-8a2c-165105913f5a'
 const ref = 'refs/heads/release/next'
 const list = '/pulls?state=open&head=release%2Fnext'
 
-export function checkJob(env, source) {
+export function checkJob(env, source, publication = false) {
   const forge = env.TSS_FORGE_URL
   if (!forge || forge !== env.DRAFT_FORGE || !/^https?:\/\/[a-z0-9.-]+(:\d+)?\/api\/v1\/?$/i.test(forge)
     || new URL(forge).hostname.replace(/\.$/, '') === 'source.tanstack.com'
     || env.TSS_REPO !== repository || !env.TANSTACK_SOURCE_JOB_ID
     || env.TANSTACK_SOURCE_SHA !== source || env.DRAFT_HEAD !== source
     || env.DRAFT_TRUST !== 'protected' || env.DRAFT_REF !== 'refs/heads/main'
-    || env.DRAFT_EVENT !== 'manual' || !env.TSS_TOKEN || env.ROLLING_RELEASE_SOURCE_APP_SECRET
+    || (env.DRAFT_EVENT !== 'manual' && !(publication && env.DRAFT_EVENT === 'push')) || !env.TSS_TOKEN || env.ROLLING_RELEASE_SOURCE_APP_SECRET
     || /^(tsi_|tsp_|tsk_|gfp_|gfa_)/.test(env.TSS_TOKEN)) throw Error('Expected the protected Source draft job')
   return forge.replace(/\/$/, '') + '/repos/' + repository
 }
@@ -39,12 +39,16 @@ export function checkDraft(pr, plan, head, title) {
   return pr.number
 }
 
-async function native(url, path, body) {
+export async function native(url, path, body) {
+  const write = path === '/pulls' || path === '/releases'
+  if (write !== Boolean(body) || (!write && !['', '/ci/rules', '/tag-rules'].includes(path)
+    && !/^\/releases\/tags\/v\d+\.\d+\.\d+$/.test(path))) throw Error('Invalid native route')
   const response = await fetch(url + path, {
     method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: { authorization: 'Bearer ' + process.env.TSS_TOKEN, 'content-type': 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}),
   }).catch(() => { throw Error('Source job transport unavailable') })
+  if (response.status === 404 && path.startsWith('/releases/tags/')) return null
   if (!response.ok) throw Error('Protected Source request failed, HTTP ' + response.status)
   return response.json()
 }
