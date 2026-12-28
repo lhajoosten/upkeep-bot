@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "imports": {
+    "lhajoosten/rolling-release@5617b2937294fbc14115e480da5f0401fbe7cd4e": {
+      "commit": "5617b2937294fbc14115e480da5f0401fbe7cd4e",
+      "tree": "b55d3bba026c574ed6c89f8d6c808eb7e9cf9b8f",
+      "hash": "sha256:dfcf46a3899f6de8b645f2c2d285d89c0763d017d924f005a5adca0814117864"
+    }
+  }
+}
