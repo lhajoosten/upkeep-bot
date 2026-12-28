@@ -187,6 +187,17 @@ export function recipe(t, original, manager) {
 // Source intercepts HTTPS. Mount its per-job trust bundle only while a
 // networked RUN executes. Never copy the bundle into a layer or build context.
 export function hostedRecipe(text) {
+  // Source uses this cache for Docker Official Images. A nested dockerd
+  // needs the explicit reference. Keep the exact reviewed digest.
+  text = text.replace(/^FROM (.+)$/gm, (line, ref) => {
+    if (ref === "scratch") return line;
+    assert.match(
+      ref,
+      /^(node|rust|ubuntu):[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}(?: AS [a-zA-Z0-9_-]+)?$/,
+      "Expected a digest-pinned official base",
+    );
+    return "FROM mirror.gcr.io/library/" + ref;
+  });
   const ca = "/run/secrets/source_ca";
   const env = [
     "SSL_CERT_FILE",
@@ -206,33 +217,6 @@ export function hostedRecipe(text) {
       "RUN --mount=type=secret,id=source_ca,required=true,mode=0444 export " + env + " && " + step
     );
   });
-}
-
-// In a native job only the short-lived Source placeholder may reach the CLI.
-// Its backing value stays at the forge, bound to the registry auth endpoints.
-export function requireWriter(t, env) {
-  assert.equal(env.TSS_REPO, t.repo);
-  assert(env.TANSTACK_SOURCE_JOB_ID && env.SOURCE_BUILD_CA);
-  assert.match(
-    env.DOCKER_HUB_TOKEN ?? "",
-    /^tss_ph_[A-Za-z0-9]{40}$/,
-    "Missing protected Docker Hub writer. Image was not pushed.",
-  );
-}
-
-function login(t) {
-  requireWriter(t, process.env);
-  try {
-    execFileSync("docker", ["login", "--username", "lhajoosten", "--password-stdin"], {
-      input: process.env.DOCKER_HUB_TOKEN + "\n",
-      stdio: ["pipe", "ignore", "ignore"],
-      timeout: 60000,
-    });
-  } catch {
-    throw Error(
-      "Docker Hub login rejected. Check the Source egress audit and registry write support.",
-    );
-  }
 }
 
 function prepare(t, root, dir) {
@@ -344,8 +328,9 @@ export async function publishOnce(t, id, checkSource, lookup, run, confirm) {
 }
 async function main([mode, name, tag, landing, expected, ...extra]) {
   const t = target(name, tag, landing);
-  assert(["--plan", "--build", "--push", "--verify", "--source-push"].includes(mode));
+  assert(["--plan", "--build", "--push", "--verify"].includes(mode));
   assert.equal(extra.length, 0);
+  if (mode === "--push" && process.env.TANSTACK_SOURCE_JOB_ID) throw Error("Use a separate Docker Hub publisher");
   if (mode === "--verify") assert.match(expected, digest);
   else assert.equal(expected, undefined);
   const dir = mkdtempSync(join(tmpdir(), "source-image-"));
@@ -375,7 +360,6 @@ async function main([mode, name, tag, landing, expected, ...extra]) {
     assert.equal(existing, null, "Version exists. Use --verify with the recorded digest.");
     const id = build(t, input);
     if (mode === "--build") return { id, landing, pushed: false };
-    if (mode === "--source-push") login(t);
     return await publishOnce(t, id, check, current, docker, readBack);
   } finally {
     rmSync(dir, { recursive: true, force: true });

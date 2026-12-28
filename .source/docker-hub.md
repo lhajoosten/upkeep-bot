@@ -12,16 +12,15 @@ docker buildx bake -f docker-hub.json --print
 
 ## Publish after a Source release merge
 
-The protected `rolling-release-publish` workflow passes the landing SHA to its `docker-hub` job only after successful native publication. A normal main update without a new review record provides no SHA. A failed publication blocks the dependent job. No release PR job can publish. The image job has no Source write grant. It runs in the production environment on protected main with its own Linux amd64 Docker daemon.
+The protected `rolling-release-publish` workflow publishes the reviewed Source tag and release, then tests the Linux amd64 image offline. It exports an untagged Docker archive as the three-day `release-image` artifact and records its SHA-256 in the job output `archiveSha256`. The hosted builder has no registry writer. A successful build alone does not mean an image was pushed.
 
-Test a published release without creating a proposal, tag, release or registry entry. Use its exact merge SHA. The image version must still be absent.
+For a build-only check, set `LANDING` to the full release merge SHA and run `src ci start rolling-release-publish --ref main -f imageCheck="$LANDING"`. To recover a missing release, verify the latest reviewed landing first and use `-f retryLanding="$LANDING"` instead. Recovery can publish the Source tag and release.
+
+The temporary publisher uses an authenticated local Docker engine. From a reviewed checkout, set `TAG` to the exact stable version including the v prefix. Run the preflight first. If the destination is missing, the second command rebuilds from that release, tests it, pushes that version only and verifies the registry digest.
 
 ```sh
-src ci start rolling-release-publish --ref main --input imageCheck="$LANDING"
+node .source/publish-image.mjs --plan upkeep-bot "$TAG" "$LANDING"
+node .source/publish-image.mjs --push upkeep-bot "$TAG" "$LANDING"
 ```
 
-The job downloads checksum-pinned Docker packages, uses the [Source Docker settings](https://source.tanstack.com/docs/ci/secrets-cloudflare#build-images-with-docker), mounts the job CA only in BuildKit steps, builds from the released archive, checks the labels and runs the CLI without networking. It uses no application key. This is a build test and gives no evidence of registry write access.
-
-Before enabling a real push, verify that the runner allows authenticated Docker Hub pushes. The documented anonymous pull path alone does not establish this. Use only a separately approved [production secret](https://source.tanstack.com/docs/ci/secrets-use) named `DOCKER_HUB_TOKEN` for Docker Hub user `lhajoosten`, with the minimum available read/write scope and no delete access. Bind it to the Authorization header of `auth.docker.io` and `registry-1.docker.io` only. Never transfer an existing login, store the value in Git or supply it as a workflow input. The job accepts only a native Source placeholder. The optional declaration lets build tests run without a writer. Publication fails closed when the placeholder is unavailable or authentication is rejected.
-
-For interrupted delivery inspect Source and Docker Hub first. If the reviewed release is the latest landing and its image is still absent, resume with `src ci start rolling-release-publish --ref main --input retryLanding="$LANDING"`. The job rechecks the native release, refuses existing image tags, pushes one stable version and verifies the returned digest and image ID. Keep one writer per version. If a tag exists, compare its digest with the original receipt before any further action. Neither this workflow nor a retry updates `latest`.
+After an interruption, inspect [Docker Hub](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) first. If the tag exists, use `--verify upkeep-bot "$TAG" "$LANDING" "$DIGEST"` with the original push digest. Never replace a version or move `latest`. The archive checksum is distinct from the registry digest.

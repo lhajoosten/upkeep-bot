@@ -1,4 +1,4 @@
-import { defineWorkflow, manual, push, setup } from '@tanstack-source/ci'
+import { artifact, defineWorkflow, manual, push, setup } from '@tanstack-source/ci'
 
 const producer = 'ad5099e0f71f23de9371bf17f9ff12fc6487536a'
 export default defineWorkflow('rolling-release-publish', {
@@ -65,7 +65,7 @@ export default defineWorkflow('rolling-release-publish', {
   needs: ['publish'],
   if: ctx => Boolean(ctx.needs.publish?.outputs?.landing),
   environment: 'production',
-  secrets: { DOCKER_HUB_TOKEN: { optional: true } },
+  outputs: ['archiveSha256'],
   docker: true,
   size: 'small',
   timeoutMinutes: 45,
@@ -73,7 +73,7 @@ export default defineWorkflow('rolling-release-publish', {
   checkout: { depth: 0 },
   dependencyCache: false,
   taskCache: false,
-  egress: ['source.tanstack.com', 'nodejs.org', 'download.docker.com', 'hub.docker.com', 'auth.docker.io', 'registry-1.docker.io', 'production.cloudflare.docker.com', 'production.cloudfront.docker.com', 'docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com', 'deb.debian.org', 'index.crates.io', 'static.crates.io', 'static.rust-lang.org'],
+  egress: ['source.tanstack.com', 'nodejs.org', 'download.docker.com', 'mirror.gcr.io', 'hub.docker.com', 'auth.docker.io', 'registry-1.docker.io', 'production.cloudflare.docker.com', 'production.cloudfront.docker.com', 'docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com', 'deb.debian.org', 'index.crates.io', 'static.crates.io', 'static.rust-lang.org'],
   steps: [
     setup.node({ version: '26.15.1' }),
     {
@@ -87,9 +87,16 @@ export default defineWorkflow('rolling-release-publish', {
         const check = ctx.event === 'manual' && ctx.inputs.imageCheck
         const expected = ctx.event === 'push' ? ctx.head : ctx.event === 'manual' ? check || ctx.inputs.retryLanding : ''
         if (landing !== expected) throw Error('Unexpected image landing')
-        const mode = check ? '--build' : '--publish'
+        const mode = check ? '--build' : '--export'
         await ctx.sh`node --test .source/publish-image.test.mjs`
         await ctx.sh`bash .source/source-docker.sh upkeep-bot ${landing} ${mode}`
+        if (!check) {
+          const result = await ctx.sh.nothrow`sha256sum release-image.tar`
+          const hash = result.stdout.split(' ')[0]
+          if (result.code !== 0 || !/^[0-9a-f]{64}$/.test(hash)) throw Error('Missing image checksum')
+          await artifact({ name: 'release-image', paths: ['release-image.tar'], retentionDays: 3 }).do(ctx)
+          ctx.setOutput('archiveSha256', hash)
+        }
       },
     },
   ],

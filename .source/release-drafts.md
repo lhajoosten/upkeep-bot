@@ -21,7 +21,7 @@ The separate `rolling-release-publish` job runs on protected main. A push withou
 For an interrupted publication, verify the full merge SHA of the latest release PR and run the following from the repository. This can create a public Source release.
 
 ```sh
-src ci start rolling-release-publish --ref main --input retryLanding="$LANDING"
+src ci start rolling-release-publish --ref main -f retryLanding="$LANDING"
 ```
 
-A matching tag and release are reused. Investigate any difference before restarting. Never move a tag. A separate [Docker Hub job](./docker-hub.md) follows successful publication. The native tag job has no registry credential.
+A matching tag and release are reused. Investigate any difference before restarting. Never move a tag. A separate [image build and test](./docker-hub.md) follows successful publication. The native tag job has no registry credential.

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -6,7 +7,6 @@ import {
   hubDigest,
   publishOnce,
   recipe,
-  requireWriter,
   target,
 } from "./publish-image.mjs";
 
@@ -170,18 +170,6 @@ test("push exactly one version and require independent readback by digest", asyn
   );
 });
 
-test("the hosted writer accepts only a native placeholder for this job and project", () => {
-  const env = {
-    TSS_REPO: t.repo,
-    TANSTACK_SOURCE_JOB_ID: "test",
-    SOURCE_BUILD_CA: "/job-ca",
-    DOCKER_HUB_TOKEN: "tss_ph_" + "x".repeat(40),
-  };
-  requireWriter(t, env);
-  for (const key of Object.keys(env)) assert.throws(() => requireWriter(t, { ...env, [key]: "" }));
-  assert.throws(() => requireWriter(t, { ...env, DOCKER_HUB_TOKEN: "raw-credential" }));
-  assert.throws(() => requireWriter(t, { ...env, TSS_REPO: "lhajoosten/lint-gate" }));
-});
 test("hosted builds retain signed HTTPS repositories and use temporary CA mounts", () => {
   const base = "FROM scratch\nRUN apt-get update && apt-get install -y git\nRUN pnpm install\n";
   const transformed = hostedRecipe(base);
@@ -189,4 +177,48 @@ test("hosted builds retain signed HTTPS repositories and use temporary CA mounts
   assert.equal(transformed.match(/Acquire::https::CaInfo=/g).length, 2);
   assert.match(transformed, /npm_config_cafile=\/run\/secrets\/source_ca/);
   assert.doesNotMatch(transformed, /COPY|^ENV |trusted=yes|Verify-Peer=false|DOCKER_HUB_TOKEN/m);
+});
+
+test("protected builds use Source's cache without changing reviewed base digests", () => {
+  const first = "node:26.13.1-alpine3.24@" + hash;
+  const second = "rust:1.100.0-slim-trixie@" + id;
+  const before = ["FROM " + first + " AS build", "FROM " + second, "FROM scratch"].join("\n");
+  assert.equal(
+    hostedRecipe(before),
+    [
+      "FROM mirror.gcr.io/library/" + first + " AS build",
+      "FROM mirror.gcr.io/library/" + second,
+      "FROM scratch",
+    ].join("\n"),
+  );
+  for (const ref of [
+    "node:latest",
+    "ubuntu:24.04@sha256:bad",
+    "other/repo:1@" + hash,
+    "rust:1@" + hash + " extra",
+  ]) {
+    assert.throws(() => hostedRecipe("FROM " + ref), /digest-pinned/);
+  }
+  assert.equal(t.ref, "docker.io/lhajoosten/rolling-release:v1.3.1");
+});
+
+test("the nested Docker daemon uses job-local VFS storage without changing network isolation", () => {
+  const script = readFileSync(new URL("./source-docker.sh", import.meta.url), "utf8");
+  assert(script.includes("--feature containerd-snapshotter=false --storage-driver=vfs"));
+  assert(script.includes('--data-root="$work/data"'));
+  assert(
+    script.includes(
+      "--bridge=none --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false",
+    ),
+  );
+  assert(script.includes("{{.Driver}}"));
+});
+
+test("the protected builder only exports a smoke-tested image by ID", () => {
+  const script = readFileSync(new URL("./source-docker.sh", import.meta.url), "utf8");
+  assert.doesNotMatch(script, /--source-push|docker login|docker (image )?push/);
+  const build = script.indexOf("node .source/publish-image.mjs --build");
+  assert(build > 0);
+  assert(script.indexOf('docker image save --output release-image.tar "$id"') > build);
+  assert.match(script, /test ! -L release-image.tar/);
 });

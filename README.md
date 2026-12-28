@@ -6,6 +6,14 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 
 [Configuration](docs/configuration.md) · [Preparation](docs/preparation.md) · [Operational readiness](docs/operational-readiness.md) · [Security](SECURITY.md)
 
+[Docker Hub versions](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) | [Source releases](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases)
+
+For Linux amd64, choose a published version from Docker Hub and match it to the Source release.
+
+```sh
+docker pull lhajoosten/upkeep-bot:v0.13.0
+```
+
 [Architecture diagram](docs/architecture-diagram.md).
 
 ## Choose a provider
@@ -39,7 +47,7 @@ Run this in the repository you want to inspect. Set `UPKEEP_DIGEST` to the verif
 ```sh
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  "ghcr.io/lhajoosten/upkeep-bot@${UPKEEP_DIGEST:?set a verified sha256 digest}" scan --format json
+  "docker.io/lhajoosten/upkeep-bot@${UPKEEP_DIGEST:?set a verified sha256 digest}" scan --format json
 ```
 
 Look for `manifests`, `dependencies` and `diagnostics`. To see installed versions, replace `scan --format json` with `inventory`. Exit code **4** means coverage is incomplete. Check the diagnostics before acting on the results.
