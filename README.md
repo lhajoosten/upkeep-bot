@@ -6,7 +6,7 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 
 [Configuration](docs/configuration.md) · [Preparation](docs/preparation.md) · [Operational readiness](docs/operational-readiness.md) · [Security](SECURITY.md)
 
-[Release workflow](https://source.tanstack.com/@lhajoosten/rolling-release/blob/main/docs/source-self-consumer.md) | [Docker Hub versions](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) | [Source releases](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases)
+[Release workflow](https://source.tanstack.com/@lhajoosten/rolling-release/blob/708f7d540a9614c2ec0f301c0422f4cb074b310d/docs/source-self-consumer.md) | [Docker Hub versions](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) | [Source releases](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases)
 
 For Linux amd64, choose a published version from Docker Hub and match it to the Source release.
 

@@ -1,10 +1,10 @@
 {
   "version": 1,
   "imports": {
-    "lhajoosten/rolling-release@5617b2937294fbc14115e480da5f0401fbe7cd4e": {
-      "commit": "5617b2937294fbc14115e480da5f0401fbe7cd4e",
-      "tree": "b55d3bba026c574ed6c89f8d6c808eb7e9cf9b8f",
-      "hash": "sha256:dfcf46a3899f6de8b645f2c2d285d89c0763d017d924f005a5adca0814117864"
+    "lhajoosten/rolling-release@708f7d540a9614c2ec0f301c0422f4cb074b310d": {
+      "commit": "708f7d540a9614c2ec0f301c0422f4cb074b310d",
+      "tree": "d8719430322e4d514b4f4c11bb514cec58ea11ba",
+      "hash": "sha256:439d9e3a1016e980141a731eb3d52fc22d66e4a65377df950ef4643c8dc60af6"
     }
   }
 }

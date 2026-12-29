@@ -1,3 +1,3 @@
-import { rollingRelease } from 'src:lhajoosten/rolling-release@5617b2937294fbc14115e480da5f0401fbe7cd4e/.source/rolling-release.ts'
+import { rollingRelease } from 'src:lhajoosten/rolling-release@708f7d540a9614c2ec0f301c0422f4cb074b310d/.source/rolling-release.ts'
 
-export default rollingRelease({ project: 'upkeep-bot', revision: '5617b2937294fbc14115e480da5f0401fbe7cd4e' })
+export default rollingRelease({ project: 'upkeep-bot', revision: '708f7d540a9614c2ec0f301c0422f4cb074b310d' })
