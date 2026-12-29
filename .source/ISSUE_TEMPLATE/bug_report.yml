@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem or regression
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: Keep credentials, personal data and vulnerability details out of issues. Follow the repository's private reporting instructions for vulnerabilities.
+  - type: input
+    id: revision
+    attributes:
+      label: Version or revision
+      description: Include the version or commit and relevant environment, if known.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest safe example or steps that reproduce the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include relevant redacted output where it helps.
+    validations:
+      required: true

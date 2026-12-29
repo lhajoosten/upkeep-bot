@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose an improvement and explain the need
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: Leave private or sensitive information out of the request.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe who is affected and what they are trying to do.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe what a successful change would let you do.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Include current workarounds or relevant trade-offs.

@@ -10,7 +10,7 @@ See [release proposal previews](docs/releasing.md) for release-log onboarding an
 
 ## Lint Gate
 
-Install the same Lint Gate v0.8.0 revision as CI with Rust and a C compiler.
+Install the scanner revision used by the Source comparison when reproducing a check. The commands below reproduce the historical v0.8.0 GitHub consumer check with Rust and a C compiler.
 Run these commands from the repository root.
 
 ```sh
@@ -19,7 +19,7 @@ lint-gate validate --root .
 lint-gate scan --root . --format text
 ```
 
-Rust CI requires the read-only scanner to succeed for `quality`. Pull requests
+Use the read-only scanner for local comparison. Source enforces its protected policy independently. Pull requests
 use the base policy and validate the candidate policy separately. Review
 `.lint-gate/policy.json` changes alongside local results. Run the proposed policy locally before
 merging a policy change. Strict mode blocks findings at error severity.
@@ -33,3 +33,6 @@ The npm fixtures are data.
 ## Pull request titles
 
 Use `type(scope): subject` with a lowercase component and a single-line description. The shared Rolling Release check reads the live title on each edit. Use `chore(ci): refresh the scanner pin` for routine maintenance, `fix(azure): retry throttled reads` for a patch and `feat(api)!: remove legacy routes` for a breaking change. Review the release impact before merging.
+
+Open PRs in Source. See [workflow examples](docs/examples/README.md) for
+supported downstream Source, GitHub and Azure Pipelines entry points.
