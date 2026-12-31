@@ -191,7 +191,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
         def create_pull_request(self, body):
             name = body['sourceRefName']
-            pr = pr_row(name, 2000 + len(state['prs']))
+            pr = pr_row(name, 2000 + len(state['prs']), **body,
+                        lastMergeSourceCommit={'commitId': state['refs'][name]})
             state['posts'].append(('pr', name))
             if state['delay_create']:
                 state['pending'] = pr

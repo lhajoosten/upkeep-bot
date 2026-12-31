@@ -372,10 +372,7 @@ impl Delivery {
             base: &self.base,
             bot: &bot,
         };
-        if self.report.runtime || self.target.refreshable_groups {
-            remote.verify_advisory_pr(&identity, "active", &self.draft)?;
-        }
-        remote.verify_active(&identity, &self.report, &self.changes)
+        remote.verify_active(&self.draft, &identity, &self.report, &self.changes)
     }
 
     fn publish(&self, remote: remote::Remote) -> Result<serde_json::Value, Failure> {

@@ -897,13 +897,34 @@ impl Remote {
         Ok(observation)
     }
 
-    fn check_active_pr(&self, identity: &PullIdentity<'_>, head: &str) -> Result<(), Failure> {
-        let PullIdentity { id, source, .. } = *identity;
+    // The list can truncate descriptions. Only the detail response can bind
+    // the active draft to the exact text rendered from the retained evidence.
+    fn check_active_detail(
+        &self,
+        identity: &PullIdentity<'_>,
+        head: &str,
+        draft: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let detail: serde_json::Value = self.get(&format!("pullrequests/{}", identity.id), &[])?;
+        if !identity.matches_detail(&detail, head, draft) {
+            return Err(Failure::new(
+                5,
+                "Azure draft title, description or ownership differs from verified review context; review the existing PR",
+            ));
+        }
+        Ok(())
+    }
 
+    fn check_active_pr(
+        &self,
+        identity: &PullIdentity<'_>,
+        head: &str,
+        draft: &serde_json::Value,
+    ) -> Result<(), Failure> {
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
             &[
-                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.sourceRefName", identity.source),
                 ("searchCriteria.status", "active"),
                 ("$top", "101"),
             ],
@@ -911,23 +932,15 @@ impl Remote {
         let [pr] = &page.value[..] else {
             return Err(Failure::new(5, "ambiguous Azure active PR"));
         };
-        let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-        let matches = |pr: &serde_json::Value| {
-            identity.matches(pr)
-                && pr["isDraft"] == true
-                && pr
-                    .pointer("/lastMergeSourceCommit/commitId")
-                    .and_then(|v| v.as_str())
-                    == Some(head)
-        };
-        if !matches(pr) || !matches(&detail) {
+        if !identity.matches_draft(pr, head) {
             return Err(Failure::new(5, "Azure active PR identity changed"));
         }
-        Ok(())
+        self.check_active_detail(identity, head, draft)
     }
 
     pub(super) fn verify_active(
         &self,
+        draft: &serde_json::Value,
         identity: &PullIdentity<'_>,
         report: &super::pr_context::Prepared,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -944,11 +957,11 @@ impl Remote {
         let head = self
             .head(source)?
             .ok_or_else(|| Failure::new(5, "missing Azure active source"))?;
-        self.check_active_pr(identity, &head)?;
+        self.check_active_pr(identity, &head, draft)?;
         let marker = self.marker(report)?;
         let (base_tree, source_tree, depth) =
             self.verify_active_commit(identity, (&head, &marker), report, changes)?;
-        self.check_active_pr(identity, &head)?;
+        self.check_active_pr(identity, &head, draft)?;
         self.ensure_heads(source, &head, base, &target_head)?;
         Ok(
             serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
@@ -1177,6 +1190,22 @@ pub(super) struct PullIdentity<'a> {
 }
 
 impl PullIdentity<'_> {
+    fn matches_detail(
+        &self,
+        pr: &serde_json::Value,
+        head: &str,
+        draft: &serde_json::Value,
+    ) -> bool {
+        self.matches_draft(pr, head)
+            && ["title", "description"]
+                .into_iter()
+                .all(|field| draft[field].as_str().is_some_and(|text| pr[field] == text))
+    }
+
+    fn matches_draft(&self, pr: &serde_json::Value, head: &str) -> bool {
+        self.matches(pr) && pr["isDraft"] == true && pr["lastMergeSourceCommit"]["commitId"] == head
+    }
+
     fn matches(&self, pr: &serde_json::Value) -> bool {
         pr["pullRequestId"].as_u64() == Some(self.id)
             && pr["sourceRefName"] == self.source
@@ -1466,27 +1495,9 @@ impl Remote {
         Ok(1)
     }
 
-    fn verify_group_text(
-        &self,
-        full: &serde_json::Value,
-        draft: &serde_json::Value,
-        status: &str,
-    ) -> Result<(), Failure> {
-        if self.refreshable_groups
-            && (full["title"] != draft["title"] || (status == "active" && full["isDraft"] != true))
-        {
-            return Err(Failure::new(
-                5,
-                "refreshable group draft title or draft state differs",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn verify_advisory_pr(
+    fn verify_completed_review(
         &self,
         identity: &PullIdentity<'_>,
-        status: &str,
         draft: &serde_json::Value,
     ) -> Result<(), Failure> {
         let PullIdentity {
@@ -1496,11 +1507,13 @@ impl Remote {
             bot,
         } = *identity;
         let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-        self.verify_group_text(&full, draft, status)?;
+        if self.refreshable_groups && full["title"] != draft["title"] {
+            return Err(Failure::new(5, "completed Azure group title differs"));
+        }
         if full["pullRequestId"].as_u64() != Some(id)
             || full["sourceRefName"] != source
             || full["targetRefName"] != base
-            || full["status"] != status
+            || full["status"] != "completed"
             || !full
                 .pointer("/createdBy/id")
                 .and_then(|v| v.as_str())
@@ -2013,14 +2026,13 @@ impl Publication<'_> {
             return Ok(None);
         };
         if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
-            self.remote.verify_advisory_pr(
+            self.remote.verify_completed_review(
                 &PullIdentity {
                     id: *id,
                     source: self.source,
                     base: self.base,
                     bot: self.bot,
                 },
-                "completed",
                 self.draft,
             )?;
         }
@@ -2210,18 +2222,18 @@ impl Publication<'_> {
                 "Azure PR state changed during reconciliation",
             ));
         }
-        if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
-            self.remote.verify_advisory_pr(
-                &PullIdentity {
-                    id,
-                    source: self.source,
-                    base: self.base,
-                    bot: self.bot,
-                },
-                "active",
-                self.draft,
-            )?;
-        }
+        self.remote.check_active_detail(
+            &PullIdentity {
+                id,
+                source: self.source,
+                base: self.base,
+                bot: self.bot,
+            },
+            head,
+            self.draft,
+        )?;
+        self.remote
+            .ensure_heads(self.source, head, self.base, &self.report.base_revision)?;
         Ok(
             serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":self.report.base_revision,"source_ref":self.source,"source_head":head}),
         )
