@@ -93,7 +93,7 @@ pub(in crate::source) fn publish(
     let git = Git::new(
         format!("https://source.tanstack.com/@{repository}.git"),
         Some(grant.token.clone()),
-        "upkeep-bot[app]",
+        &target.actor(),
     )?;
     let head = git.candidate(
         &target.branch,

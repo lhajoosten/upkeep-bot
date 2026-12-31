@@ -238,6 +238,30 @@ fn installation_preflight_stops_before_repository_operations_on_unexpected_grant
 }
 
 #[test]
+fn draft_author_must_match_the_pinned_app_exactly() {
+    let mut target = super::super::tests::target();
+    target.app_slug = "canary-1".into();
+    let summary = PullSummary {
+        number: 42,
+        head_sha: "b".repeat(40),
+    };
+    let mut pull: Pull = serde_json::from_value(draft()).unwrap();
+    for actor in [
+        "upkeep-bot[app]",
+        "canary-1",
+        "canary-1[bot]",
+        "Canary-1[app]",
+        "canary-1[app]",
+    ] {
+        pull.author = actor.into();
+        assert_eq!(
+            verify_pull(&pull, &summary, &target, &proposal()).is_ok(),
+            actor == "canary-1[app]"
+        );
+    }
+}
+
+#[test]
 fn changed_or_foreign_drafts_fail_closed() {
     let target = super::super::tests::target();
     let summary = PullSummary {
