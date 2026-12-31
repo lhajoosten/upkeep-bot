@@ -118,6 +118,8 @@ enum GitDeliveryCommand {
 
 #[derive(Subcommand)]
 enum LocalCommand {
+    /// Print AWS-LC and Fiat Crypto notices included with the TLS provider.
+    TlsNotices,
     #[command(flatten)]
     Cargo(cargo_workspace::Command),
     /// Verify a trusted Dockerfile patch, runtime scans and risk policy offline.
@@ -301,6 +303,14 @@ fn run_planning(command: PlanningCommand, config: Option<PathBuf>) -> Result<(),
 
 fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failure> {
     match command {
+        LocalCommand::TlsNotices => output_line(concat!(
+            "aws-lc-rs-1.20.0/LICENSE\n",
+            include_str!("../licenses/aws-lc-rs-1.20.0/LICENSE"),
+            "\naws-lc-sys-0.48.0/LICENSE\n",
+            include_str!("../licenses/aws-lc-sys-0.48.0/LICENSE"),
+            "\naws-lc-sys-0.48.0/aws-lc/third_party/fiat/LICENSE\n",
+            include_str!("../licenses/aws-lc-sys-0.48.0/aws-lc/third_party/fiat/LICENSE"),
+        )),
         LocalCommand::Cargo(command) => cargo_workspace::run(command),
         LocalCommand::PrepareRuntime(args) => runtime::run(args),
         LocalCommand::CollectReleases(args) => release_evidence::run(args),
@@ -309,11 +319,7 @@ fn run_local(command: LocalCommand, config: Option<PathBuf>) -> Result<(), Failu
         LocalCommand::Inventory { path } => inventory(&path, config.as_deref()),
         LocalCommand::Inspect(args) => inspect::run(args, config),
         LocalCommand::Init { force } => init(force, config.as_deref()),
-        LocalCommand::Check => {
-            let path = config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
-            read_config(&path, false)?;
-            output_line(&format!("Configuration is valid: {}", path.display()))
-        }
+        LocalCommand::Check => check_config(config),
         LocalCommand::Scan { path, format } => scan(&path, format, config.as_deref()),
     }
 }
@@ -417,6 +423,12 @@ fn local_inventory(
     )
     .map_err(|e| Failure::new(4, e.to_string()))?;
     Ok((config, inventory))
+}
+
+fn check_config(config: Option<PathBuf>) -> Result<(), Failure> {
+    let path = config.unwrap_or_else(|| PathBuf::from("upkeep.yaml"));
+    read_config(&path, false)?;
+    output_line(&format!("Configuration is valid: {}", path.display()))
 }
 
 fn read_config(path: &Path, allow_missing: bool) -> Result<Config, Failure> {

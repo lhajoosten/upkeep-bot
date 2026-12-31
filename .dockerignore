@@ -9,5 +9,6 @@
 !licenses/node-semver-ISC
 !crates/
 !crates/**/Cargo.toml
+!crates/upkeep-cli/licenses/**
 !crates/**/src/
 !crates/**/src/**

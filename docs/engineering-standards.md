@@ -27,6 +27,16 @@ The workspace forbids unsafe code, documents public interfaces, and warns on mis
 
 `deny.toml` checks advisories, licenses, dependency bans, and sources across all features. It permits MIT, Apache-2.0, BSD-3-Clause (encoding_rs), and Unicode-3.0 (unicode-ident), rejects wildcard requirements and unknown sources, and ignores no advisories. We explicitly check unmaintained advisories across the entire dependency graph because cargo-deny 0.22 narrowed the default to workspace crates. Review policy changes with the dependency that requires them. Multiple transitive versions warn and require review rather than forced incompatible upgrades.
 
+Upkeep remains MIT. The locked ureq TLS stack requires ISC for
+`aws-lc-rs@1.20.0` and `aws-lc-sys@0.48.0`. Only those exact versions receive
+the new exceptions. Keep their original LICENSE files and the nested
+`aws-lc/third_party/fiat/LICENSE` under `crates/upkeep-cli/licenses/` for
+standalone installs. The native `aws-lc/LICENSE` repeats the sys license
+with one additional trailing space. The CLI prints the shared text once.
+The image retains both originals. Its build compares the embedded inputs
+against the locked crates. Review the entire notice set again on upgrades,
+then run `cargo deny --locked check` and the container smoke test.
+
 ## Later tooling
 
 Coverage with cargo-llvm-cov is recommended but is not yet installed or a gate. Introduce cargo-nextest, cargo-mutants, and cargo-fuzz in separate increments when there are useful test/manifest targets. No numerical coverage threshold is established yet.

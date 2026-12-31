@@ -127,3 +127,8 @@ For optional AI assistance, [add a Foundry review question](docs/pr-context.md#o
 The executable and its five libraries are Rust crates. Python supports integration tests and release tooling. Start with the [contributor guide](CONTRIBUTING.md), [crate responsibilities](docs/architecture.md) and [engineering checks](docs/engineering-standards.md). See the [roadmap](docs/roadmap.md) and [open issues](https://github.com/lhajoosten/upkeep-bot/issues) for planned work.
 
 [MIT license](LICENSE)
+
+Dependencies retain their own licenses. Run `upkeep tls-notices` on a build
+from this revision to print the AWS-LC and Fiat Crypto notices without a
+checkout. The image also includes original notices in
+`/usr/share/doc/upkeep/third-party/`.

@@ -8,6 +8,14 @@ notice_container=$(docker create --platform linux/amd64 "$image")
 trap 'docker rm -f "$notice_container" >/dev/null' EXIT
 docker cp "$notice_container:/usr/share/doc/upkeep/third-party/node-semver-ISC" - |
   tar -xO | cmp - licenses/node-semver-ISC
+sys=aws-lc-sys-0.48.0
+for file in aws-lc-rs-1.20.0/LICENSE "$sys/LICENSE" "$sys/aws-lc/third_party/fiat/LICENSE"; do
+  docker cp "$notice_container:/usr/share/doc/upkeep/third-party/$file" - |
+    tar -xO | cmp - "crates/upkeep-cli/licenses/$file"
+done
+docker cp "$notice_container:/usr/share/doc/upkeep/third-party/$sys/aws-lc/LICENSE" - |
+  tar -xO | sed 's/ *$//' | cmp - "crates/upkeep-cli/licenses/$sys/LICENSE"
+docker cp "$notice_container:/usr/share/doc/upkeep/LICENSE" - | tar -xO | cmp - LICENSE
 docker cp "$notice_container:/usr/share/doc/upkeep/Cargo.lock" - |
   tar -xO | cmp - Cargo.lock
 [[ "$(docker image inspect --format '{{.Config.User}}' "$image")" == 1000:1000 ]]

@@ -1,6 +1,6 @@
 FROM rust:1.100.0-slim-trixie@sha256:4b68057dc8c103af4fa66b5cd29f21b18afec79fadfcd8fb91e295e939f0690c AS build
 WORKDIR /build
-# ring compiles native cryptography for the static musl target.
+# AWS-LC compiles native cryptography for the static musl target.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends musl-tools \
     && rm -rf /var/lib/apt/lists/*
@@ -22,6 +22,15 @@ RUN set -eu; \
             cp -r "$notice" "/notices/${crate##*/}/"; \
         done; \
     done; \
+    sys=aws-lc-sys-0.48.0; \
+    mkdir -p "/notices/$sys/aws-lc/third_party/fiat"; \
+    for file in aws-lc/LICENSE aws-lc/third_party/fiat/LICENSE; do \
+        cp "$CARGO_HOME"/registry/src/*/"$sys/$file" "/notices/$sys/$file"; \
+    done; \
+    for file in aws-lc-rs-1.20.0/LICENSE "$sys/LICENSE" "$sys/aws-lc/third_party/fiat/LICENSE"; do \
+        cmp "crates/upkeep-cli/licenses/$file" "/notices/$file"; \
+    done; \
+    sed 's/ *$//' "/notices/$sys/aws-lc/LICENSE" | cmp - "/notices/$sys/LICENSE"; \
     cp "$CARGO_HOME"/registry/cache/*/version-ranges-*.crate /notices/; \
     install -d -m 1777 /runtime/tmp
 
