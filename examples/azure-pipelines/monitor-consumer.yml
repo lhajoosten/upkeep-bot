@@ -78,7 +78,7 @@ steps:
       [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCER_SHA" == "$SOURCE_SHA" ]]
       [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]*$ ]]
       [[ "$REPOSITORY_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
-      [[ "$UPKEEP_IMAGE" =~ ^((ghcr|docker)\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+      [[ "$UPKEEP_IMAGE" =~ ^(ghcr\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
       [[ -d "$DOWNLOAD" && ! -L "$DOWNLOAD" ]]
       # A retry can leave multiple attempts in one run. Never fall back after failure.
       shopt -s nullglob

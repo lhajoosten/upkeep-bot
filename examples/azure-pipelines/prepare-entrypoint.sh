@@ -23,7 +23,7 @@ changes="$(git -c core.fsmonitor=false -C "$CHECKOUT" status --porcelain --untra
 [[ ! -L "$CHECKOUT/.upkeep" && ! -L "$CHECKOUT/.upkeep/azure.json" && -f "$CHECKOUT/.upkeep/azure.json" && $(stat -c %s "$CHECKOUT/.upkeep/azure.json") -le 65536 ]]
 jq -e --arg id "${REPOSITORY_ID,,}" '(.repository_id | ascii_downcase) == $id and .branch == "main"' "$CHECKOUT/.upkeep/azure.json" >/dev/null
 stage=inputs
-[[ "$UPKEEP_IMAGE" =~ ^((ghcr|docker)\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+[[ "$UPKEEP_IMAGE" =~ ^(ghcr\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
 [[ "$RESOLVER_IMAGE" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$ ]]
 [[ "${ADVISORY_MODE:-false}" == true || "${ADVISORY_MODE:-false}" == false ]]
 if [[ "${ADVISORY_MODE:-false}" == true ]]; then
