@@ -231,6 +231,8 @@ with tempfile.TemporaryDirectory() as directory:
                 return self.reply({"value": [{"name": name, "objectId": state["refs"][name],
                                              "creator": {"id": bot}}]})
             oid = target_head if name == "refs/heads/main" else head
+            if case == "moved_base" and name == "refs/heads/main" and state["details"] >= 2:
+                oid = "5" * 40
             if case == "moved" and name == source and state["details"] >= 2:
                 oid = "4" * 40
             return self.reply({"value": [{"name": name, "objectId": oid}]})
@@ -246,7 +248,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "lastMergeSourceCommit": {"commitId": state.get("refs", {}).get(source, head)},
                 "mergeStatus": "succeeded",
                 "lastMergeTargetCommit": {"commitId": base},
-                **state.get("text", {}),
+                **state.get("text", preview["pull_request"]),
             }
             if case == "abandoned":
                 pr["status"] = case
@@ -260,10 +262,18 @@ with tempfile.TemporaryDirectory() as directory:
                 pr["forkSource"] = {"repository": {}}
             if path.endswith("/pullrequests/17"):
                 state["details"] += 1
+                if case == "edited_title" or (case == "late_title" and state["details"] == 2):
+                    pr["title"] = "[synthetic human edit] " + pr["title"]
+                if case == "missing_title":
+                    del pr["title"]
+                if case == "malformed_description":
+                    pr["description"] = ["unexpected"]
                 if case == "changed_pr" and state["details"] == 2:
                     pr["isDraft"] = False
                 return self.reply(pr)
             assert q["$top"] == ["101"]
+            # Azure may truncate the description in list results.
+            pr["description"] = "truncated"
             rows = {"missing": [], "duplicate": [pr, pr]}.get(case, [pr])
             return self.reply({"value": rows})
 
@@ -336,6 +346,12 @@ with tempfile.TemporaryDirectory() as directory:
                 "missing",
                 "duplicate",
                 "moved",
+                "moved_base",
+                "edited_title",
+                "edited",
+                "missing_title",
+                "malformed_description",
+                "late_title",
                 "changed_pr",
                 "extra",
                 "missing_leaf",
@@ -375,6 +391,8 @@ with tempfile.TemporaryDirectory() as directory:
                     result.stdout,
                     result.stderr,
                 )
+                if case in {"edited_title", "edited", "missing_title", "malformed_description", "late_title"}:
+                    assert result.returncode == 5 and not result.stdout and state["writes"] == 0
                 if case == "ok":
                     receipt = json.loads(result.stdout)
                     assert (

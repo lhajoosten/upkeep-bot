@@ -122,7 +122,9 @@ impl Refresh<'_> {
         changes: &Changes,
         head: &str,
     ) -> Result<Value, Failure> {
-        let receipt = self.remote.verify_active(&self.identity, report, changes)?;
+        let receipt =
+            self.remote
+                .verify_active(&self.new.draft, &self.identity, report, changes)?;
         if receipt["source_head"] != head {
             return Err(Failure::new(5, "Azure draft moved during verification"));
         }
@@ -137,11 +139,7 @@ impl Refresh<'_> {
             id, source, base, ..
         } = self.identity;
         let pr: Value = self.remote.get(&format!("pullrequests/{id}"), &[])?;
-        if !self.identity.matches(&pr)
-            || pr["isDraft"] != true
-            || pr["lastMergeSourceCommit"]["commitId"] != head
-            || pr["title"] != self.new.draft["title"]
-            || pr["description"] != self.new.draft["description"]
+        if !self.identity.matches_detail(&pr, head, &self.new.draft)
             || pr["mergeStatus"] != "succeeded"
             || pr["lastMergeTargetCommit"]["commitId"] != self.new.report.base_revision
         {
