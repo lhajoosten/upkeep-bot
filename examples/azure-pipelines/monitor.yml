@@ -14,7 +14,7 @@ resources:
       type: github
       name: lhajoosten/upkeep-bot
       endpoint: upkeep-provider-github-app
-      # Exact provider commit containing the report-only job.
+      # Historical GHCR-only pin. For Docker Hub see docs/monitoring.md before changing this ref.
       ref: 74842b40a6a92f6c71654c9c0b6a3ff5e4738c96
 
 jobs:

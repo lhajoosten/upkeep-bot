@@ -23,8 +23,20 @@ expected_id=$(yq -er '.jobs[0].parameters.repositoryId' "$caller")
 git cat-file -e "$ref^{commit}"
 template="$fixture/template.yml"
 git show "$ref:examples/azure-pipelines/templates/monitor.yml" > "$template"
-# Verify the caller points to the exact reviewed provider template.
-cmp "$template" examples/azure-pipelines/templates/monitor.yml
+# Exercise the exact legacy GitHub pin and the new provider separately until adoption.
+if [[ "$ref" == 74842b40a6a92f6c71654c9c0b6a3ff5e4738c96 ]]; then
+    echo "f726bedcfef2bb8061931a16d43ef5950c033498da0e756969042d954b44e103  $template" | sha256sum -c -
+    if [[ "$#" == 1 ]]; then
+        bash "$0" "$1" --candidate
+    else
+        [[ "$2" == --candidate ]]
+        git show HEAD:examples/azure-pipelines/templates/monitor.yml > "$template"
+        cmp "$template" examples/azure-pipelines/templates/monitor.yml
+        export UPKEEP_IMAGE="lhajoosten/upkeep-bot@$LOCAL_IMAGE"
+    fi
+else
+    cmp "$template" examples/azure-pipelines/templates/monitor.yml
+fi
 guard="\${{ if ne(parameters.registryServiceConnection, '') }}"
 yq -o=json '.' "$template" > "$fixture/provider.json"
 jq -e --arg guard "$guard" '

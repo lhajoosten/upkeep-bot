@@ -41,7 +41,7 @@ jobs:
           [[ "$EXPECTED_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
           [[ "${EXPECTED_ID,,}" == "${REPOSITORY_ID,,}" ]]
           stage=runtime
-          [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+          [[ "$UPKEEP_IMAGE" =~ ^((ghcr|docker)\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
           stage=checkout
           [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
           jq -n --arg repository "$REPOSITORY_ID" --arg revision "$SOURCE_SHA" \
