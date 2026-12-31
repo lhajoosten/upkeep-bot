@@ -190,7 +190,21 @@ mod patch {
             run("source-publish", &["--inspect", "--disposable-pilot"]),
             "inspection is available only through source-preview",
         );
-        run("source-publish", &[]).assert().success();
+        let result = run("source-publish", &[]).assert().success();
+        let deferred: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(deferred["reason"], "report_only");
+        assert!(deferred["receipt"].is_null());
+        for key in [
+            "expected_base",
+            "patch_sha256",
+            "scope",
+            "proposal_sha256",
+            "pull_request",
+        ] {
+            assert!(!observed[key].is_null(), "{key}");
+            assert_eq!(observed[key], deferred[key], "{key}");
+        }
+        assert!(!deferred.to_string().contains("secret-canary"));
         target["rollout"] = json!({"mode":"publish","groups":["frontend"],"ecosystems":["npm"]});
         fs::write(&target_path, target.to_string()).unwrap();
         assert_error(run("source-publish", &[]), "Source publication unsupported");

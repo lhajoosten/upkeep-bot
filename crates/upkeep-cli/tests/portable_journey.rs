@@ -48,6 +48,27 @@ fn nested_mixed_repository_has_stable_relative_paths_and_stays_read_only() {
     let initial_tree = tree_paths(root.path());
     let catalog = json!({"npm":{"js":{"name":"js","versions":{"1.2.0":{}},"time":{"1.2.0":"2023-01-01T00:00:00Z"}}},
         "pypi":{"widget":{"info":{"name":"widget"},"releases":{"1.2.4":[{"yanked":false,"upload_time_iso_8601":"2023-01-01T00:00:00Z"}]}}}});
+    for (limit, code, status) in [("1", 4, "partial"), ("2", 0, "updates_available")] {
+        let output = cargo_bin_cmd!("upkeep")
+            .current_dir(root.path())
+            .args([
+                "monitor",
+                "--stdin",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+                "--target",
+                "fixture/mixed",
+                "--max-registry-packages",
+                limit,
+            ])
+            .write_stdin(catalog.to_string())
+            .assert()
+            .code(code);
+        let report: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["mode"], "report_only");
+        assert_eq!(report["status"], status);
+        assert_eq!(tree_paths(root.path()), initial_tree);
+    }
     for command in ["scan", "inventory", "plan"] {
         let run = || {
             let mut cmd = cargo_bin_cmd!("upkeep");
@@ -315,4 +336,20 @@ fn branch_handoff_checks_platform_before_accessing_inputs() {
         }
     }
     assert!(tree_paths(dir.path()).is_empty());
+}
+
+#[test]
+fn delivery_entry_points_keep_explicit_prepared_inputs() {
+    for provider in ["azure", "source", "github", "gitlab"] {
+        let cmd = format!("{provider}-preview");
+        let result = cargo_bin_cmd!("upkeep")
+            .args([&cmd, "--help"])
+            .assert()
+            .success();
+        let help = String::from_utf8_lossy(&result.get_output().stdout);
+        for flag in ["--report", "--patch", "--path", "--review-note"] {
+            assert!(help.contains(flag), "{cmd}: {flag}");
+        }
+        cargo_bin_cmd!("upkeep").arg(cmd).assert().code(2);
+    }
 }
