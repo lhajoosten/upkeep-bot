@@ -1,0 +1,34 @@
+name: Upkeep RC1 private draft qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upkeep-rc1-private-canary
+  cancel-in-progress: false
+jobs:
+  canary:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'lhajoosten/upkeep-bot' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '168067651' && github.triggering_actor == 'lhajoosten' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the one reviewed landing before exposing the app key
+        run: |
+          test "$(git rev-parse HEAD^1)" = "45716fe99f65855855c4c4562049062d1b7be476"
+          echo "c94bab86ccf2a21b39ddd7583a01344de0e32817b9bf2bb768c6646a5d44bcc6  scripts/github_rc_canary.py" | sha256sum -c -
+          echo "27478d2b14e6dd2d5cc4b7acb67e75e90d5ed4a424059a99d7e340a4fea9d9c0  scripts/github_scheduler.py" | sha256sum -c -
+      - name: Fetch only the reviewed Linux amd64 image
+        run: docker pull --platform linux/amd64 lhajoosten/upkeep-bot@sha256:525e19812dd95b893c5bfc1df5e4a6bf785d684c284743266f553a21cc2e74a3
+      - name: Verify two private drafts and repeat with the same evidence
+        env:
+          UPKEEP_PRIVATE_KEY: ${{ secrets.UPKEEP_BOT_PRIVATE_KEY }}
+        run: exec python3 -I -B scripts/github_rc_canary.py

@@ -1,0 +1,37 @@
+{
+  "files": {
+    "package-lock.json": {
+      "before": "25548ab40113e155d33977b0f1d777bc79347bc883d2f07358be9767e7e97e6a",
+      "after": "85e27664572bba54ae1103788f95d24cc232858fe000c3e1d0d5fe49416c6e56",
+      "content": "{\n  \"name\": \"upkeep-canary\",\n  \"version\": \"0.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"upkeep-canary\",\n      \"version\": \"0.0.0\",\n      \"dependencies\": {\n        \"picocolors\": \"1.1.1\"\n      }\n    },\n    \"node_modules/picocolors\": {\n      \"version\": \"1.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz\",\n      \"integrity\": \"sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==\",\n      \"license\": \"ISC\"\n    }\n  }\n}\n"
+    },
+    "package.json": {
+      "before": "2afa7af498a8b92a270669aec33d2a9f2c6c642616ec8ac7bc79e796f760e0e1",
+      "after": "c39474f3aef1fa3b3e0d39b335d492271557704cd6123035019279cf63943bae",
+      "content": "{\n  \"name\": \"upkeep-canary\",\n  \"version\": \"0.0.0\",\n  \"private\": true,\n  \"dependencies\": {\n    \"picocolors\": \"1.1.1\"\n  }\n}\n"
+    }
+  },
+  "schema_version": 1,
+  "base_revision": "40fbfd9198a64a9976ea1965498a07820a97005a",
+  "patch_sha256": "77c92e626e9db3738fc0ad9a075efdc433ac419eb11273caf52e61ccfeb483b2",
+  "resolver_image": "sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8",
+  "update_group": null,
+  "updates": [
+    {
+      "declaration": {
+        "manifest": "package.json",
+        "group": "dependencies",
+        "name": "picocolors",
+        "ecosystem": "npm",
+        "requirement": "1.1.0",
+        "constraint": "1.1.0"
+      },
+      "baseline": "1.1.0",
+      "target": "1.1.1",
+      "category": "patch",
+      "release_notes": null,
+      "lockfile": "package-lock.json",
+      "lockfile_only": false
+    }
+  ]
+}
