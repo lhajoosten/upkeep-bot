@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0-rc.1
+
+This prerelease is for private qualification. Keep production consumers pinned to their reviewed versions.
+
+- Inventory npm, pnpm, Python, uv and Cargo dependencies and inspect unsupported inputs before preparing updates.
+- Verify the recorded base, manifest and lockfile evidence before delivering a proposal.
+- Reconcile owned drafts using provider-specific checks for Source, GitHub and Azure Repos. Source supports a separately pinned app identity. Existing default identities stay compatible.
+- Start in report-only mode with the [consumer examples](README.md#copy-a-report-only-integration). Keep draft publication off until the [qualification checks](docs/v1-qualification.md) pass for your provider.
+
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
 ## v0.13.1
