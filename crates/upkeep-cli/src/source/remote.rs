@@ -447,7 +447,7 @@ fn verify_pull(
 ) -> Result<(), Failure> {
     require_open(pull)?;
     if pull.number != summary.number
-        || pull.author != "upkeep-bot[app]"
+        || pull.author != target.actor()
         || pull.base != target.branch
         || pull.head != proposal.branch
         || pull.head_repo != target.full_name()
@@ -473,13 +473,16 @@ pub(super) fn inspect(
 }
 
 fn authorized_secret(target: &Target) -> Result<String, Failure> {
-    if !std::env::var("UPKEEP_SOURCE_REPOSITORY_ID")
-        .is_ok_and(|value| value == target.repository_id)
+    let app =
+        std::env::var_os("UPKEEP_SOURCE_APP_SLUG").unwrap_or_else(|| super::DEFAULT_APP.into());
+    if app != target.app_slug.as_str()
+        || !std::env::var("UPKEEP_SOURCE_REPOSITORY_ID")
+            .is_ok_and(|value| value == target.repository_id)
         || !std::env::var("UPKEEP_SOURCE_INSTALLATION_ID")
             .is_ok_and(|value| value == target.installation_id)
     {
         return Err(error(
-            "runner must allowlist the repository and installation IDs",
+            "runner must allowlist the repository and installation IDs and app slug",
         ));
     }
     std::env::var("UPKEEP_SOURCE_APP_SECRET")

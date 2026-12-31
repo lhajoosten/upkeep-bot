@@ -40,6 +40,19 @@ The app secret is used only at the install token route. The installation token i
 
 The default is one picked repository. For the existing five-grant pilot only, the protected operator can set `UPKEEP_SOURCE_PICKED_REPOSITORIES` to an independently approved comma-separated list of exact same-owner `owner/name` values including the target. Reconcile all repository IDs with the owner installation before changing this setting. Never take this list from a job, a checkout or a token response. The whole selection must match on exchange and before publication. Each invocation still reads only its independently bound target. The publisher remains limited to the original private pilot and its fixed installation, repository ID and main branch.
 
+## Pin a dedicated Source app
+
+The existing default is `upkeep-bot[app]`. To use a separate private app, add
+`"app_slug": "canary-1"` to the external target and independently set
+`UPKEEP_SOURCE_APP_SLUG=canary-1` on the protected runner. Use the registered
+slug without the `[app]` suffix. Both settings must match before authentication.
+Git authentication and PR author verification then use `canary-1[app]`.
+
+A different slug changes the branch scope, receipt identity and approval digest.
+Start with a fresh preview on a separate target. Do not switch identities for
+an active proposal. Omitting both settings preserves existing approvals and
+branches. The picked repository, installation, grants and branch rules still apply.
+
 ## Operator-only draft qualification
 
 The historical pilot is retired. No current target is qualified. Never automatically copy a preview digest into the writer. For separate qualification a trusted operator reviews the prepared tree, report, target and rendered text, approves exactly one preview's `approval_sha256` as `UPKEEP_SOURCE_APPROVED_DRAFT`, and supplies the independent IDs and protected secret above. The external descriptor must also opt in to publish. The old pilot switch confers no rights. The draft installation must select exactly one private SHA-1 repository and exactly `contents:read`, `contents:write`, `pulls:read` and `pulls:create`. No shared picks, administrative access or excess grants. Denied access to rules or checks blocks qualification.

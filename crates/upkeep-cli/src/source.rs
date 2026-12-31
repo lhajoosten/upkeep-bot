@@ -36,6 +36,8 @@ struct Target {
     repository: String,
     repository_id: String,
     installation_id: String,
+    #[serde(default = "default_app", skip_serializing_if = "legacy_app")]
+    app_slug: String,
     branch: String,
     #[serde(skip_serializing)]
     base_revision: String,
@@ -64,7 +66,22 @@ fn revision(value: &str) -> bool {
         && value.bytes().any(|b| b != b'0')
 }
 
+const DEFAULT_APP: &str = "upkeep-bot";
+
+fn default_app() -> String {
+    DEFAULT_APP.to_owned()
+}
+
+// Preserve existing proposal branches, receipts and approval hashes.
+fn legacy_app(slug: &str) -> bool {
+    slug == DEFAULT_APP
+}
+
 impl Target {
+    fn actor(&self) -> String {
+        format!("{}[app]", self.app_slug)
+    }
+
     fn full_name(&self) -> String {
         format!("{}/{}", self.owner, self.repository)
     }
@@ -89,6 +106,12 @@ impl Target {
             || !component(&self.repository)
             || !component(&self.repository_id)
             || !component(&self.installation_id)
+            || !component(&self.app_slug)
+            || self.app_slug.ends_with('-')
+            || !self
+                .app_slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             || !review::branch_name(&self.branch)
             || self.branch.starts_with("upkeep/")
             || !revision(&self.base_revision)
@@ -304,6 +327,7 @@ mod tests {
             repository: "consumer".into(),
             repository_id: "repo_123".into(),
             installation_id: "install_456".into(),
+            app_slug: default_app(),
             branch: "main".into(),
             base_revision: "a".repeat(40),
             rollout: upkeep_config::Rollout::default(),

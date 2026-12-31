@@ -84,9 +84,16 @@ fn proposal() -> Proposal<'static> {
 
 #[test]
 fn one_draft_is_observed_after_an_ambiguous_post_and_reused_without_a_second_post() {
-    let (_temp, git, target, head) = fixture();
+    for slug in ["upkeep-bot", "canary-1"] {
+        reconcile_as(slug);
+    }
+}
+
+fn reconcile_as(slug: &str) {
+    let (_temp, git, mut target, head) = fixture();
+    target.app_slug = slug.into();
     let page = json!({"items":[{"number":42,"headSha":head}],"next":null});
-    let detail = json!({"number":42,"state":"open","draft":true,"author":"upkeep-bot[app]",
+    let detail = json!({"number":42,"state":"open","draft":true,"author":format!("{slug}[app]"),
         "base":"main","head":BRANCH,"headRepo":super::super::tests::REPO,"baseSha":target.base_revision,
         "headSha":head,"title":"Update","body":"Evidence"});
     let checks = (
