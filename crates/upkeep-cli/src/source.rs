@@ -2,7 +2,7 @@
 mod remote;
 mod target_file;
 
-use crate::{Failure, azure, delivery_files, output_line, pr_context, review};
+use crate::{Failure, delivery_files, output_line, pr_context, review};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -86,7 +86,7 @@ impl Target {
             || !component(&self.repository)
             || !component(&self.repository_id)
             || !component(&self.installation_id)
-            || !azure::branch_name(&self.branch)
+            || !review::branch_name(&self.branch)
             || self.branch.starts_with("upkeep/")
             || !revision(&self.base_revision)
             || self.rollout.max_active_prs().is_some()
