@@ -98,7 +98,7 @@ enum DeliveryCommand {
 enum GitDeliveryCommand {
     /// Preview a verified dependency proposal for TanStack Source offline.
     SourcePreview(source::Args),
-    /// Check Source publication prerequisites. Native writes are currently blocked.
+    /// Create or reuse a separately approved private Source draft. Changed heads cannot be refreshed.
     SourcePublish(source::Args),
     /// Preview and optionally inspect GitHub delivery for a verified patch.
     GithubPreview(github::Args),

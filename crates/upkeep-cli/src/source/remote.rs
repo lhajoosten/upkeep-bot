@@ -2,11 +2,17 @@
 use super::{Failure, Target, revision};
 mod picked;
 mod publish;
-pub(super) use publish::publish;
+pub(super) use publish::{Approval, publish};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
 
 const READ_ACTIONS: [&str; 2] = ["contents:read", "pulls:read"];
+const DRAFT_ACTIONS: [&str; 4] = [
+    "contents:read",
+    "contents:write",
+    "pulls:read",
+    "pulls:create",
+];
 const PILOT_ACTIONS: [&str; 5] = [
     "contents:read",
     "contents:write",
@@ -19,12 +25,14 @@ const SOURCE: &str = "https://source.tanstack.com/api/v1";
 #[derive(Clone, Copy)]
 pub(super) enum GrantProfile {
     ReadOnly,
+    Draft,
     DisposablePilot,
 }
 
 impl GrantProfile {
     fn actions(self) -> &'static [&'static str] {
         match self {
+            Self::Draft => &DRAFT_ACTIONS,
             Self::ReadOnly => &READ_ACTIONS,
             Self::DisposablePilot => &PILOT_ACTIONS,
         }
@@ -147,6 +155,8 @@ struct PullSummary {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Pull {
+    merged_at: Option<i64>,
+    merge_commit_sha: Option<String>,
     number: u64,
     state: String,
     draft: bool,
@@ -180,8 +190,16 @@ fn credential(value: &str) -> bool {
 // limited to named reads and construct every route from the verified repository.
 enum RepositoryRead<'a> {
     Metadata,
-    Pulls { head: &'a str, state: &'static str },
-    Pull { number: u64 },
+    Rules,
+    Checks(u64),
+    Pulls {
+        head: &'a str,
+        state: &'static str,
+        cursor: Option<&'a str>,
+    },
+    Pull {
+        number: u64,
+    },
 }
 
 fn bearer(value: &str) -> Result<ureq::http::HeaderValue, Failure> {
@@ -266,11 +284,24 @@ impl<'a> Remote<'a> {
         let base = format!("{}/repos/{repository}", self.origin);
         let request = match operation {
             RepositoryRead::Metadata => self.agent.get(base),
-            RepositoryRead::Pulls { head, state } => self
-                .agent
-                .get(format!("{base}/pulls"))
-                .query("state", state)
-                .query("head", head),
+            RepositoryRead::Rules => self.agent.get(format!("{base}/ci/rules")),
+            RepositoryRead::Checks(id) => self.agent.get(format!("{base}/pulls/{id}/checks")),
+            RepositoryRead::Pulls {
+                head,
+                state,
+                cursor,
+            } => {
+                let request = self
+                    .agent
+                    .get(format!("{base}/pulls"))
+                    .query("state", state)
+                    .query("head", head);
+                if let Some(next) = cursor {
+                    request.query("cursor", next)
+                } else {
+                    request
+                }
+            }
             RepositoryRead::Pull { number } => self.agent.get(format!("{base}/pulls/{number}")),
         }
         .header("Authorization", bearer(&grant.token)?);
@@ -288,6 +319,39 @@ impl<'a> Remote<'a> {
         self.observe_pulls(grant, target, proposal, "open")
     }
 
+    fn pull_matches(
+        &self,
+        grant: &InstallationGrant,
+        head: &str,
+        state: &'static str,
+    ) -> Result<Vec<PullSummary>, Failure> {
+        let mut cursor = None;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut items = Vec::new();
+        for _ in 0..4 {
+            let page: PullPage = self.get(
+                grant,
+                RepositoryRead::Pulls {
+                    head,
+                    state,
+                    cursor: cursor.as_deref(),
+                },
+            )?;
+            items.extend(page.items);
+            if items.len() > 1 {
+                return Err(error("pull request matches are ambiguous"));
+            }
+            let Some(next) = page.next else {
+                return Ok(items);
+            };
+            if next.trim().is_empty() || next.len() > 1024 || !seen.insert(next.clone()) {
+                return Err(error("invalid pull request cursor"));
+            }
+            cursor = Some(next);
+        }
+        Err(error("pull request pagination budget exhausted"))
+    }
+
     fn observe_pulls(
         &self,
         grant: &InstallationGrant,
@@ -295,17 +359,8 @@ impl<'a> Remote<'a> {
         proposal: &Proposal<'_>,
         state: &'static str,
     ) -> Result<Observation, Failure> {
-        let pulls: PullPage = self.get(
-            grant,
-            RepositoryRead::Pulls {
-                head: proposal.branch,
-                state,
-            },
-        )?;
-        if pulls.next.is_some() {
-            return Err(error("pull request result is paginated"));
-        }
-        match pulls.items.as_slice() {
+        let pulls = self.pull_matches(grant, proposal.branch, state)?;
+        match pulls.as_slice() {
             [] => Ok(Observation {
                 active_draft: None,
                 head: None,
@@ -362,15 +417,36 @@ pub(super) struct Proposal<'a> {
     pub body: &'a str,
 }
 
+fn require_open(pull: &Pull) -> Result<(), Failure> {
+    if pull.state == "merged" {
+        return Err(
+            if pull.merged_at.is_some_and(|v| v > 0)
+                && pull.merge_commit_sha.as_deref().is_some_and(revision)
+            {
+                error("proposal history includes a merge; review the current base")
+            } else {
+                error("incomplete merge identity")
+            },
+        );
+    }
+    if pull.merge_commit_sha.is_some()
+        || pull.merged_at.is_some()
+        || pull.state != "open"
+        || !pull.draft
+    {
+        return Err(error("expected an open unmerged draft"));
+    }
+    Ok(())
+}
+
 fn verify_pull(
     pull: &Pull,
     summary: &PullSummary,
     target: &Target,
     proposal: &Proposal<'_>,
 ) -> Result<(), Failure> {
+    require_open(pull)?;
     if pull.number != summary.number
-        || pull.state != "open"
-        || !pull.draft
         || pull.author != "upkeep-bot[app]"
         || pull.base != target.branch
         || pull.head != proposal.branch

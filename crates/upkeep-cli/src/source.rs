@@ -19,6 +19,9 @@ pub(super) struct Args {
     /// Inspect an approved disposable installation with the exact five pilot grants.
     #[arg(long, requires = "inspect")]
     disposable_pilot: bool,
+    /// Trusted retained Source result. Never recreate when supplied.
+    #[arg(long)]
+    prior_publication: Option<PathBuf>,
     /// Checkout containing the prepared base revision.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -128,13 +131,20 @@ fn verified_changes(
     delivery_files::verified_patch(&args.path, report, &args.evidence.patch)
 }
 
-pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
-    if publish && args.inspect {
-        return Err(Failure::new(
-            5,
-            "Source inspection is available only through source-preview",
-        ));
+impl Args {
+    fn validate_operation(&self, publish: bool) -> Result<(), Failure> {
+        if publish && self.inspect {
+            return Err(Failure::new(
+                5,
+                "Source inspection is available only through source-preview",
+            ));
+        }
+        Ok(())
     }
+}
+
+pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
+    args.validate_operation(publish)?;
     let target = Target::read(&args)?;
     let (report, title, body) = pr_context::render(&args.evidence, None)?;
     let changes = verified_changes(&args, &target, &report)?;
@@ -146,14 +156,30 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         title: &title,
         body: &body,
     };
+    let prior = args
+        .prior_publication
+        .as_deref()
+        .map(|path| prior_review(path, &candidate, &report, &proposal))
+        .transpose()?;
+    let approval = digest_approval(&target, &report, &proposal, prior.as_ref())?;
     let receipt = if publish && reason.is_none() {
-        Some(remote::publish(&target, &proposal, &candidate, &changes)?)
+        Some(remote::publish(
+            &target,
+            &proposal,
+            &candidate,
+            &changes,
+            remote::Approval {
+                digest: &approval,
+                prior: prior.as_ref(),
+            },
+        )?)
     } else {
         None
     };
     let observation = inspect(&args, &target, &proposal)?;
     let output = json!({
         "provider": "source",
+        "approval_sha256":approval,
         "mode": if publish { "publish" } else { "dry_run" },
         "publication": if receipt.is_some() { "published" } else { "deferred" },
         "reason": if receipt.is_some() { None } else { Some(reason.unwrap_or("source_publication_unverified")) },
@@ -175,6 +201,81 @@ pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {
         "observation": observation
     });
     output_line(&output.to_string())
+}
+
+#[derive(Deserialize)]
+struct Previous {
+    provider: String,
+    publication: String,
+    expected_base: String,
+    patch_sha256: String,
+    receipt: Receipt,
+}
+#[derive(Deserialize)]
+struct Receipt {
+    pull_request: u64,
+    review: review::Review,
+}
+
+impl Previous {
+    fn validate(&self, candidate: &review::Candidate) -> Result<(), Failure> {
+        let review = &self.receipt.review;
+        if self.provider != "source"
+            || self.publication != "published"
+            || self.receipt.pull_request != review.id
+            || review.source != candidate.source
+            || review.synchronized_base.is_some()
+            || !revision(&review.head)
+        {
+            return Err(Failure::new(5, "conflicting prior Source publication"));
+        }
+        Ok(())
+    }
+}
+fn prior_review(
+    path: &std::path::Path,
+    candidate: &review::Candidate,
+    report: &pr_context::Prepared,
+    proposal: &remote::Proposal<'_>,
+) -> Result<review::Review, Failure> {
+    let prior: Previous = serde_json::from_slice(&pr_context::read(path, 32 * 1024 * 1024)?)
+        .map_err(|_| Failure::new(5, "invalid prior Source publication"))?;
+    prior.validate(candidate)?;
+    let review = prior.receipt.review;
+    review.validate(candidate.scope())?;
+    if prior.expected_base != report.base_revision {
+        return Err(Failure::new(
+            5,
+            "Source base changed; reprepare and review manually",
+        ));
+    }
+    if !candidate.same_targets(&review) || prior.patch_sha256 != report.patch_sha256 {
+        return Err(Failure::new(
+            5,
+            "conditional same-draft refresh unsupported; preserve prior Source review",
+        ));
+    }
+    review.check_text(&json!(proposal.title), &json!(proposal.body))?;
+    Ok(review)
+}
+
+fn digest_approval(
+    target: &Target,
+    report: &pr_context::Prepared,
+    proposal: &remote::Proposal<'_>,
+    prior: Option<&review::Review>,
+) -> Result<String, Failure> {
+    let bytes = serde_json::to_vec(&(
+        "source-draft-v1",
+        prior,
+        target,
+        report,
+        proposal.branch,
+        proposal.title,
+        proposal.body,
+    ))
+    .map_err(|_| invalid())?;
+    Ok(crate::digest_bytes(&bytes))
 }
 
 fn inspect(

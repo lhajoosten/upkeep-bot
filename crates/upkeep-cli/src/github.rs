@@ -230,8 +230,11 @@ struct Remote {
     repository: String,
     token: Option<String>,
 }
+mod pages;
 #[derive(Deserialize)]
 struct Repository {
+    #[serde(default)]
+    archived: bool,
     id: u64,
     full_name: String,
 }
@@ -258,6 +261,7 @@ struct Head {
 }
 #[derive(Deserialize)]
 struct Pull {
+    merged_at: Option<String>,
     number: u64,
     state: String,
     user: User,
@@ -275,6 +279,7 @@ impl Pull {
     ) -> bool {
         self.number > 0
             && self.state == "open"
+            && self.merged_at.is_none()
             && self.user.id == target.bot_id
             && self.head.name == source
             && self.head.repo.id == target.repository_id
@@ -321,6 +326,28 @@ impl Remote {
         query: &[(&str, &str)],
         missing: bool,
     ) -> Result<Option<T>, Failure> {
+        Ok(self.get_page(path, query, missing, None)?.0)
+    }
+
+    fn pull_pages<T: DeserializeOwned>(&self, query: &[(&str, &str)]) -> Result<Vec<T>, Failure> {
+        let mut items = Vec::new();
+        for page in 1..=4 {
+            let (part, next) = self.get_page::<Vec<T>>("/pulls", query, false, Some(page))?;
+            items.extend(part.ok_or_else(pages::invalid)?);
+            if items.len() > 1 || !next {
+                return Ok(items);
+            }
+        }
+        Err(pages::invalid())
+    }
+
+    fn get_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        missing: bool,
+        page: Option<u32>,
+    ) -> Result<(Option<T>, bool), Failure> {
         let mut req = self
             .agent
             .get(format!("{}{path}", self.repository))
@@ -330,6 +357,9 @@ impl Remote {
         for (k, v) in query {
             req = req.query(*k, *v);
         }
+        if let Some(number) = page.filter(|n| *n > 1) {
+            req = req.query("page", number.to_string());
+        }
         if let Some(token) = &self.token {
             req = req.header("Authorization", format!("Bearer {token}"));
         }
@@ -338,20 +368,17 @@ impl Remote {
             .map_err(|_| Failure::new(5, "GitHub request failed"))?;
         let status = response.status().as_u16();
         if status == 404 && missing {
-            return Ok(None);
+            return Ok((None, false));
         }
-        if !(200..300).contains(&status) {
-            return Err(Failure::new(
-                5,
-                format!("GitHub request returned HTTP {status}"),
-            ));
+        if status != 200 {
+            return Err(pages::error(status, response.headers()));
         }
-        if response.headers().contains_key("link") {
-            return Err(Failure::new(
-                5,
-                "GitHub result was paginated; state is ambiguous",
-            ));
-        }
+        let next = pages::next(
+            response.headers(),
+            &format!("{}{path}", self.repository),
+            query,
+            page,
+        )?;
         let bytes = response
             .body_mut()
             .with_config()
@@ -359,7 +386,7 @@ impl Remote {
             .read_to_vec()
             .map_err(|_| Failure::new(5, "could not read bounded GitHub response"))?;
         serde_json::from_slice(&bytes)
-            .map(Some)
+            .map(|item| (Some(item), next))
             .map_err(|_| Failure::new(5, "invalid GitHub response"))
     }
     fn required<T: DeserializeOwned>(
@@ -390,15 +417,12 @@ impl Remote {
         head: Option<&Reference>,
     ) -> Result<Option<u64>, Failure> {
         let pair = format!("{}:{source}", target.owner);
-        let pulls: Vec<Pull> = self.required(
-            "/pulls",
-            &[
-                ("state", "open"),
-                ("head", &pair),
-                ("base", &target.branch),
-                ("per_page", "100"),
-            ],
-        )?;
+        let pulls: Vec<Pull> = self.pull_pages(&[
+            ("state", "open"),
+            ("head", &pair),
+            ("base", &target.branch),
+            ("per_page", "100"),
+        ])?;
         let pull = match &pulls[..] {
             [] => None,
             [p] if p.matches(target, source, base, head) => Some(p.number),
@@ -414,6 +438,9 @@ impl Remote {
 
     fn verify_target(&self, target: &Target, expected: &str) -> Result<Reference, Failure> {
         let repository: Repository = self.required("", &[])?;
+        if repository.archived {
+            return Err(Failure::new(5, "GitHub repository archived"));
+        }
         if repository.id != target.repository_id
             || !repository
                 .full_name

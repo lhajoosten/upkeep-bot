@@ -658,6 +658,7 @@ impl Draft<'_> {
         } = *self;
         if p["user"]["id"].as_u64() != Some(target.bot_id)
             || p["state"] != "open"
+            || !p["merged_at"].is_null()
             || p["draft"] != true
             || p["title"] != title
             || p["body"] != body
@@ -712,10 +713,8 @@ impl Draft<'_> {
         let Self { target, source, .. } = *self;
         let pair = format!("{}:{source}", target.owner);
         let head = remote.reference(source)?;
-        let pulls: Vec<Value> = remote.required(
-            "/pulls",
-            &[("state", "all"), ("head", &pair), ("per_page", "100")],
-        )?;
+        let pulls: Vec<Value> =
+            remote.pull_pages(&[("state", "all"), ("head", &pair), ("per_page", "100")])?;
         if resume.is_some() && resume != head.as_deref() {
             return Err(Failure::new(5, "GitHub source differs from staged head"));
         }

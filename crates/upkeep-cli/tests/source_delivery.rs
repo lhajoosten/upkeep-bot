@@ -145,6 +145,8 @@ mod patch {
                 .arg(evidence.path().join("patch"))
                 .arg("--target")
                 .arg(&target_path)
+                .env_remove("UPKEEP_SOURCE_APPROVED_DRAFT")
+                .env("UPKEEP_SOURCE_PILOT_PUBLISH", "true")
                 .env_remove("UPKEEP_SOURCE_REPOSITORY_ID")
                 .env_remove("UPKEEP_SOURCE_INSTALLATION_ID")
                 .env("UPKEEP_SOURCE_APP_SECRET", "tsk_secret-canary");
@@ -207,6 +209,7 @@ mod patch {
             "expected_base",
             "patch_sha256",
             "scope",
+            "approval_sha256",
             "proposal_sha256",
             "pull_request",
         ] {
@@ -214,9 +217,61 @@ mod patch {
             assert_eq!(observed[key], deferred[key], "{key}");
         }
         assert!(!deferred.to_string().contains("secret-canary"));
+        let prior_path = evidence.path().join("previous.json");
+        let mut prior = observed.clone();
+        prior["publication"] = json!("published");
+        let detail = &observed["pull_request"];
+        let text = digest(&serde_json::to_vec(&json!([detail["title"], detail["body"]])).unwrap());
+        let targets = digest(br#"[["npm","package.json","dependencies","widget","1.0.1"]]"#);
+        prior["receipt"] = json!({"pull_request":42,"outcome":"existing","review":{"id":42,"source":detail["head"],"head":"b".repeat(40),"scope":observed["scope"],"text":text,"targets":targets}});
+        let replay = |record: &Value| {
+            fs::write(&prior_path, record.to_string()).unwrap();
+            run(
+                "source-preview",
+                &["--prior-publication", prior_path.to_str().unwrap()],
+            )
+        };
+        let replayed = replay(&prior).assert().success();
+        let result: Value = serde_json::from_slice(&replayed.get_output().stdout).unwrap();
+        assert_ne!(result["approval_sha256"], observed["approval_sha256"]);
+        assert_error(replay(&json!({})), "invalid prior");
+        for (field, value, reason) in [
+            ("/provider", json!("github"), "conflicting prior"),
+            ("/publication", json!("deferred"), "conflicting prior"),
+            ("/receipt/pull_request", json!(99), "conflicting prior"),
+            ("/expected_base", json!("d".repeat(40)), "base changed"),
+            (
+                "/receipt/review/text",
+                json!("e".repeat(64)),
+                "prior review text changed",
+            ),
+            (
+                "/patch_sha256",
+                json!("a".repeat(64)),
+                "refresh unsupported",
+            ),
+            (
+                "/receipt/review/targets",
+                json!("f".repeat(64)),
+                "refresh unsupported",
+            ),
+        ] {
+            let mut other = prior.clone();
+            *other.pointer_mut(field).unwrap() = value;
+            assert_error(replay(&other), reason);
+        }
         target["rollout"] = json!({"mode":"publish","groups":["frontend"],"ecosystems":["npm"]});
         fs::write(&target_path, target.to_string()).unwrap();
         assert_error(run("source-publish", &[]), "Source publication unsupported");
+        let mut approved = run("source-publish", &[]);
+        approved.env(
+            "UPKEEP_SOURCE_APPROVED_DRAFT",
+            observed["approval_sha256"].as_str().unwrap(),
+        );
+        assert_error(approved, "runner must allowlist");
+        let mut wrong = run("source-publish", &[]);
+        wrong.env("UPKEEP_SOURCE_APPROVED_DRAFT", "a".repeat(64));
+        assert_error(wrong, "without independent draft approval");
         target["base_revision"] = json!("c".repeat(40));
         fs::write(&target_path, target.to_string()).unwrap();
         assert_error(run("source-preview", &[]), "differs from expected base");

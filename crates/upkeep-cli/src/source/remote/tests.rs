@@ -43,7 +43,7 @@ pub(super) fn script(
     (origin, thread)
 }
 
-const REPO: &str = "lhajoosten/consumer";
+pub(super) const REPO: &str = "lhajoosten/consumer";
 
 fn grant_response() -> Value {
     json!({
@@ -245,6 +245,9 @@ fn changed_or_foreign_drafts_fail_closed() {
         head_sha: "b".repeat(40),
     };
     for (field, value) in [
+        ("mergedAt", json!(123)),
+        ("mergeCommitSha", json!("a".repeat(40))),
+        ("state", json!("merged")),
         ("draft", json!(false)),
         ("author", json!("human")),
         ("headRepo", json!("fork/consumer")),
