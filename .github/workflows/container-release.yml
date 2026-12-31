@@ -59,7 +59,16 @@ jobs:
         id: validate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/container_release.py validate
+        run: |
+          # Never stage a SHA tag or promote edge for the #280 canary-only landing.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            parent=$(git rev-parse HEAD^1)
+            if [[ "$parent" == "45716fe99f65855855c4c4562049062d1b7be476" ]]; then
+              echo 'outcome=canary' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          python3 scripts/container_release.py validate
 
   candidate:
     needs: eligibility
