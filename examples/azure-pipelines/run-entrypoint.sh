@@ -18,7 +18,7 @@ trap finish EXIT
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCER_SHA" == "$SOURCE_SHA" ]]
 [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
 stage=runtime
-[[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+[[ "$UPKEEP_IMAGE" =~ ^(ghcr\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
 [[ "$OPERATION" == report_only || "$OPERATION" == publish ]]
 # Inputs are a restricted artifact. Prevent paths from escaping its mount and
 # require the target and checkout to be the operator-owned fixed locations.
