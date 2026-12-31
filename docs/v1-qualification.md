@@ -1,6 +1,10 @@
 # V1 qualification record
 
-**Keep dependency publication off by default.** The 1.0.0-rc.1 candidate is for isolated testing only. The stable V1 prerequisites below still apply. The candidate includes [independent Source app identity verification](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/318).
+**Keep dependency publication off by default.** The 1.0.0-rc.2 candidate is for isolated testing only. The stable V1 prerequisites below still apply. The candidate includes [independent Source app identity verification](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/318).
+
+### RC2 acceptance
+
+RC1 retained an edited Azure title but incorrectly accepted the draft on replay. For RC2, verify that a reviewer change to the title or description stops replay and active verification with exit 5. Check the original branch heads and PR text after refusal. Run the same checks with the original text restored. Use the exact candidate digest and keep the earlier RC1 results separate.
 
 ### Historical pre-RC baseline
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.0-rc.2
+
+This candidate is for private qualification. Keep production consumers on their reviewed versions.
+
+- [Azure Pipelines](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/320) accepts digest-pinned Upkeep images from Docker Hub and GHCR. Tag-only references remain invalid.
+- [Azure Repos](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/321) now refuses active drafts whose title, description, author, refs or head differ from the reviewed proposal. Preserve the original rendering inputs for replay.
+
 ## v1.0.0-rc.1
 
 This prerelease is for private qualification. Keep production consumers pinned to their reviewed versions.
