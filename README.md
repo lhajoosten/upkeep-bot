@@ -11,16 +11,42 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 For Linux amd64, choose a published version from Docker Hub and match it to the Source release.
 
 ```sh
-docker pull lhajoosten/upkeep-bot:v0.13.0
+docker pull lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
 ```
 
 [Architecture diagram](docs/architecture-diagram.md).
+
+## Copy a report-only integration
+
+Start with the [v0.13.1 Source release](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v0.13.1), commit `5eaa559a92c183413b69efe33e92bfe8fb8b9809`. The Linux amd64 scan examples use `lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667` or its verified executable. They run `upkeep scan --format json` without provider credentials. Expect npm and Python declarations and diagnostics. Exit 4 signals partial coverage. Scan output cannot authorize updates.
+
+| File and destination | Required inputs and minimum access | Optional settings |
+| --- | --- | --- |
+| [Source PR scan](examples/source/upkeep-scan.ts) → `.source/workflows/` | Stage `.source/tools/upkeep` at SHA-256 `37ca0b698202d98755c0af7ec9891b27faead91eef2497b94756ac8218a36626` using the [setup instructions](docs/source-delivery.md#source-ci-examples). Native checkout only. | Adjust the base branch filter. No registry egress or cache. |
+| [Source manual monitor](examples/source/upkeep-plan.ts) → `.source/workflows/` | Same binary. Set the repository constant and protected default ref. Source supplies `TSS_REPO`, event, trust, ref and head. `upkeep monitor --target "$TSS_REPO"` sends public names to npm and PyPI. | Install only for approved public metadata. Retains the report for three days. |
+| [GitHub Actions](examples/integrations/github-actions.yml) → `.github/workflows/` | Manual dispatch on Ubuntu. Checkout uses the job's automatic token with `contents: read` and discards it before Docker. | No Actions variables or user secrets. |
+| [Azure Pipelines](examples/integrations/azure-pipelines.yml) → select as pipeline YAML | Manual run on Ubuntu. Project build identity needs repository Read. Azure supplies `Build.SourcesDirectory`. | No service connection, variable group or PAT. |
+| [Kubernetes Job](examples/integrations/kubernetes-job.yml) → `kubectl create -f FILE` in an approved namespace | An existing `upkeep-checkout` PVC with one reviewed checkout readable by UID 1000. Linux amd64, no service account token. Use a namespace with default-deny egress. | Change the claim name if needed. Inspect Job logs and exit status. No cluster deployment was tested. |
+
+Docker and Kubernetes use the scratch image's `/usr/local/bin/upkeep` entrypoint and read-only `/workspace` mount. The host must be able to pull from Docker Hub. No registry credentials are passed into the container. `upkeep.yaml` is optional. Keep Git, resolver images and privileged operations on separate trusted hosts. See [qualification and migration](docs/v1-qualification.md) before using the integration branch.
+
+### Protected operator configuration
+
+All previews require trusted target, report and patch inputs. Source and GitHub also need the exact Git checkout. Offline preview needs no secrets. Keep all secret references below in protected runner settings. Neither the scan workflows nor candidate-controlled code should receive them.
+
+| Provider | Identity and required variables for online use | Additional controls |
+| --- | --- | --- |
+| [Source](docs/source-delivery.md) | Independently set `UPKEEP_SOURCE_REPOSITORY_ID` and `UPKEEP_SOURCE_INSTALLATION_ID`. Secret `UPKEEP_SOURCE_APP_SECRET` exchanges for a short-lived installation grant. Inspection uses `contents:read` and `pulls:read`. | Optional `--disposable-pilot` inspection requires the documented five grants. `UPKEEP_SOURCE_PICKED_REPOSITORIES` is limited to that inspection profile. Candidate-only draft qualification requires separate `UPKEEP_SOURCE_APPROVED_DRAFT`, publish rollout and exactly one private repository with both read grants plus `contents:write` and `pulls:create`. Refresh is unsupported. |
+| [GitHub](docs/github-delivery.md) | Secret `UPKEEP_GITHUB_TOKEN` is an installation token with contents and PR read for inspection. Publishing requires both writes for one repo plus `UPKEEP_GITHUB_REPOSITORY_ID`, `UPKEEP_GITHUB_TARGET_REF` (full ref), `UPKEEP_GITHUB_APP_ID`, `UPKEEP_GITHUB_BOT_ID` and explicit rollout. | The [optional dependency publisher](docs/examples/github/upkeep-dependency-publisher.yml) uses variables `UPKEEP_APP_ID`, `UPKEEP_BOT_ID`, `UPKEEP_DEPENDENCY_PUBLICATION_ENABLED`, secret `UPKEEP_PRIVATE_KEY` (fallback `UPKEEP_BOT_PRIVATE_KEY`) and protected `UPKEEP_DEPENDENCY_POLICIES`. Its package-read token comes from the job. The optional variable `UPKEEP_RECURRING_PUBLICATION_ENABLED` affects scheduled runs. Review its repository, owner and protected branch restrictions separately. |
+| [Azure Repos](docs/azure-delivery.md) | The [optional delivery pipeline](examples/azure-pipelines/upkeep.yml) uses `upkeep-federated` with Entra workload federation to obtain secret `UPKEEP_AZURE_TOKEN` for repository Read. Set `UpkeepImage` to a verified GHCR digest for that legacy pipeline. | `operation` defaults to inspect. Optional `registryConnection` provides pull access. Publication requires rollout, `UpkeepAzureBotId` (Azure DevOps identity GUID), Create branch, Contribute on bot branches and Contribute to pull requests. CLI bindings are `UPKEEP_AZURE_BOT_ID`, `UPKEEP_AZURE_REPOSITORY_ID` and `UPKEEP_AZURE_TARGET_REF`. The pipeline maps the last two from `Build.Repository.ID` and `Build.SourceBranch`. |
+
+Use [monitoring](docs/monitoring.md) for the separate Azure template, producer and consumer setup. Those examples retain their original repository endpoints, digest restrictions and identity requirements. The new manual scan files work independently.
 
 ## Choose a provider
 
 | Provider | Workflow | Authentication for delivery |
 | --- | --- | --- |
-| [TanStack Source](docs/source-delivery.md) | Protected CI inventory and offline draft preview. Native draft creation is limited to the pilot. | Native job identity for inventory. Optional installation preflight runs separately. |
+| [TanStack Source](docs/source-delivery.md) | Protected CI inventory and offline draft preview. Private drafts require separate operator qualification. | Native job identity for inventory. Optional installation preflight runs separately. |
 | [GitHub](docs/github-delivery.md) | Preview, inspect and explicitly publish a draft PR. | A short-lived GitHub App installation token on the trusted runner. |
 | [Azure DevOps](docs/azure-delivery.md) | Preview an Azure Repos draft and use [Azure Pipelines](docs/monitoring.md) for controlled delivery. | Azure DevOps service connection with a short-lived Entra token. |
 | [GitLab.com](docs/gitlab-delivery.md) | Preview and create a draft merge request. | A scoped token on the delivery runner. |
@@ -42,9 +68,10 @@ Keep publication separate from preview. Review the provider-specific permissions
 
 ## Scan your repository with Docker
 
-Run this in the repository you want to inspect. Set `UPKEEP_DIGEST` to the verified digest of a [published image](docs/container-evidence.md), including the `sha256:` prefix. Docker needs access to GHCR to pull the Linux/amd64 image. If the pull returns `unauthorized`, authenticate to GHCR with package read access or use the source installation below.
+Run from the checkout root. Set `UPKEEP_DIGEST` to the reviewed [Docker Hub digest](docs/container-evidence.md) including the `sha256:` prefix.
 
 ```sh
+UPKEEP_DIGEST=sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
   "docker.io/lhajoosten/upkeep-bot@${UPKEEP_DIGEST:?set a verified sha256 digest}" scan --format json
@@ -63,7 +90,7 @@ Install [rustup](https://rustup.rs/), Git and a native linker such as Ubuntu's `
 ```sh
 git clone https://source.tanstack.com/@lhajoosten/upkeep-bot.git
 cd upkeep-bot
-git checkout --detach 9d522bf36f01953c6498f83c06fd486f21a65b20
+git checkout --detach 5eaa559a92c183413b69efe33e92bfe8fb8b9809
 cargo install --locked --path crates/upkeep-cli
 upkeep --version
 ```
@@ -122,16 +149,9 @@ For public npm updates, use [collect-releases](docs/pr-context.md#match-public-n
 
 For optional AI assistance, [add a Foundry review question](docs/pr-context.md#optional-foundry-review-question) to an individual draft. Default rendering stays offline.
 
-## Contribute
+## Integration branch only
 
-The executable and its five libraries are Rust crates. Python supports integration tests and release tooling. Start with the [contributor guide](CONTRIBUTING.md), [crate responsibilities](docs/architecture.md) and [engineering checks](docs/engineering-standards.md). See the [roadmap](docs/roadmap.md) and [open issues](https://github.com/lhajoosten/upkeep-bot/issues) for planned work.
-
-[MIT license](LICENSE)
-
-Dependencies retain their own licenses. Run `upkeep tls-notices` on a build
-from this revision to print the AWS-LC and Fiat Crypto notices without a
-checkout. The image also includes original notices in
-`/usr/share/doc/upkeep/third-party/`.
+The stable scan image predates the V1 commands below. Use the locked build from the [qualification revision](docs/v1-qualification.md).
 
 ### Cross-manager coverage
 
@@ -149,3 +169,14 @@ least seven days old qualify, within the current major or the same minor for
 0.x. A candidate or a declared advisory fix is not verified remediation.
 Keep the resolver image, scanner and database identity under trusted producer
 control. The CLI checks report consistency and cannot authenticate provenance.
+
+## Contribute
+
+The executable and its five libraries are Rust crates. Python supports integration tests and release tooling. Start with the [contributor guide](CONTRIBUTING.md), [crate responsibilities](docs/architecture.md) and [engineering checks](docs/engineering-standards.md). See the [roadmap](docs/roadmap.md) and [open issues](https://github.com/lhajoosten/upkeep-bot/issues) for planned work.
+
+[MIT license](LICENSE)
+
+Dependencies retain their own licenses. Run `upkeep tls-notices` on a build
+from this revision to print the AWS-LC and Fiat Crypto notices without a
+checkout. The image also includes original notices in
+`/usr/share/doc/upkeep/third-party/`.

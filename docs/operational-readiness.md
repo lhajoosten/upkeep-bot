@@ -1,8 +1,10 @@
 # Operational readiness
 
-## v0.7.0 adoption boundary
+## Current decision
 
-Start in report-only mode and enable draft delivery for one approved repository. Keep review and merge under operator control. The [roadmap](roadmap.md) lists the evidence still needed for unattended operation.
+Keep V1 delivery disabled pending the [revision-specific qualification matrix](v1-qualification.md). The older observations below do not qualify current binaries or installation grants.
+
+## Historical v0.7.0 adoption boundary
 
 The following Azure rehearsals used isolated test branches and pinned builds. Run numbers identify the test project. The fixtures used different revisions as features landed. They demonstrate particular paths and do not certify every capability of the published image.
 

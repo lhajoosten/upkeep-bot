@@ -1,8 +1,23 @@
 # Verify a container release
 
+## Source release and Docker Hub
+
+The [v0.13.1 release](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v0.13.1) targets `5eaa559a92c183413b69efe33e92bfe8fb8b9809`. The locally inspected Linux amd64 image has the same revision label and runs as 1000:1000. Verify the digest against the independently approved release record before use. A matching OCI label alone cannot authenticate provenance.
+
+```sh
+image=lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
+docker pull --platform linux/amd64 "$image"
+docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+docker run --rm --network none --read-only --cap-drop ALL "$image" --version
+```
+
+The reported version is `upkeep 0.13.1`. See the [executable extraction and digest](source-delivery.md#source-ci-examples). This image predates the V1 changes and the AWS-LC packaging update. Rebuild and recheck notices before any new release.
+
+## Historical GitHub and GHCR evidence
+
 Use the [release run](https://github.com/lhajoosten/upkeep-bot/actions/workflows/container-release.yml) for the stable tag or protected main revision. The **Verified release image** notice, publication summary and `publication.json` identify the GHCR manifest digest after successful promotion. Compare the source commit with the tag in Git before deployment. Treat `candidate-<run>-<attempt>` tags as staging data, even when they remain visible after a failed run.
 
-## Select a channel
+### Select a GHCR channel
 
 - `ghcr.io/lhajoosten/upkeep-bot:edge` tracks verified pushes to protected `main`. Its immutable counterpart is `sha-<full 40-character commit>`. The CLI version may stay unchanged across several commits.
 - `ghcr.io/lhajoosten/upkeep-bot:latest` tracks the highest verified stable version, with a matching `vMAJOR.MINOR.PATCH` tag. Changing `edge` never updates `latest`.
