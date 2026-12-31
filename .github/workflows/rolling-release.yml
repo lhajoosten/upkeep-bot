@@ -19,8 +19,10 @@ permissions:
 # could discard a release landing while processing another push.
 jobs:
   release:
+    # PR #280 is a canary harness only. Strict up-to-date squash rules bind its parent.
     if: >-
-      (github.event_name == 'push' && github.ref_protected) ||
+      (github.event_name == 'push' && github.ref_protected &&
+       github.event.before && github.event.before != '45716fe99f65855855c4c4562049062d1b7be476') ||
       (github.event_name == 'workflow_dispatch' &&
        (inputs.retry-pr == '' || (github.ref == 'refs/heads/main' && github.ref_protected)))
     permissions:
