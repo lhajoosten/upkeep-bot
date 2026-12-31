@@ -275,40 +275,42 @@ mod contracts {
         };
         let head = "d".repeat(40);
         for kind in ["pull_request", "merge_request"] {
-            let Ok(record) = candidate.published((kind, "created"), 42, &head, ("title", "body"))
-            else {
-                panic!("valid review")
-            };
-            let Ok(prior) = serde_json::from_value::<Review>(record["review"].clone()) else {
-                panic!("receipt round trip")
-            };
-            assert!(prior.validate(&candidate.scope).is_ok());
-            for (active, observed, title, expected) in [
-                (true, Some(head.as_str()), "title", "existing"),
-                (true, None, "title", "conflict"),
-                (true, Some("manual"), "title", "conflict"),
-                (false, None, "title", "deferred"),
-                (true, Some(head.as_str()), "edited", "conflict"),
-                (false, Some("manual"), "title", "conflict"),
-            ] {
-                for _ in 0..2 {
-                    let result =
-                        candidate.decision(&prior, (active, observed), kind, (title, "body"));
-                    match result {
-                        Err(_) => assert_eq!(expected, "conflict"),
-                        Ok(Some(value)) => assert_eq!(value["outcome"], expected),
-                        Ok(None) => panic!("no new create on replay"),
-                    }
+            exercise(&candidate, head.clone(), kind);
+        }
+    }
+    fn exercise(candidate: &Candidate, head: String, kind: &str) {
+        let Ok(record) = candidate.published((kind, "created"), 42, &head, ("title", "body"))
+        else {
+            panic!("valid review")
+        };
+        let Ok(prior) = serde_json::from_value::<Review>(record["review"].clone()) else {
+            panic!("receipt round trip")
+        };
+        assert!(prior.validate(&candidate.scope).is_ok());
+        for (active, observed, title, expected) in [
+            (true, Some(head.as_str()), "title", "existing"),
+            (true, None, "title", "conflict"),
+            (true, Some("manual"), "title", "conflict"),
+            (false, None, "title", "deferred"),
+            (true, Some(head.as_str()), "edited", "conflict"),
+            (false, Some("manual"), "title", "conflict"),
+        ] {
+            for _ in 0..2 {
+                let result = candidate.decision(&prior, (active, observed), kind, (title, "body"));
+                match result {
+                    Err(_) => assert_eq!(expected, "conflict"),
+                    Ok(Some(value)) => assert_eq!(value["outcome"], expected),
+                    Ok(None) => panic!("no new create on replay"),
                 }
             }
-            let mut changed = prior.clone();
-            changed.targets = "e".repeat(64);
-            assert!(
-                candidate
-                    .decision(&changed, (true, Some(&head)), kind, ("title", "body"))
-                    .is_err()
-            );
-            assert!(changed.validate(&"f".repeat(64)).is_err());
         }
+        let mut changed = prior.clone();
+        changed.targets = "e".repeat(64);
+        assert!(
+            candidate
+                .decision(&changed, (true, Some(&head)), kind, ("title", "body"))
+                .is_err()
+        );
+        assert!(changed.validate(&"f".repeat(64)).is_err());
     }
 }
