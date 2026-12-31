@@ -132,3 +132,20 @@ Dependencies retain their own licenses. Run `upkeep tls-notices` on a build
 from this revision to print the AWS-LC and Fiat Crypto notices without a
 checkout. The image also includes original notices in
 `/usr/share/doc/upkeep/third-party/`.
+
+### Cross-manager coverage
+
+Use `upkeep repository-inventory --path .` to inspect npm, uv, pnpm and
+Cargo together, regardless of manager selection. Explicit path exclusions
+still apply. Schema 1 lists project roots, lock owners, declaration counts,
+SHA-256 inputs and diagnostics. Exit 4 means partial coverage, including
+overlapping owners or more than 32 workspace locks. No selection runs.
+Do not use this summary to authorize a patch. Legacy commands are unchanged.
+
+Use `upkeep inspect npm demo --workspace-baseline 1.2.3` for recurring
+workspace selection. Repeat the flag for up to 32 baselines. The matching
+scheduler and CLI must be upgraded together. Only stable public releases at
+least seven days old qualify, within the current major or the same minor for
+0.x. A candidate or a declared advisory fix is not verified remediation.
+Keep the resolver image, scanner and database identity under trusted producer
+control. The CLI checks report consistency and cannot authenticate provenance.

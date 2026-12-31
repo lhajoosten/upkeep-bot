@@ -151,6 +151,15 @@ mod patch {
             cli
         };
         fs::write(&target_path, target.to_string()).unwrap();
+        let path = evidence.path().join("report");
+        let saved = fs::read(&path).unwrap();
+        let mut changed: Value = serde_json::from_slice(&saved).unwrap();
+        for invalid in ["", "  ", "bad\nidentity"] {
+            changed["resolver_image"] = json!(invalid);
+            fs::write(&path, changed.to_string()).unwrap();
+            assert_error(run("source-preview", &[]), "invalid resolver identity");
+        }
+        fs::write(&path, saved).unwrap();
         let preview = run("source-preview", &[]).assert().success();
         let bytes = &preview.get_output().stdout;
         let observed: Value = serde_json::from_slice(bytes).unwrap();

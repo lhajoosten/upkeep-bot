@@ -220,6 +220,7 @@ fn normalize(parent: &Path, child: &Path) -> Result<PathBuf> {
 }
 
 struct Inputs<'a> {
+    exclusions: &'a [PathBuf],
     dir: &'a Dir,
     hashes: BTreeMap<PathBuf, String>,
     total: usize,
@@ -227,7 +228,10 @@ struct Inputs<'a> {
 
 impl Inputs<'_> {
     fn read(&mut self, path: &Path) -> Result<String> {
-        if self.hashes.len() >= MAX_INPUTS || self.hashes.contains_key(path) {
+        if super::excluded_path(path, self.exclusions)
+            || self.hashes.len() >= MAX_INPUTS
+            || self.hashes.contains_key(path)
+        {
             return Err(CargoError::Input);
         }
         for parent in path
@@ -612,15 +616,23 @@ fn collect_dependencies(
 pub fn cargo_inventory(repo: &Path, workspace: &Path) -> Result<CargoInventory> {
     let workspace = normalize(Path::new(""), workspace)?;
     let (_, dir) = open_root(repo).map_err(|_| CargoError::Input)?;
+    inventory_at(&dir, &workspace, &[])
+}
+pub(super) fn inventory_at(
+    dir: &Dir,
+    workspace: &Path,
+    exclusions: &[PathBuf],
+) -> Result<CargoInventory> {
     let mut inputs = Inputs {
-        dir: &dir,
+        dir,
+        exclusions,
         hashes: BTreeMap::new(),
         total: 0,
     };
     let lockfile = workspace.join("Cargo.lock");
     let lock = Lock::parse(&inputs.read(&lockfile)?)?;
-    let toolchain = toolchain(&mut inputs, &workspace)?;
-    let manifests = load_manifests(&mut inputs, &workspace)?;
+    let toolchain = toolchain(&mut inputs, workspace)?;
+    let manifests = load_manifests(&mut inputs, workspace)?;
     let root_path = workspace.join("Cargo.toml");
     let dependencies = collect_dependencies(&manifests, &root_path, &lock)?;
     Ok(CargoInventory {

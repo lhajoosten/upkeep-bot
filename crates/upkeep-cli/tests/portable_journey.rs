@@ -353,3 +353,61 @@ fn delivery_entry_points_keep_explicit_prepared_inputs() {
         cargo_bin_cmd!("upkeep").arg(cmd).assert().code(2);
     }
 }
+
+#[test]
+fn workspace_selection_is_stable_public_and_bounded() {
+    let select = |versions: &[&str]| {
+        let mut body = json!({"name":"demo","time":{},"versions":{}});
+        for version in versions {
+            body["versions"][version] = json!({});
+            body["time"][version] = json!(if *version == "1.3.1" {
+                "2024-12-31T00:00:00Z"
+            } else {
+                "2024-12-01T00:00:00Z"
+            });
+        }
+        let out = cargo_bin_cmd!("upkeep")
+            .args([
+                "inspect",
+                "npm",
+                "demo",
+                "--stdin",
+                "--as-of",
+                "2025-01-01T00:00:00Z",
+                "--workspace-baseline",
+                "1.2.3",
+                "--workspace-baseline",
+                "0.2.3",
+            ])
+            .write_stdin(body.to_string())
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap()
+    };
+    let mut versions = [
+        "1.2.4",
+        "1.3.0",
+        "1.3.1",
+        "2.0.0",
+        "0.2.4",
+        "0.3.0",
+        "1.4.0-alpha.1",
+        "1.5.0+build",
+    ];
+    let expected = json!({"1.2.3":["1.3.0","1.2.4"],"0.2.3":["0.2.4"]});
+    assert_eq!(select(&versions), expected);
+    versions.reverse();
+    assert_eq!(select(&versions), expected);
+    for (registry, value, count) in [
+        ("npm", "1.2.3-beta", 1),
+        ("pypi", "1.2.3", 1),
+        ("npm", "1.2.3", 33),
+    ] {
+        let mut cmd = cargo_bin_cmd!("upkeep");
+        cmd.args(["inspect", registry, "demo", "--stdin"]);
+        for _ in 0..count {
+            cmd.args(["--workspace-baseline", value]);
+        }
+        cmd.assert().code(4);
+    }
+}

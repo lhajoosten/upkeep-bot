@@ -221,6 +221,12 @@ pub(super) fn verified_report(args: &Args) -> Result<Prepared, Failure> {
     let report: Prepared = serde_json::from_slice(&read(&args.report, 32 * 1024 * 1024)?)
         .map_err(|_| Failure::new(5, "invalid preparation report"))?;
     let patch = read(&args.patch, 32 * 1024 * 1024)?;
+    if report.resolver_image.trim().is_empty()
+        || report.resolver_image.len() > 512
+        || report.resolver_image.chars().any(char::is_control)
+    {
+        return Err(Failure::new(5, "invalid resolver identity"));
+    }
     if report.schema_version != 1
         || report.updates.is_empty()
         || patch.is_empty()

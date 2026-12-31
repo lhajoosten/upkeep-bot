@@ -50,13 +50,18 @@ class RecurringPolicyTests(unittest.TestCase):
         with self.assertRaises(SchedulerError):
             SCOPE.seed_policy(REPOSITORY, BASE, group)
 
-    def test_generation_is_stable_and_aged(self):
-        def row(version, age="eligible", availability="available", feed="public"):
-            return {"version": version, "age": age, "availability": availability, "feed": feed}
-        rows = [row("1.2.4"), row("1.3.0"), row("2.0.0"), row("1.3.1", age="too_young"),
-                row("1.2.5", availability="yanked"), row("1.4.0-alpha.1"), row("1.4.1", feed="private")]
-        self.assertEqual(selection.compatible_versions(rows, "1.2.3"), ["1.3.0", "1.2.4"])
-        self.assertEqual(selection.compatible_versions([row("0.3.0"), row("0.2.4")], "0.2.3"), ["0.2.4"])
+    def test_workspace_selection_is_batched_and_fails_closed_on_legacy_output(self):
+        deps = [{"name": "demo", "version": v} for v in ("1.2.3", "0.2.3", "1.2.3")]
+        cache = selection.MetadataCache(["upkeep", "inspect", "npm"], deps)
+        with patch.object(selection, "native", return_value=b'{"1.2.3":["1.3.0","1.2.4"],"0.2.3":["0.2.4"]}') as native:
+            self.assertEqual(cache.versions("demo", "1.2.3"), ["1.3.0", "1.2.4"])
+            self.assertEqual(cache.versions("demo", "0.2.3"), ["0.2.4"])
+            native.assert_called_once()
+            self.assertEqual(native.call_args.args[0][-5:], ["--workspace-baseline", "0.2.3", "--workspace-baseline", "1.2.3", "demo"])
+        cache = selection.MetadataCache(["upkeep", "inspect", "npm"], deps)
+        with patch.object(selection, "native", return_value=b'[]'):
+            self.assertEqual(cache.versions("demo", "1.2.3"), [])
+            self.assertFalse(cache.complete)
 
     def test_declared_group_uses_a_shared_eligible_target(self):
         first = {"name": "first", "manifest": "package.json", "group": "dependencies", "version": "19.2.0", "constraint": "19.2.0", "catalog": None, "workspace": None}

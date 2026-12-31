@@ -53,12 +53,8 @@ struct Cli {
 enum Command {
     /// Discover reusable workflow and Azure template pins or preview one verified edit.
     WorkflowPins(workflow_pins::Args),
-    /// Verify pnpm workspace references and locked importers, including nested packages.
-    PnpmInventory(pnpm::Inventory),
-    /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
-    PnpmEdit(pnpm::Edit),
-    /// Prepare a verified pnpm lockfile and owner patch using an offline resolver.
-    PnpmPrepare(pnpm::Prepare),
+    #[command(flatten)]
+    Workspace(WorkspaceCommand),
     /// Read a Dockerfile on stdin and write one explicit pin change to stdout.
     DockerfileEdit {
         /// Exact existing image reference or package override.
@@ -202,9 +198,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::WorkflowPins(args) => workflow_pins::run(args),
-        Command::PnpmInventory(args) => pnpm::inventory_or_groups(args, cli.config.as_deref()),
-        Command::PnpmEdit(args) => pnpm::edit(args),
-        Command::PnpmPrepare(args) => pnpm::prepare_workspace(args),
+        Command::Workspace(command) => run_workspace(command, cli.config.as_deref()),
         Command::DockerfileEdit { from, to } => dockerfile_edit(&from, &to),
         Command::Advisories(args) => advisories::run(args, cli.config),
         Command::AdvisoryScan(args) => resolver::scan_inventory(args, cli.config),
@@ -577,6 +571,47 @@ fn write_report(report: &ScanReport, format: Format, exclude_paths: &[PathBuf]) 
                 )?;
             }
             Ok(())
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCommand {
+    /// Inventory all supported repository lock owners without selecting updates.
+    RepositoryInventory {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Verify pnpm workspace references and locked importers, including nested packages.
+    PnpmInventory(pnpm::Inventory),
+    /// Print the updated pnpm workspace YAML or direct package manifest to stdout.
+    PnpmEdit(pnpm::Edit),
+    /// Prepare a verified pnpm lockfile and owner patch using an offline resolver.
+    PnpmPrepare(Box<pnpm::Prepare>),
+}
+
+fn run_workspace(command: WorkspaceCommand, config: Option<&Path>) -> Result<(), Failure> {
+    match command {
+        WorkspaceCommand::PnpmInventory(args) => pnpm::inventory_or_groups(args, config),
+        WorkspaceCommand::PnpmEdit(args) => pnpm::edit(args),
+        WorkspaceCommand::PnpmPrepare(args) => pnpm::prepare_workspace(*args),
+
+        WorkspaceCommand::RepositoryInventory { path } => {
+            let settings = read_config(
+                config.unwrap_or(&path.join("upkeep.yaml")),
+                config.is_none(),
+            )?;
+            let report = upkeep_managers::repository_inventory(&path, settings.exclude_paths())
+                .map_err(|e| Failure::new(4, e.to_string()))?;
+            output_line(
+                &serde_json::to_string(&report)
+                    .map_err(|_| Failure::new(1, "cannot encode coverage"))?,
+            )?;
+            if report.complete {
+                Ok(())
+            } else {
+                Err(Failure::new(4, "incomplete project coverage"))
+            }
         }
     }
 }

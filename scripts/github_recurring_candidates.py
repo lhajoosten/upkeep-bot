@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from functools import partial
 from typing import Callable
@@ -55,21 +56,6 @@ def workspace_inventory(cli: str, scope: Scope, checkout: Path) -> dict:
     return json.loads(native([cli, "cargo-inventory", "--path", str(checkout), "--workspace", scope.workspace or ".", "--preparation"]))
 
 
-def compatible_versions(rows: list[dict], baseline: str) -> list[str]:
-    if not VERSION.fullmatch(baseline):
-        return []
-    old = tuple(map(int, baseline.split(".")))
-    versions = []
-    for row in rows:
-        version = row["version"]
-        if row["age"] != "eligible" or row["availability"] != "available" or row["feed"] != "public" or not VERSION.fullmatch(version):
-            continue
-        target = tuple(map(int, version.split(".")))
-        if target > old and target[0] == old[0] and (old[0] != 0 or target[1] == old[1]):
-            versions.append((target, version))
-    return [version for _, version in sorted(versions, reverse=True)]
-
-
 def eligible_declaration(dep: dict, ecosystem: str) -> bool:
     if not VERSION.fullmatch(dep["version"]):
         return False
@@ -100,23 +86,44 @@ def npm_lookup_args(cli: str, checkout: Path, workspace: Path) -> list[str]:
             "--minimum-days", str(MINIMUM_DAYS)]
 
 
+def valid_versions(values: object) -> bool:
+    return isinstance(values, list) and all(isinstance(v, str) and VERSION.fullmatch(v) for v in values)
+
+
 class MetadataCache:
-    def __init__(self, lookup: list[str]):
-        self.lookup = lookup
+    def __init__(self, lookup: list[str], dependencies: list[dict]):
+        self.lookup = [*lookup, "--as-of", datetime.now(timezone.utc).isoformat()]
+        self.bases = {}
+        for dep in dependencies:
+            if VERSION.fullmatch(dep["version"]):
+                self.bases.setdefault(dep["name"], set()).add(dep["version"])
         self.values = {}
         self.complete = True
 
     def full(self, name: str) -> bool:
         return name not in self.values and len(self.values) >= MAX_REGISTRY_PACKAGES
 
+    def select(self, name: str) -> dict[str, list[str]]:
+        bases = self.bases.get(name, set())
+        if not 1 <= len(bases) <= 32:
+            raise SchedulerError("Invalid workspace baseline count.")
+        flags = [part for value in sorted(bases) for part in ("--workspace-baseline", value)]
+        result = json.loads(native([*self.lookup, *flags, name]))
+        if not isinstance(result, dict) or set(result) != bases:
+            raise SchedulerError("Missing workspace baseline evidence.")
+        for versions in result.values():
+            if not valid_versions(versions):
+                raise SchedulerError("Invalid workspace selection.")
+        return result
+
     def versions(self, name: str, baseline: str) -> list[str]:
         if name not in self.values:
             try:
-                self.values[name] = json.loads(native([*self.lookup, name]))
-            except SchedulerError:
-                self.values[name] = []
+                self.values[name] = self.select(name)
+            except (SchedulerError, ValueError):
+                self.values[name] = {}
                 self.complete = False
-        return compatible_versions(self.values[name], baseline)
+        return self.values[name].get(baseline, [])
 
 
 def compatible_pnpm_target(workspace: tuple[str, Path], scope: Scope, dep: dict, versions: list[str],
@@ -198,7 +205,7 @@ def workspace_candidates(runner: Runner, scope: Scope, checkout: Path, workspace
     if sorted(report["manifests"]) != sorted(scope.manifests):
         return Search([], False)
     lookup = npm_lookup_args(runner.upkeep, checkout, workspace) if scope.ecosystem == "pnpm" else [runner.upkeep, "inspect", "crates-io", "--minimum-days", str(MINIMUM_DAYS)]
-    metadata = MetadataCache(lookup)
+    metadata = MetadataCache(lookup, report["dependencies"])
     groups = configured_groups(runner.upkeep, checkout, scope.workspace) if scope.ecosystem == "pnpm" else {}
     compatible = partial(compatible_pnpm_target, (runner.upkeep, checkout), scope)
     candidates = configured_candidates(groups, report["dependencies"], metadata, compatible)
