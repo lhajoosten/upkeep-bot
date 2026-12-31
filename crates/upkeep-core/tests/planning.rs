@@ -40,3 +40,26 @@ fn python_release_segments_and_special_versions() -> Result<(), Box<dyn std::err
     }
     Ok(())
 }
+
+#[test]
+fn workspace_policy_respects_stable_numeric_boundaries() {
+    use upkeep_core::planning::compatible_workspace_update as eligible;
+    let v = semver::Version::new;
+    for (base, target, ok) in [
+        (v(1, 2, 3), v(1, 10, 0), true),
+        (v(1, 2, 3), v(1, 2, 3), false),
+        (v(1, 2, 3), v(1, 2, 2), false),
+        (v(1, 2, 3), v(2, 0, 0), false),
+        (v(0, 2, 3), v(0, 2, 4), true),
+        (v(0, 2, 3), v(0, 3, 0), false),
+    ] {
+        assert_eq!(eligible(&base, &target), ok);
+    }
+    for text in ["1.4.0-alpha", "1.4.0+tag"] {
+        let Ok(version) = semver::Version::parse(text) else {
+            unreachable!()
+        };
+        assert!(!eligible(&v(1, 0, 0), &version));
+        assert!(!eligible(&version, &v(1, 5, 0)));
+    }
+}

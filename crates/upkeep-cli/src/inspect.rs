@@ -45,6 +45,9 @@ pub(super) struct Args {
     /// Required elapsed days since publication of every available distribution.
     #[arg(long, default_value_t = 0)]
     minimum_days: u32,
+    /// Select stable public npm/Cargo updates at least seven days old, by baseline.
+    #[arg(long)]
+    workspace_baseline: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -57,7 +60,56 @@ struct Row {
     source: Option<std::sync::Arc<str>>,
 }
 
-pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
+fn baselines(args: &mut Args) -> Result<Vec<semver::Version>, Failure> {
+    if args.workspace_baseline.is_empty() {
+        return Ok(vec![]);
+    }
+    if matches!(args.registry, Registry::Pypi) || args.workspace_baseline.len() > 32 {
+        return Err(Failure::new(
+            4,
+            "workspace selection accepts up to 32 npm or Cargo baselines",
+        ));
+    }
+    args.minimum_days = args.minimum_days.max(7);
+    args.workspace_baseline
+        .iter()
+        .map(|s| {
+            semver::Version::parse(s)
+                .ok()
+                .filter(|v| v.pre.is_empty() && v.build.is_empty())
+                .ok_or_else(|| Failure::new(4, "invalid workspace baseline"))
+        })
+        .collect()
+}
+
+fn targets(
+    rows: &[Row],
+    bases: Vec<semver::Version>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut versions: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            r.age == ReleaseAge::Eligible && r.availability == "available" && r.feed == "public"
+        })
+        .filter_map(|r| semver::Version::parse(&r.version).ok())
+        .collect();
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    versions.dedup();
+    bases
+        .into_iter()
+        .map(|base| {
+            let selected = versions
+                .iter()
+                .filter(|v| upkeep_core::planning::compatible_workspace_update(&base, v))
+                .map(ToString::to_string)
+                .collect();
+            (base.to_string(), selected)
+        })
+        .collect()
+}
+
+pub(super) fn run(mut args: Args, config_path: Option<PathBuf>) -> Result<(), Failure> {
+    let bases = baselines(&mut args)?;
     let (ecosystem, name) = package_identity(&args)?;
     let config = if ecosystem == "cargo" {
         None
@@ -84,9 +136,17 @@ pub(super) fn run(args: Args, config_path: Option<PathBuf>) -> Result<(), Failur
     };
     let body = read_metadata(&args, &policy, feed, ecosystem, &name)?;
     let rows = release_rows(&args, &body, &policy, feed)?;
+    write_rows(&rows, bases)
+}
+
+fn write_rows(rows: &[Row], bases: Vec<semver::Version>) -> Result<(), Failure> {
     let mut stdout = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &rows)
-        .map_err(|_| Failure::new(1, "cannot write inspection report"))?;
+    if bases.is_empty() {
+        serde_json::to_writer_pretty(&mut stdout, rows)
+    } else {
+        serde_json::to_writer_pretty(&mut stdout, &targets(rows, bases))
+    }
+    .map_err(|_| Failure::new(1, "cannot write inspection report"))?;
     writeln!(stdout).map_err(|_| Failure::new(1, "cannot write inspection report"))
 }
 
@@ -239,4 +299,18 @@ fn package_identity(args: &Args) -> Result<(&'static str, String), Failure> {
         args.package.clone()
     };
     Ok((ecosystem, name))
+}
+
+#[test]
+fn private_and_yanked_versions_are_not_workspace_targets() {
+    let row = |feed: &str, availability| Row {
+        feed: feed.into(),
+        version: "1.2.4".into(),
+        availability,
+        age: ReleaseAge::Eligible,
+        source: None,
+        publication_times: vec![],
+    };
+    let rows = [row("restricted", "available"), row("public", "yanked")];
+    assert!(targets(&rows, vec![semver::Version::new(1, 2, 3)])["1.2.3"].is_empty());
 }

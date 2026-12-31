@@ -125,12 +125,7 @@ fn verified_changes(
             "Source preparation differs from expected base",
         ));
     }
-    let embedded = delivery_files::embedded(report)?;
-    let changes = delivery_files::apply(&args.path, report, &args.evidence.patch)?;
-    if changes.is_empty() || embedded.is_some_and(|files| files != changes) {
-        return Err(Failure::new(5, "Source patch differs from preparation"));
-    }
-    Ok(changes)
+    delivery_files::verified_patch(&args.path, report, &args.evidence.patch)
 }
 
 pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {

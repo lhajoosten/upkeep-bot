@@ -13,7 +13,9 @@ use upkeep_core::{Diagnostic, DiagnosticCode, Ecosystem, ScanReport};
 mod cargo_inventory;
 pub use cargo_inventory::{CargoDependency, CargoError, CargoInventory, cargo_inventory};
 mod inventory;
+mod repository;
 pub use inventory::{inventory, inventory_with_exclusions};
+pub use repository::{RepositoryInventory, repository_inventory};
 mod npm;
 mod pnpm;
 pub use pnpm::{
@@ -100,7 +102,7 @@ pub fn scan_with_exclusions(
         root,
         options,
         exclusions,
-        (|_| {}, |_| {}, |_, _| {}),
+        (|_| {}, |_| true, |_, _| {}),
     )
 }
 
@@ -127,7 +129,7 @@ fn scan_directory(
     exclusions: &[PathBuf],
     (mut excluded, mut candidate, mut observe): (
         impl FnMut(PathBuf),
-        impl FnMut(&Path),
+        impl FnMut(&Path) -> bool,
         impl FnMut(&Path, &str),
     ),
 ) -> Result<ScanReport, ScanError> {
@@ -150,8 +152,7 @@ fn scan_directory(
         exclusions,
         |path| {
             let ecosystem = selected_manifest(path, options, &mut excluded)?;
-            candidate(path);
-            Some(ecosystem)
+            candidate(path).then_some(ecosystem)
         },
         |path, ecosystem, report| parse_file(directory, path, ecosystem, report, &mut observe),
     )

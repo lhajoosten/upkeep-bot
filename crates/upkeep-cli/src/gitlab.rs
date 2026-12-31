@@ -120,15 +120,7 @@ fn verified_changes(
     if !sha(&report.base_revision) {
         return Err(Failure::new(5, "GitLab requires a SHA-1 base commit"));
     }
-    let embedded = delivery_files::embedded(report)?;
-    let changes = delivery_files::apply(&args.path, report, &args.evidence.patch)?;
-    if embedded.is_some_and(|files| files != changes) {
-        return Err(Failure::new(
-            5,
-            "embedded delivery content differs from verified patch",
-        ));
-    }
-    Ok(changes)
+    delivery_files::verified_patch(&args.path, report, &args.evidence.patch)
 }
 
 pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {

@@ -125,14 +125,19 @@ impl Workspace {
         self.permissions.is_some() || self.skills.is_some()
     }
 
-    pub fn discover(&self, root: PathBuf, directory: &Dir) -> Result<Vec<String>> {
+    pub fn discover(
+        &self,
+        root: PathBuf,
+        directory: &Dir,
+        exclusions: &[PathBuf],
+    ) -> Result<Vec<String>> {
         if self.packages.iter().all(|pattern| pattern == ".") {
             return Ok(vec!["package.json".into()]);
         }
         let report = crate::walk_manifests(
             directory,
             root,
-            &[],
+            exclusions,
             |path| (path.ends_with("package.json") && self.selected(path)).then_some(()),
             |path, (), report| report.manifests.push(path),
         )
