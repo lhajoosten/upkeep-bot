@@ -6,6 +6,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
+pub(super) fn branch_name(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= 240
+        && !branch.starts_with('-')
+        && !branch.ends_with('.')
+        && !branch.contains("..")
+        && !branch.starts_with("upkeep/")
+        && !branch.starts_with("refs/")
+        && branch
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_/.".contains(&b))
+}
+
 pub(super) struct Candidate {
     pub source: String,
     pub prior: Option<Review>,
@@ -220,5 +236,81 @@ impl Candidate {
         Ok(Some(
             json!({"outcome":"deferred","reason":reason,(kind):prior.id,"review":prior}),
         ))
+    }
+}
+
+#[cfg(test)]
+mod contracts {
+    use super::*;
+    #[test]
+    fn target_names_never_accept_proposal_or_git_control_paths() {
+        for name in ["main", "release/1.2", "a_b-c"] {
+            assert!(branch_name(name));
+        }
+        for name in [
+            "",
+            "-head",
+            "upkeep/owned",
+            "refs/heads/main",
+            "x/../y",
+            "x//y",
+            "x.lock",
+            "x/.hidden",
+            "a b",
+            "x.",
+            "a:b",
+            &"z".repeat(241),
+        ] {
+            assert!(!branch_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn replay_needs_the_same_review_head_targets_and_text() {
+        let candidate = Candidate {
+            source: format!("upkeep/{}", "a".repeat(32)),
+            prior: None,
+            scope: "b".repeat(64),
+            targets: "c".repeat(64),
+        };
+        let head = "d".repeat(40);
+        for kind in ["pull_request", "merge_request"] {
+            exercise(&candidate, head.clone(), kind);
+        }
+    }
+    fn exercise(candidate: &Candidate, head: String, kind: &str) {
+        let Ok(record) = candidate.published((kind, "created"), 42, &head, ("title", "body"))
+        else {
+            panic!("valid review")
+        };
+        let Ok(prior) = serde_json::from_value::<Review>(record["review"].clone()) else {
+            panic!("receipt round trip")
+        };
+        assert!(prior.validate(&candidate.scope).is_ok());
+        for (active, observed, title, expected) in [
+            (true, Some(head.as_str()), "title", "existing"),
+            (true, None, "title", "conflict"),
+            (true, Some("manual"), "title", "conflict"),
+            (false, None, "title", "deferred"),
+            (true, Some(head.as_str()), "edited", "conflict"),
+            (false, Some("manual"), "title", "conflict"),
+        ] {
+            for _ in 0..2 {
+                let result = candidate.decision(&prior, (active, observed), kind, (title, "body"));
+                match result {
+                    Err(_) => assert_eq!(expected, "conflict"),
+                    Ok(Some(value)) => assert_eq!(value["outcome"], expected),
+                    Ok(None) => panic!("no new create on replay"),
+                }
+            }
+        }
+        let mut changed = prior.clone();
+        changed.targets = "e".repeat(64);
+        assert!(
+            candidate
+                .decision(&changed, (true, Some(&head)), kind, ("title", "body"))
+                .is_err()
+        );
+        assert!(changed.validate(&"f".repeat(64)).is_err());
     }
 }

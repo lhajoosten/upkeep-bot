@@ -1,6 +1,6 @@
 //! GitLab.com offline delivery preview and read-only inspection.
 mod publish;
-use super::{Failure, azure, delivery_files, pr_context, review};
+use super::{Failure, delivery_files, pr_context, review};
 use clap::Args as ClapArgs;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -97,7 +97,7 @@ fn read_target(args: &Args) -> Result<Target, Failure> {
     if target.project_id == 0
         || target.bot_id == 0
         || !project_path(&target.project_path)
-        || !azure::branch_name(&target.branch)
+        || !review::branch_name(&target.branch)
     {
         return Err(Failure::new(
             5,

@@ -1,7 +1,7 @@
 //! GitHub delivery preview, inspection, and create-only publication.
 mod pins;
 mod publish;
-use super::{Failure, azure, delivery_files, pr_context, review};
+use super::{Failure, delivery_files, pr_context, review};
 use clap::Args as ClapArgs;
 pub(super) use pins::PinRequest;
 pub(super) use publish::sync::{SyncArgs, run as synchronize};
@@ -118,7 +118,7 @@ fn validate_target(mut target: Target) -> Result<Target, Failure> {
         || !component(&target.repository)
         || target.repository_id == 0
         || target.bot_id == 0
-        || !azure::branch_name(&target.branch)
+        || !review::branch_name(&target.branch)
     {
         return Err(Failure::new(
             5,
