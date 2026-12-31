@@ -1,6 +1,10 @@
 # Releasing Upkeep Bot
 
-## Rolling Release
+## Source and Docker Hub
+
+The [Source caller](../.source/workflows/rolling-release.ts) and [module lock](../.source/src.lock) pin Rolling Release v1.3.3 at `708f7d540a9614c2ec0f301c0422f4cb074b310d`. [Check the release and Docker Hub image](container-evidence.md) independently. Do not publish V1 until the [qualification requirements](v1-qualification.md) are met, Rolling Release V2 is released and separately adopted and the major policy is explicitly approved.
+
+## Historical GitHub Rolling Release
 
 The caller pins the release cycle and release proposal verifier to Rolling Release v0.10.2. Ordinary PRs retain the existing Rust, Windows, macOS and container gates. The existing required `quality` check also requires the provider verifier for a same-repository `release/next` PR targeting `main`. [Rolling Release consumer setup](https://github.com/lhajoosten/rolling-release/blob/v0.10.2/docs/consumer-setup.md)
 
@@ -18,7 +22,7 @@ The release cycle receives `image-enabled: 'false'`. It owns the stable Git tag 
 
 To roll back, pause the writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow active publication attempts to settle, then revert the caller and CI together. Check for existing proposals and stable tags before enabling the prior caller. Preserve the release App settings and release history throughout.
 
-## Container images
+## Historical GHCR container images
 
 See [container evidence](container-evidence.md) for staging, signing, independent verification and rollback.
 

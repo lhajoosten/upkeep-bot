@@ -61,3 +61,10 @@ The resulting commit has the previous proposal head as its first parent and the 
 An interrupted synchronization retains the reserved base and commit SHA. Repeat the command with the same PR number, or omit `--pull-request` to reconcile the single pending synchronization. The runner verifies the reserved commit and complete tree again, recognizes a completed ref update, and advances the receipt exactly once. If the PR was closed before the ref advanced, it clears the unapplied intent after verifying the closed review. Other publication is deferred while a synchronization intent is pending.
 
 Existing version 1 receipts without synchronization fields remain readable. Deploy the synchronization-aware publisher before enabling this command, since previous binaries reject the new optional intent or synchronized-base field. The `upkeep/state` branch and its existing protection stay in place.
+
+
+## Recovery limits
+
+Inspection and reconciliation accept up to four filtered pull-list pages. Each Link must preserve the API origin, path and filter set. The client reconstructs requests from page numbers. A changed filter, ambiguous match or incomplete chain defers the operation. Respect reported delay or rate reset before reconsidering. Verify visibility and app permissions before treating a missing ref as absent. Archived targets are refused.
+
+A non-force GitHub ref update enforces fast-forward, with no expected-old-SHA condition. Preserve pending intents and reread state on interruption. A test merge SHA on an open PR cannot establish completion. Contradictory merge timestamps block active review reuse. Keep candidate changes separate from receipt-bound synchronization. Do not assume atomic review-text replacement or same-draft refresh.

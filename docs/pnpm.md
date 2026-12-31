@@ -74,6 +74,18 @@ SEED=$(mktemp -d)
 )
 ```
 
+After the seed writer exits, checkpoint its SQLite index before making the store read-only. In the Linux pnpm 12.29.0 rehearsal, all six rows were in the write-ahead log and offline resolution reported a missing tarball until checkpointed. Run this only on the isolated writable seed, never on a live store.
+
+```sh
+python3 - "$SEED/store/v11/index.db" <<'PYTHON'
+import sqlite3, sys
+from pathlib import Path
+with sqlite3.connect(Path(sys.argv[1]).resolve(strict=True).as_uri()+"?mode=rw", uri=True) as db:
+    if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() != (0, 0, 0):
+        raise SystemExit("Seed still in use")
+PYTHON
+```
+
 For the fixture, use a local Node 24 Linux image with the approved standalone pnpm executable at `/usr/local/bin/pnpm`. Record the immutable base image digest and verify the npm archive integrity before copying the executable. From the Upkeep source tree, run the following against the approved image.
 
 ```bash
