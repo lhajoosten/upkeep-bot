@@ -102,6 +102,9 @@ impl Refresh<'_> {
         let request = json!([{"name":self.identity.source, "oldObjectId":self.expected,
                              "newObjectId":replacement}]);
         let result = self.remote.post("refs", &request);
+        if let Ok(reply) = &result {
+            super::ref_result::verify(reply, self.identity.source, self.expected, replacement)?;
+        }
         if self.remote.head(self.identity.source)?.as_deref() != Some(replacement) {
             return Err(result.err().unwrap_or_else(|| {
                 Failure::new(

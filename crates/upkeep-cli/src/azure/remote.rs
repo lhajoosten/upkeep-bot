@@ -336,60 +336,9 @@ impl Pull {
     }
 }
 
-fn latest_iteration(iterations: &[Iteration], head: &str) -> Result<Option<u64>, Failure> {
-    if iterations.len() > 1000 {
-        return Err(Failure::new(5, "Azure iteration limit exceeded"));
-    }
-    let Some(latest) = iterations.iter().max_by_key(|i| i.id) else {
-        return Ok(None);
-    };
-    if latest.id == 0
-        || iterations.iter().filter(|i| i.id == latest.id).count() != 1
-        || !latest
-            .source_ref_commit
-            .as_ref()
-            .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
-    {
-        return Ok(None);
-    }
-    Ok(Some(latest.id))
-}
-
-fn status_state(state: Option<&str>) -> &'static str {
-    match state {
-        Some("pending") => "pending",
-        Some("succeeded") => "succeeded",
-        Some("failed") => "failed",
-        Some("error") => "error",
-        Some("notApplicable") => "not_applicable",
-        _ => "unknown",
-    }
-}
-
-fn observations(statuses: Vec<Status>, latest: u64) -> Result<Vec<StatusObservation>, Failure> {
-    if statuses.len() > 1000 {
-        return Err(Failure::new(5, "Azure iteration status limit exceeded"));
-    }
-    let mut observations = Vec::with_capacity(statuses.len());
-    for status in statuses {
-        if status.id == 0
-            || status.iteration_id != Some(latest)
-            || status.context.name.is_empty()
-            || status.context.name.len() > 1024
-            || status.context.genre.len() > 1024
-        {
-            return Err(Failure::new(5, "invalid Azure iteration status"));
-        }
-        let state = status_state(status.state.as_deref()).to_owned();
-        observations.push(StatusObservation {
-            id: status.id,
-            context: status.context,
-            state,
-        });
-    }
-    observations.sort_by_key(|s| s.id);
-    Ok(observations)
-}
+mod iteration;
+mod ref_result;
+use iteration::{latest_iteration, observations};
 
 fn edited_path(row: &serde_json::Value) -> Result<&str, Failure> {
     let path = row
@@ -881,10 +830,10 @@ impl Remote {
                 "oldObjectId": "0000000000000000000000000000000000000000",
                 "newObjectId": base,
             }]);
-            if let Err(error) = self.post("refs", &request)
-                && self.reference(source)?.is_none()
-            {
-                return Err(error);
+            match self.post("refs", &request) {
+                Ok(reply) => ref_result::verify(&reply, source, &"0".repeat(40), base)?,
+                Err(error) if self.reference(source)?.is_none() => return Err(error),
+                Err(_) => {}
             }
         }
         let reference = self

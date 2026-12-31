@@ -464,7 +464,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert ref.startswith("refs/heads/upkeep/staging/") and ref not in state["refs"]
             assert update["oldObjectId"] == "0" * 40 and update["newObjectId"] == base
             state["refs"][ref] = base
-            return self.reply({})
+            return self.reply({"count": 1, "value": [{**update, "success": True, "updateStatus": "succeeded"}]})
 
         def stage(self, request):
             ref = request["refUpdates"][0]["name"]
@@ -491,7 +491,7 @@ with tempfile.TemporaryDirectory() as directory:
             state["refs"][source] = state["next"]
             if state["case"] == "lost_response":
                 return self.send_error(500)
-            return self.reply({})
+            return self.reply({"count": 1, "value": [{**update, "success": True, "updateStatus": "succeeded"}]})
 
     def run_refresh(reverse=False, expected=None):
         previous, new = ("report", "patch"), ("expanded", "patch2")
@@ -667,7 +667,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert ref.startswith("refs/heads/upkeep/staging/") and ref not in state["refs"]
             assert update["oldObjectId"] == "0" * 40 and update["newObjectId"] == state["refs"][source]
             state["refs"][ref] = update["newObjectId"]
-            return self.reply({})
+            return self.reply({"count": 1, "value": [{**update, "success": True, "updateStatus": "succeeded"}]})
 
         def stage(self, request):
             current = state["next"]
