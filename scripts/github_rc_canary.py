@@ -108,17 +108,22 @@ def invoke(root, group, token=None):
     return json.loads(execute(args, env=env))
 
 
+def verify_refs(pr, proposal, review):
+    base, head = pr["base"], pr["head"]
+    require(base["repo"]["id"] == REPO and base["ref"] == "main" and base["sha"] == BASE)
+    require(head["repo"]["id"] == REPO and head["sha"] == review["head"]
+            and head["ref"] == review["source"] == proposal["head"])
+
+
 def readback(api, proposal, receipt):
     review = receipt["review"]
     number = receipt["pull_request"]
     require(type(number) is int and number > 0 and review["id"] == number)
     pr = api(f"/pulls/{number}")
-    require(pr["state"] == "open" and pr["draft"] is True and pr["user"]["id"] == BOT
-            and pr["user"]["type"] == "Bot" and pr["base"]["repo"]["id"] == REPO
-            and pr["head"]["repo"]["id"] == REPO and pr["base"]["ref"] == "main"
-            and pr["base"]["sha"] == BASE and pr["head"]["sha"] == review["head"]
-            and pr["head"]["ref"] == review["source"] == proposal["head"]
-            and pr["title"] == proposal["title"] and pr["body"] == proposal["body"])
+    require(pr["state"] == "open" and pr["draft"] is True)
+    require(pr["user"]["id"] == BOT and pr["user"]["type"] == "Bot")
+    require(pr["title"] == proposal["title"] and pr["body"] == proposal["body"])
+    verify_refs(pr, proposal, review)
     require(api("/git/ref/heads/main")["object"]["sha"] == BASE)
     require(api("/git/ref/heads/" + proposal["head"])["object"]["sha"] == review["head"])
 
