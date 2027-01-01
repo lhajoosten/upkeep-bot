@@ -48,197 +48,294 @@ def validate(case: str, repo_id: int, image: str, files: list[str]) -> None:
             "unsafe fixture path")
 
 
+def npm_policy(folder: str) -> dict:
+    values = {
+        "npm-group": {"version": 1, "updates": {"groups": {"tools": {
+            "ecosystem": "npm", "packages": ["ms", "picocolors"], "manifests": ["package.json"]}}}},
+        "npm-range": {"version": 1, "updates": {}},
+        "npm-major": {"version": 1, "updates": {"npm": {"is-number": {"major": "propose"}}}},
+    }
+    return values[folder]
+
+
+def verify_npm_entries(folder: str, entries: list[dict]) -> None:
+    if folder == "npm-group":
+        require(len(entries) == 2, "grouped npm candidate count mismatch")
+        require(all("tools" in item.get("matched_groups", []) for item in entries),
+                "grouped npm candidate scope mismatch")
+        return
+    if folder == "npm-range":
+        require(any(item.get("footprint") == "lockfile_only" for item in entries),
+                "lockfile-only candidate missing")
+        return
+    require(any(item.get("category") == "major" and item.get("policy") == "propose" for item in entries),
+            "opt-in major candidate missing")
+
+
+def preview_npm_case(cli: str, root: Path, repo_id: int, folder: str) -> dict:
+    config = root.parent / (folder + "-policy.json")
+    write_json(config, npm_policy(folder))
+    args = [cli, "monitor", "--path", str(root / folder), "--target", str(repo_id),
+            "--minimum-days", "7", "--config", str(config)]
+    proc = subprocess.run(args, text=True, capture_output=True, timeout=300, check=False)
+    report = json.loads(proc.stdout) if proc.stdout else {}
+    require(proc.returncode == 0 and report.get("plan", {}).get("complete") is True,
+            "npm fixture monitor did not complete")
+    entries = report.get("plan", {}).get("entries", [])
+    verify_npm_entries(folder, entries)
+    return {"fixture": folder, "status": report.get("status"),
+            "candidates": len(entries), "checks": "passed"}
+
+
 def preview(case: str, cli: str, root: Path, repo_id: int) -> tuple[int, str]:
     if case == "npm":
-        scenarios = []
-        policies = {
-            "npm-group": {"version": 1, "updates": {"groups": {"tools": {
-                "ecosystem": "npm", "packages": ["ms", "picocolors"], "manifests": ["package.json"]}}}},
-            "npm-range": {"version": 1, "updates": {}},
-            "npm-major": {"version": 1, "updates": {"npm": {"is-number": {"major": "propose"}}}},
-        }
-        for folder, policy in policies.items():
-            config = root.parent / (folder + "-policy.json")
-            config.write_text(json.dumps(policy), encoding="utf-8")
-            args = [cli, "monitor", "--path", str(root / folder), "--target", str(repo_id),
-                    "--minimum-days", "7", "--config", str(config)]
-            proc = subprocess.run(args, text=True, capture_output=True, timeout=300, check=False)
-            report = json.loads(proc.stdout) if proc.stdout else {}
-            require(proc.returncode == 0 and report.get("plan", {}).get("complete") is True,
-                    "npm fixture monitor did not complete")
-            entries = report.get("plan", {}).get("entries", [])
-            if folder == "npm-group":
-                require(len(entries) == 2 and all("tools" in x.get("matched_groups", []) for x in entries),
-                        "grouped npm candidate scope mismatch")
-            elif folder == "npm-range":
-                require(any(x.get("footprint") == "lockfile_only" for x in entries),
-                        "lockfile-only candidate missing")
-            else:
-                require(any(x.get("category") == "major" and x.get("policy") == "propose" for x in entries),
-                        "opt-in major candidate missing")
-            scenarios.append({"fixture": folder, "status": report.get("status"),
-                              "candidates": len(entries), "checks": "passed"})
+        scenarios = [preview_npm_case(cli, root, repo_id, folder)
+                     for folder in ("npm-group", "npm-range", "npm-major")]
         return 0, json.dumps(scenarios, sort_keys=True)
-    elif case == "pnpm":
-        args = [cli, "pnpm-inventory", "--path", str(root / "web")]
-    elif case == "cargo":
-        args = [cli, "cargo-inventory", "--path", str(root / "rust-pin")]
-    proc = subprocess.run(args, text=True, capture_output=True, timeout=300, check=False)
+    args_by_case = {
+        "pnpm": [cli, "pnpm-inventory", "--path", str(root / "web")],
+        "cargo": [cli, "cargo-inventory", "--path", str(root / "rust-pin")],
+    }
+    proc = subprocess.run(args_by_case[case], text=True, capture_output=True, timeout=300, check=False)
     return proc.returncode, (proc.stdout + proc.stderr)[:8000]
 
 
-def prepare_lockfile(runner: Runner, repo: dict, root: Path, workspace: Path) -> tuple[dict, Path, dict]:
+def lockfile_config(workspace: Path) -> Path:
     config = workspace / "npm-lockfile-policy.json"
     write_json(config, {"version": 1, "managers": ["npm"],
                         "exclude_paths": ["npm-group", "npm-major", "package.json", "pyproject.toml",
                                           "uv-group", "uv-range", "uv.lock", "web", "web-range",
                                           "web-group", "rust-pin", "rust-range", ".github", "registry"]})
+    return config
+
+
+def verified_lockfile_plan(runner: Runner, root: Path, workspace: Path, config: Path) -> Path:
     status, monitor = command_json([runner.upkeep, "monitor", "--path", str(root), "--config", str(config),
                                     "--target", str(REPO_ID), "--minimum-days", "7"])
-    require(status == 0 and monitor.get("plan", {}).get("complete") is True
-            and monitor["plan"].get("base_revision") == BASE_SHA,
-            "lockfile candidate plan is incomplete or has a different base")
-    entries = monitor["plan"].get("entries", [])
-    require(len(entries) == 1 and entries[0].get("declaration", {}).get("manifest") == "npm-range/package.json"
-            and entries[0].get("declaration", {}).get("name") == "picocolors"
-            and entries[0].get("footprint") == "lockfile_only" and entries[0].get("target") == "1.1.1",
-            "lockfile candidate differs from the approved fixed case")
+    require(status == 0, "lockfile candidate monitor failed")
+    plan_data = monitor.get("plan", {})
+    require(plan_data.get("complete") is True, "lockfile candidate plan is incomplete")
+    require(plan_data.get("base_revision") == BASE_SHA, "lockfile plan has a different base")
+    entries = plan_data.get("entries", [])
+    require(len(entries) == 1, "unexpected lockfile candidate count")
+    item = entries[0]
+    require(item.get("declaration", {}).get("manifest") == "npm-range/package.json"
+            and item.get("declaration", {}).get("name") == "picocolors",
+            "lockfile candidate identity mismatch")
+    require(item.get("footprint") == "lockfile_only" and item.get("target") == "1.1.1",
+            "lockfile candidate target mismatch")
     plan = workspace / "plan.json"
-    write_json(plan, monitor["plan"])
+    write_json(plan, plan_data)
+    return plan
+
+
+def resolver_identity() -> str:
     identity = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}",
                                         NODE_IMAGE], text=True, stderr=subprocess.DEVNULL, timeout=30).strip().split()
     require(identity == [NODE_IMAGE.split("@", 1)[1], "linux/amd64"], "unexpected resolver image identity")
+    return identity[0]
+
+
+def seed_npm_cache(workspace: Path) -> Path:
     cache = workspace / "npm-cache"
     proc = subprocess.run(["npm", "cache", "add", "--cache", str(cache), "--ignore-scripts", "--no-audit",
                            "--no-fund", "--registry=https://registry.npmjs.org", "picocolors@1.1.1"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300, check=False)
     require(proc.returncode == 0, "could not seed the bounded npm resolver cache")
+    return cache
+
+
+def verify_preparation(report: dict, patch: Path) -> str:
+    require(report.get("base_revision") == BASE_SHA and report.get("schema_version") == 1,
+            "RC3 preparation did not bind the approved base")
+    require(sorted(report.get("files", {})) == ["npm-range/package-lock.json", "npm-range/package.json"],
+            "prepared report contains unexpected files")
+    updates = report.get("updates", [])
+    require(len(updates) == 1, "prepared report has an unexpected update count")
+    update = updates[0]
+    require(update.get("lockfile_only") is True and update.get("baseline") == "1.1.0"
+            and update.get("target") == "1.1.1", "prepared patch differs from the lockfile case")
+    patch_sha = hashlib.sha256(patch.read_bytes()).hexdigest()
+    require(patch_sha == report.get("patch_sha256"), "patch hash differs from preparation evidence")
+    return patch_sha
+
+
+def prepare_lockfile_report(runner: Runner, root: Path, workspace: Path, config: Path,
+                            plan: Path, cache: Path, resolver: str) -> tuple[dict, Path]:
     patch = workspace / "candidate.patch"
     status, report = command_json([runner.upkeep, "prepare", "--path", str(root), "--config", str(config),
                                    "--plan", str(plan), "--manifest", "npm-range/package.json",
                                    "--group", "dependencies", "--package", "picocolors", "--target", "1.1.1",
-                                   "--resolver-image", identity[0], "--resolver-cache", str(cache),
+                                   "--resolver-image", resolver, "--resolver-cache", str(cache),
                                    "--delivery-report", "--output", str(patch)])
-    require(status == 0 and report.get("base_revision") == BASE_SHA and report.get("schema_version") == 1,
-            "RC3 preparation did not bind the approved base")
-    require(sorted(report.get("files", {})) == ["npm-range/package-lock.json", "npm-range/package.json"]
-            and len(report.get("updates", [])) == 1
-            and report["updates"][0].get("lockfile_only") is True
-            and report["updates"][0].get("baseline") == "1.1.0"
-            and report["updates"][0].get("target") == "1.1.1",
-            "prepared lockfile patch differs from the fixed case")
-    patch_sha = hashlib.sha256(patch.read_bytes()).hexdigest()
-    require(patch_sha == report.get("patch_sha256"), "patch hash differs from preparation evidence")
+    require(status == 0, "RC3 preparation failed")
+    verify_preparation(report, patch)
     report_path = workspace / "report.json"
     write_json(report_path, report)
+    return report, patch
+
+
+def verify_native_preview(status: int, preview: dict, patch_sha: str) -> None:
+    require(status == 0, "native GitHub preview command failed")
+    require(preview.get("publication") == "eligible" and preview.get("expected_base") == BASE_SHA,
+            "native GitHub preview rejected the baseline")
+    require(preview.get("patch_sha256") == patch_sha, "native preview patch digest mismatch")
+    require(preview.get("pull_request", {}).get("base") == "main", "native preview base is not main")
+
+
+def prepare_lockfile(runner: Runner, repo: dict, root: Path, workspace: Path) -> tuple[dict, dict, Path, Path]:
+    config = lockfile_config(workspace)
+    plan = verified_lockfile_plan(runner, root, workspace, config)
+    resolver = resolver_identity()
+    cache = seed_npm_cache(workspace)
+    report, patch = prepare_lockfile_report(runner, root, workspace, config, plan, cache, resolver)
+    patch_sha = verify_preparation(report, patch)
+    report_path = workspace / "report.json"
     target = workspace / "target.json"
     write_json(target, target_descriptor(repo, runner.app_id, runner.bot_id))
     status, rendered = command_json([runner.upkeep, "render-pr", "--report", str(report_path), "--patch", str(patch)])
-    require(status == 0 and rendered.get("title") == "chore(deps): Update picocolors from 1.1.0 to 1.1.1",
-            "native PR rendering differs from the fixed candidate")
+    require(status == 0, "native PR rendering failed")
+    require(rendered.get("title") == "chore(deps): Update picocolors from 1.1.0 to 1.1.1",
+            "native PR title differs from fixed candidate")
     delivery = ["--path", str(root), "--target", str(target), "--report", str(report_path), "--patch", str(patch)]
     status, native_preview = command_json([runner.upkeep, "github-preview", *delivery])
-    require(status == 0 and native_preview.get("publication") == "eligible"
-            and native_preview.get("expected_base") == BASE_SHA
-            and native_preview.get("patch_sha256") == patch_sha
-            and native_preview.get("pull_request", {}).get("base") == "main",
-            "native GitHub preview rejected the exact fixed patch")
-    return native_preview, patch, report_path
+    verify_native_preview(status, native_preview, patch_sha)
+    return native_preview, rendered, patch, report_path
 
 
-def verify_app_pr(runner: Runner, preview: dict, rendered: dict, patch_sha: str) -> dict:
+def pr_query(token: str, branch: str) -> dict:
+    query = urlencode({"state": "all", "head": f"{OWNER}:{branch}", "base": "main", "per_page": 100})
+    matches = api(f"/repos/{REPO}/pulls?{query}", token)
+    require(isinstance(matches, list) and len(matches) == 1, "native App PR history is missing or ambiguous")
+    return api(f"/repos/{REPO}/pulls/{matches[0]['number']}", token)
+
+
+def verify_pr_identity(pr: dict, branch: str) -> None:
+    require(pr.get("state") == "open" and pr.get("draft") is True, "native App PR is not an open draft")
+    require(pr.get("user", {}).get("id") == BOT_ID, "native PR author is not the Upkeep App")
+    require(pr.get("head", {}).get("repo", {}).get("id") == REPO_ID, "native PR head repository mismatch")
+    require(pr.get("head", {}).get("ref") == branch, "native PR branch differs from preview")
+    require(pr.get("base", {}).get("ref") == "main", "native PR base ref is not main")
+    require(pr.get("base", {}).get("sha") == BASE_SHA, "native PR base SHA differs from approved baseline")
+
+
+def verify_pr_content(pr: dict, rendered: dict, patch_sha: str) -> None:
+    require(pr.get("title") == rendered.get("title"), "native PR title mismatch")
+    require(pr.get("body") == rendered.get("body"), "native PR body mismatch")
+    require(patch_sha in pr.get("body", ""), "native PR body omits the approved patch digest")
+
+
+def verify_pr_files(token: str, number: int) -> None:
+    files = api(f"/repos/{REPO}/pulls/{number}/files?per_page=100", token)
+    require(isinstance(files, list) and [x.get("filename") for x in files] == ["npm-range/package-lock.json"],
+            "native App PR changed files outside the lockfile-only scope")
+
+
+def verify_app_pr(runner: Runner, preview_data: dict, rendered: dict, patch_sha: str) -> dict:
     token = runner.token(REPO_ID, {"contents": "read", "pull_requests": "read"})
     try:
-        branch = preview["pull_request"]["head"]
-        query = urlencode({"state": "all", "head": f"{OWNER}:{branch}", "base": "main", "per_page": 100})
-        matches = api(f"/repos/{REPO}/pulls?{query}", token)
-        require(isinstance(matches, list) and len(matches) == 1, "native App PR history is missing or ambiguous")
-        pr = api(f"/repos/{REPO}/pulls/{matches[0]['number']}", token)
-        require(pr.get("state") == "open" and pr.get("draft") is True
-                and pr.get("user", {}).get("id") == BOT_ID
-                and pr.get("head", {}).get("repo", {}).get("id") == REPO_ID
-                and pr.get("head", {}).get("ref") == branch
-                and pr.get("base", {}).get("ref") == "main"
-                and pr.get("base", {}).get("sha") == BASE_SHA
-                and pr.get("title") == rendered.get("title") and pr.get("body") == rendered.get("body")
-                and patch_sha in pr.get("body", ""),
-                "native App PR differs from the exact reviewed patch")
-        files = api(f"/repos/{REPO}/pulls/{pr['number']}/files?per_page=100", token)
-        require(isinstance(files, list) and [x.get("filename") for x in files] == ["npm-range/package-lock.json"],
-                "native App PR changed files outside the lockfile-only scope")
+        branch = preview_data["pull_request"]["head"]
+        pr = pr_query(token, branch)
+        verify_pr_identity(pr, branch)
+        verify_pr_content(pr, rendered, patch_sha)
+        verify_pr_files(token, pr["number"])
         return {"number": pr["number"], "url": pr["html_url"], "author": pr["user"]["login"],
                 "head": pr["head"]["sha"], "title": pr["title"], "patch_sha256": patch_sha}
     finally:
         revoke(token)
 
 
-def run() -> int:
-    case = os.environ.get("UPKEEP_REGISTRY_CASE", "")
-    phase = os.environ.get("UPKEEP_REGISTRY_PHASE", "preview")
-    approved_patch = os.environ.get("UPKEEP_APPROVED_PATCH_SHA256", "")
-    require(phase in {"preview", "publish"}, "unsupported phase")
-    if phase == "publish":
-        require(case == "npm-lockfile" and re.fullmatch(r"[0-9a-f]{64}", approved_patch) is not None,
-                "publish phase requires one fixed lockfile case and exact approved patch digest")
+def publish_lockfile(runner: Runner, repo: dict, preview_data: dict, rendered: dict,
+                     patch: Path, report: Path, approved_patch: str) -> dict:
+    patch_sha = preview_data["patch_sha256"]
+    require(approved_patch == patch_sha, "approved patch digest does not match prepared bytes")
+    target = report.parent / "target.json"
+    write_json(target, target_descriptor(repo, runner.app_id, runner.bot_id))
+    delivery = ["--path", str(report.parent / "checkout"), "--target", str(target),
+                "--report", str(report), "--patch", str(patch)]
+    first = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
+    require(first in {"created", "existing", "reconciled"}, "native App publish was deferred")
+    replay = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
+    require(replay in {"existing", "reconciled"}, "native App replay did not reuse the same proposal")
+    readback = verify_app_pr(runner, preview_data, rendered, patch_sha)
+    return {"first": first, "replay": replay, "pull_request": readback}
+
+
+def run_lockfile_case(phase: str, approved_patch: str, runner: Runner, repo: dict,
+                      root: Path, workspace: Path, head: str) -> int:
+    preview_data, rendered, patch, report = prepare_lockfile(runner, repo, root, workspace)
+    patch_sha = preview_data["patch_sha256"]
+    if phase == "preview":
+        output = {"phase": phase, "case": "npm-lockfile", "repository_id": REPO_ID, "base": head,
+                  "image": IMAGE, "patch_sha256": patch_sha, "publication": preview_data["publication"],
+                  "title": rendered["title"]}
+    else:
+        result = publish_lockfile(runner, repo, preview_data, rendered, patch, report, approved_patch)
+        output = {"phase": phase, "case": "npm-lockfile", "repository_id": REPO_ID, "base": head,
+                  "image": IMAGE, **result}
+    print(json.dumps(output, sort_keys=True))
+    return 0
+
+
+def run_other_case(phase: str, case: str, cli: str, root: Path) -> int:
+    status, output = preview(case, cli, root, REPO_ID)
+    print(json.dumps({"phase": phase, "case": case, "repository_id": REPO_ID,
+                      "base": BASE_SHA, "image": IMAGE, "exit_code": status, "output": output}, sort_keys=True))
+    return 0 if status == 0 and phase == "preview" else 2
+
+
+def verify_manifest(root: Path, case: str) -> None:
+    manifest = json.loads((root / "registry-cases.json").read_text(encoding="utf-8"))
+    require(manifest.get("target_repository_id") == REPO_ID and manifest.get("image") == IMAGE,
+            "manifest target or image mismatch")
+    entry_id = MANIFEST_CASES.get(case)
+    require(entry_id is not None, "case not in fixed manifest")
+    entry = next((x for x in manifest.get("cases", []) if x.get("id") == entry_id), None)
+    require(entry is not None, "case not in fixed manifest")
+    require(all((root / path).is_file() for path in CASES[case]), "fixture file missing")
+
+
+def load_runner(cli: str) -> Runner:
     key = os.environ.pop("UPKEEP_PRIVATE_KEY", "")
     app_id, bot_id = int(os.environ.get("UPKEEP_APP_ID", "0")), int(os.environ.get("UPKEEP_BOT_ID", "0"))
-    cli = os.environ.get("UPKEEP_BINARY", "")
     require(bool(key) and app_id == APP_ID and bot_id == BOT_ID and bool(cli),
             "missing trusted runner configuration")
     installation = api(f"/users/{OWNER}/installation", jwt(app_id, key))
     require(installation.get("app_id") == APP_ID and installation.get("account", {}).get("id") == 168067651
             and installation.get("suspended_at") is None and type(installation.get("id")) is int,
             "unexpected App installation")
-    runner = Runner(app_id, bot_id, installation["id"], key, cli)
+    return Runner(app_id, bot_id, installation["id"], key, cli)
+
+
+def run() -> int:
+    case = os.environ.get("UPKEEP_REGISTRY_CASE", "")
+    phase = os.environ.get("UPKEEP_REGISTRY_PHASE", "preview")
+    approved_patch = os.environ.get("UPKEEP_APPROVED_PATCH_SHA256", "")
+    cli = os.environ.get("UPKEEP_BINARY", "")
+    require(phase in {"preview", "publish"}, "unsupported phase")
+    require(case in CASES, "unsupported fixed canary case")
+    require(phase == "preview" or case == "npm-lockfile", "publish is limited to lockfile-only case")
+    if phase == "publish":
+        require(re.fullmatch(r"[0-9a-f]{64}", approved_patch) is not None,
+                "publish phase requires exact approved patch SHA-256")
+    runner = load_runner(cli)
     token = runner.token(REPO_ID, {"contents": "read"})
     try:
         repo = api(f"/repositories/{REPO_ID}", token)
-        require(repo.get("id") == REPO_ID and repo.get("full_name") == REPO and repo.get("private") is True
-                and repo.get("default_branch") == "main" and not repo.get("archived"),
+        require(repo.get("id") == REPO_ID and repo.get("full_name") == REPO and repo.get("private") is True,
                 "unexpected private canary")
+        require(repo.get("default_branch") == "main" and not repo.get("archived"),
+                "unexpected canary default branch state")
+        head = api(f"/repos/{REPO}/git/ref/heads/main", token).get("object", {}).get("sha", "")
+        require(head == BASE_SHA, "canary main differs from the reviewed fixed baseline")
         with tempfile.TemporaryDirectory(prefix="upkeep-registry-preview-") as temp:
-            root = Path(temp) / "checkout"
-            head = api(f"/repos/{REPO}/git/ref/heads/main", token).get("object", {}).get("sha", "")
-            require(head == BASE_SHA, "canary main differs from the reviewed fixed baseline")
+            workspace = Path(temp)
+            root = workspace / "checkout"
             checkout(repo, token, root, head)
-            manifest = json.loads((root / "registry-cases.json").read_text(encoding="utf-8"))
-            require(manifest.get("target_repository_id") == REPO_ID and manifest.get("image") == IMAGE,
-                    "manifest target or image mismatch")
-            entry = next((x for x in manifest.get("cases", []) if x.get("id") == MANIFEST_CASES.get(case)), None)
-            require(entry is not None, "case not in fixed manifest")
-            files = CASES[case]
-            validate(case, REPO_ID, IMAGE, files)
-            require(all((root / p).is_file() for p in files), "fixture file missing")
+            verify_manifest(root, case)
             if case == "npm-lockfile":
-                native_preview, patch, report_path = prepare_lockfile(runner, repo, root, Path(temp))
-                patch_sha = native_preview["patch_sha256"]
-                rendered_status, rendered = command_json([runner.upkeep, "render-pr", "--report", str(report_path),
-                                                          "--patch", str(patch)])
-                require(rendered_status == 0, "native PR rendering failed")
-                if phase == "preview":
-                    print(json.dumps({"phase": phase, "case": case, "repository_id": REPO_ID,
-                                      "base": head, "image": IMAGE, "patch_sha256": patch_sha,
-                                      "publication": native_preview["publication"],
-                                      "title": rendered["title"]}, sort_keys=True))
-                    return 0
-                require(approved_patch == patch_sha, "approved patch digest does not match prepared bytes")
-                target = Path(temp) / "target.json"
-                report = Path(temp) / "report.json"
-                delivery = ["--path", str(root), "--target", str(target), "--report", str(report),
-                            "--patch", str(patch)]
-                first = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
-                require(first in {"created", "existing", "reconciled"}, "native App publish was deferred")
-                second = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
-                require(second in {"existing", "reconciled"}, "native App replay did not reuse the same proposal")
-                readback = verify_app_pr(runner, native_preview, rendered, patch_sha)
-                print(json.dumps({"phase": phase, "case": case, "first": first, "replay": second,
-                                  "repository_id": REPO_ID, "base": head, "image": IMAGE,
-                                  "pull_request": readback}, sort_keys=True))
-                return 0
-            status, output = preview(case, cli, root, REPO_ID)
-            print(json.dumps({"phase": phase, "case": case, "repository_id": REPO_ID, "base": head,
-                              "image": IMAGE, "exit_code": status, "output": output}, sort_keys=True))
-            return 0 if status == 0 and phase == "preview" else 2
+                return run_lockfile_case(phase, approved_patch, runner, repo, root, workspace, head)
+            return run_other_case(phase, case, cli, root)
     finally:
         revoke(token)
 
