@@ -60,10 +60,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Never stage a SHA tag or promote edge for the #280 canary-only landing.
+          # Never stage a SHA tag or promote edge for the RC2 canary-only landing.
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             parent=$(git rev-parse HEAD^1)
-            if [[ "$parent" == "45716fe99f65855855c4c4562049062d1b7be476" ]]; then
+            if [[ "$parent" == "47d5dadd6c6498cd99191f402ecc268744caf96f" ]]; then
               echo 'outcome=canary' >> "$GITHUB_OUTPUT"
               exit 0
             fi

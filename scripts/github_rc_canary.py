@@ -1,4 +1,4 @@
-"""Run the frozen RC1 test on one private repository. Never log consumer output."""
+"""Run the RC2 test on the frozen fixture on one private repository. Never log consumer output."""
 import datetime as dt
 import hashlib
 import json
@@ -10,8 +10,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / ".github" / "upkeep-rc1"
-IMAGE = "lhajoosten/upkeep-bot@sha256:525e19812dd95b893c5bfc1df5e4a6bf785d684c284743266f553a21cc2e74a3"
-LANDING = "51250b114c9a0e62e4f13bba83dda1a412b86102"
+IMAGE = "lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f"
+LANDING = "c831c3cf609e65fafdb15a52d11e2be9e0996a7c"
 BASE = "40fbfd9198a64a9976ea1965498a07820a97005a"
 NAME_HASH = "6450feed98d52921f01caf896324ac9d9f4a7e67d39d93ba44827226b9ac83c1"
 APP, BOT, OWNER, REPO = 6211988, 368993582, 168067651, 1519624821
@@ -68,7 +68,7 @@ def check_image():
     info = json.loads(execute(["docker", "image", "inspect", IMAGE]))[0]
     labels = info["Config"]["Labels"]
     require(IMAGE in info["RepoDigests"] and labels["org.opencontainers.image.revision"] == LANDING
-            and labels["org.opencontainers.image.version"] == "1.0.0-rc.1"
+            and labels["org.opencontainers.image.version"] == "1.0.0-rc.2"
             and (info["Os"], info["Architecture"]) == ("linux", "amd64"))
 
 
