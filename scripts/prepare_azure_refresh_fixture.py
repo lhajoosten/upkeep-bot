@@ -72,7 +72,7 @@ def prepare(version, base):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", required=True)
-    parser.add_argument("--version", choices=("1.0.1", "1.0.2"), required=True)
+    parser.add_argument("--version", choices=("1.0.1", "1.0.2", "1.0.3"), required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if len(args.base) != 40 or any(char not in "0123456789abcdef" for char in args.base):

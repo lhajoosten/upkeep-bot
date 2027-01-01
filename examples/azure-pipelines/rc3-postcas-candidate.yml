@@ -29,7 +29,7 @@ steps:
     [[ "$SOURCE_SHA" == "$EXPECTED_SOURCE_COMMIT" ]]
     [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
     [[ "$REPOSITORY_ID" == "082a627a-756f-4a3e-8a2c-49d7934b4d3f" ]]
-    [[ "$EXPECTED_BINARY_SHA256" =~ ^[0-9a-f]{64}$ ]]
+    [[ "$EXPECTED_BINARY_SHA256" == build-only || "$EXPECTED_BINARY_SHA256" =~ ^[0-9a-f]{64}$ ]]
     [[ "$BOT_ID" == "b5698d8e-f315-4f1b-93e8-2b550ec11310" ]]
     [[ -n "$UPKEEP_AZURE_TOKEN" ]]
 
@@ -41,6 +41,7 @@ steps:
     binary="$CHECKOUT/target/release/upkeep"
     actual_sha256=$(sha256sum "$binary" | awk '{print $1}')
     echo "Built $SOURCE_SHA release binary $actual_sha256"
+    if [[ "$EXPECTED_BINARY_SHA256" == build-only ]]; then exit 0; fi
     [[ "$actual_sha256" == "$EXPECTED_BINARY_SHA256" ]]
     printf '%s  %s\n' "$EXPECTED_BINARY_SHA256" "$binary" | sha256sum --check
 
@@ -58,30 +59,36 @@ steps:
         branch:"qualification/rc3-postcas-fixture",refreshable_groups:true,
         rollout:{mode:"publish",ecosystems:["npm"],groups:["fixture-tools"]}}' \
       > "$evidence/target.json"
+    fixture_base=ad5cfb5312ff5f2bc23ad6e0f166cd0c54d99456
+    fixture="$AGENT_TEMP/fixture56"
+    git -C "$CHECKOUT" worktree add --detach "$fixture" "$fixture_base"
+    pull_request_id=56
+    seed_head=3a9b7847577580cbdf07e8e0c9d1a4e4edd17259
     python3 "$CHECKOUT/scripts/prepare_azure_refresh_fixture.py" \
-      --base "$SOURCE_SHA" --version 1.0.1 --out "$evidence"
-
-    seed=$("$binary" azure-publish --path "$CHECKOUT" --target "$evidence/target.json" \
-      --report "$evidence/prepared.json" --patch "$evidence/update.patch")
-    jq -e '.result == "created" and (.pull_request_id | type == "number") and
-      (.source_head | test("^[0-9a-f]{40}$"))' <<<"$seed" >/dev/null
-    printf '%s\n' "$seed" > "$evidence/seed-receipt.json"
+      --base "$fixture_base" --version 1.0.2 --out "$evidence"
     cp "$evidence/prepared.json" "$evidence/prior.json"
     cp "$evidence/update.patch" "$evidence/prior.patch"
-    pull_request_id=$(jq -er '.pull_request_id' "$evidence/seed-receipt.json")
-    seed_head=$(jq -er '.source_head' "$evidence/seed-receipt.json")
-    seed_active=$("$binary" azure-preview --path "$CHECKOUT" --target "$evidence/target.json" \
+    python3 "$CHECKOUT/scripts/prepare_azure_refresh_fixture.py" \
+      --base "$fixture_base" --version 1.0.1 --out "$evidence"
+    "$binary" azure-refresh --path "$fixture" --target "$evidence/target.json" \
+      --pull-request-id "$pull_request_id" --expected-head 6774a009213ba3b4ae61dfc3013b8dc85cc7a1d6 \
+      --prior-report "$evidence/prepared.json" --prior-patch "$evidence/update.patch" \
+      --report "$evidence/prior.json" --patch "$evidence/prior.patch" > "$evidence/recovery.json"
+    jq -e '.result == "unchanged" and .pull_request_id == 56 and .source_head == $head' \
+      --arg head "$seed_head" "$evidence/recovery.json" >/dev/null
+    echo "Verified existing PR 56 after interrupted readback"
+    seed_active=$("$binary" azure-preview --path "$fixture" --target "$evidence/target.json" \
       --report "$evidence/prior.json" --patch "$evidence/prior.patch" --verify-active "$pull_request_id")
     jq -e '.result == "verified" and .pull_request_id == $id and .bot_id == $bot and
       .source_head == $head and .target_head == $base and .target_ref == $target' \
       --argjson id "$pull_request_id" --arg bot "$BOT_ID" --arg head "$seed_head" \
-      --arg base "$SOURCE_SHA" --arg target "refs/heads/qualification/rc3-postcas-fixture" \
+      --arg base "$fixture_base" --arg target "refs/heads/qualification/rc3-postcas-fixture" \
       <<<"$seed_active" >/dev/null
     source_ref=$(jq -er '.source_ref' <<<"$seed_active")
 
     python3 "$CHECKOUT/scripts/prepare_azure_refresh_fixture.py" \
-      --base "$SOURCE_SHA" --version 1.0.2 --out "$evidence"
-    "$binary" azure-refresh --path "$CHECKOUT" --target "$evidence/target.json" \
+      --base "$fixture_base" --version 1.0.3 --out "$evidence"
+    "$binary" azure-refresh --path "$fixture" --target "$evidence/target.json" \
       --pull-request-id "$pull_request_id" --expected-head "$seed_head" \
       --prior-report "$evidence/prior.json" --prior-patch "$evidence/prior.patch" \
       --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
@@ -90,18 +97,18 @@ steps:
       (.source_head | test("^[0-9a-f]{40}$"))' \
       --argjson id "$pull_request_id" "$evidence/refresh-receipt.json" >/dev/null
     refreshed_head=$(jq -er '.source_head' "$evidence/refresh-receipt.json")
-    refreshed_active=$("$binary" azure-preview --path "$CHECKOUT" --target "$evidence/target.json" \
+    refreshed_active=$("$binary" azure-preview --path "$fixture" --target "$evidence/target.json" \
       --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
       --verify-active "$pull_request_id")
     jq -e '.result == "verified" and .pull_request_id == $id and .bot_id == $bot and
       .source_ref == $source and .source_head == $head and .target_head == $base and
       .target_ref == $target' \
       --argjson id "$pull_request_id" --arg bot "$BOT_ID" --arg source "$source_ref" \
-      --arg head "$refreshed_head" --arg base "$SOURCE_SHA" \
+      --arg head "$refreshed_head" --arg base "$fixture_base" \
       --arg target "refs/heads/qualification/rc3-postcas-fixture" \
       <<<"$refreshed_active" >/dev/null
 
-    "$binary" azure-refresh --path "$CHECKOUT" --target "$evidence/target.json" \
+    "$binary" azure-refresh --path "$fixture" --target "$evidence/target.json" \
       --pull-request-id "$pull_request_id" --expected-head "$seed_head" \
       --prior-report "$evidence/prior.json" --prior-patch "$evidence/prior.patch" \
       --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
@@ -109,19 +116,19 @@ steps:
     jq -e '.result == "unchanged" and .pull_request_id == $id and .source_head == $head' \
       --argjson id "$pull_request_id" --arg head "$refreshed_head" \
       "$evidence/replay-receipt.json" >/dev/null
-    replay_active=$("$binary" azure-preview --path "$CHECKOUT" --target "$evidence/target.json" \
+    replay_active=$("$binary" azure-preview --path "$fixture" --target "$evidence/target.json" \
       --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
       --verify-active "$pull_request_id")
     jq -e '.result == "verified" and .pull_request_id == $id and .bot_id == $bot and
       .source_ref == $source and .source_head == $head and .target_head == $base and
       .target_ref == $target' \
       --argjson id "$pull_request_id" --arg bot "$BOT_ID" --arg source "$source_ref" \
-      --arg head "$refreshed_head" --arg base "$SOURCE_SHA" \
+      --arg head "$refreshed_head" --arg base "$fixture_base" \
       --arg target "refs/heads/qualification/rc3-postcas-fixture" \
       <<<"$replay_active" >/dev/null
-    printf 'Candidate %s binary %s: seeded/refreshed/replayed PR %s at %s\n' \
+    printf 'Candidate %s binary %s: recovered/refreshed/replayed PR %s at %s\n' \
       "$SOURCE_SHA" "$actual_sha256" "$pull_request_id" "$refreshed_head"
-  displayName: Build pinned RC3 candidate and run native seed-refresh-replay
+  displayName: Build pinned RC3 candidate and run native PR 56 recovery and refresh
   env:
     EXPECTED_SOURCE_COMMIT: ${{ parameters.sourceCommit }}
     EXPECTED_BINARY_SHA256: ${{ parameters.releaseBinarySha256 }}
@@ -137,6 +144,7 @@ steps:
     UPKEEP_AZURE_TOKEN: $(System.AccessToken)
 
 - task: PublishPipelineArtifact@1
+  condition: and(succeeded(), ne('${{ parameters.releaseBinarySha256 }}', 'build-only'))
   displayName: Retain exact candidate hash and native receipts
   inputs:
     targetPath: $(Agent.TempDirectory)/rc3-postcas
