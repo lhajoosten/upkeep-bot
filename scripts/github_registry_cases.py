@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import re
+from dataclasses import dataclass
 from urllib.parse import urlencode
 from pathlib import Path
 
@@ -32,6 +33,35 @@ CASES = {
     "cargo": ["rust-pin/Cargo.toml", "rust-pin/Cargo.lock"],
     "npm-lockfile": ["npm-range/package.json", "npm-range/package-lock.json"],
 }
+
+@dataclass(frozen=True)
+class RunContext:
+    phase: str
+    approved_patch: str
+    runner: Runner
+    repo: dict
+    root: Path
+    workspace: Path
+    head: str
+
+
+@dataclass(frozen=True)
+class LockfileInputs:
+    runner: Runner
+    root: Path
+    workspace: Path
+    config: Path
+    plan: Path
+    cache: Path
+    resolver: str
+
+
+@dataclass(frozen=True)
+class PreparedLockfile:
+    preview: dict
+    rendered: dict
+    patch: Path
+    report: Path
 
 
 def require(ok: bool, reason: str) -> None:
@@ -160,8 +190,9 @@ def verify_preparation(report: dict, patch: Path) -> str:
     return patch_sha
 
 
-def prepare_lockfile_report(runner: Runner, root: Path, workspace: Path, config: Path,
-                            plan: Path, cache: Path, resolver: str) -> tuple[dict, Path]:
+def prepare_lockfile_report(inputs: LockfileInputs) -> tuple[dict, Path]:
+    runner, root, workspace, config, plan, cache, resolver = (inputs.runner, inputs.root, inputs.workspace,
+                                                               inputs.config, inputs.plan, inputs.cache, inputs.resolver)
     patch = workspace / "candidate.patch"
     status, report = command_json([runner.upkeep, "prepare", "--path", str(root), "--config", str(config),
                                    "--plan", str(plan), "--manifest", "npm-range/package.json",
@@ -183,12 +214,14 @@ def verify_native_preview(status: int, preview: dict, patch_sha: str) -> None:
     require(preview.get("pull_request", {}).get("base") == "main", "native preview base is not main")
 
 
-def prepare_lockfile(runner: Runner, repo: dict, root: Path, workspace: Path) -> tuple[dict, dict, Path, Path]:
+def prepare_lockfile(context: RunContext) -> PreparedLockfile:
+    runner, repo, root, workspace = context.runner, context.repo, context.root, context.workspace
     config = lockfile_config(workspace)
     plan = verified_lockfile_plan(runner, root, workspace, config)
     resolver = resolver_identity()
     cache = seed_npm_cache(workspace)
-    report, patch = prepare_lockfile_report(runner, root, workspace, config, plan, cache, resolver)
+    inputs = LockfileInputs(runner, root, workspace, config, plan, cache, resolver)
+    report, patch = prepare_lockfile_report(inputs)
     patch_sha = verify_preparation(report, patch)
     report_path = workspace / "report.json"
     target = workspace / "target.json"
@@ -200,7 +233,7 @@ def prepare_lockfile(runner: Runner, repo: dict, root: Path, workspace: Path) ->
     delivery = ["--path", str(root), "--target", str(target), "--report", str(report_path), "--patch", str(patch)]
     status, native_preview = command_json([runner.upkeep, "github-preview", *delivery])
     verify_native_preview(status, native_preview, patch_sha)
-    return native_preview, rendered, patch, report_path
+    return PreparedLockfile(native_preview, rendered, patch, report_path)
 
 
 def pr_query(token: str, branch: str) -> dict:
@@ -245,34 +278,32 @@ def verify_app_pr(runner: Runner, preview_data: dict, rendered: dict, patch_sha:
         revoke(token)
 
 
-def publish_lockfile(runner: Runner, repo: dict, preview_data: dict, rendered: dict,
-                     patch: Path, report: Path, approved_patch: str) -> dict:
-    patch_sha = preview_data["patch_sha256"]
-    require(approved_patch == patch_sha, "approved patch digest does not match prepared bytes")
-    target = report.parent / "target.json"
+def publish_lockfile(context: RunContext, prepared: PreparedLockfile) -> dict:
+    runner, repo = context.runner, context.repo
+    patch_sha = prepared.preview["patch_sha256"]
+    require(context.approved_patch == patch_sha, "approved patch digest does not match prepared bytes")
+    target = prepared.report.parent / "target.json"
     write_json(target, target_descriptor(repo, runner.app_id, runner.bot_id))
-    delivery = ["--path", str(report.parent / "checkout"), "--target", str(target),
-                "--report", str(report), "--patch", str(patch)]
+    delivery = ["--path", str(context.root), "--target", str(target),
+                "--report", str(prepared.report), "--patch", str(prepared.patch)]
     first = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
     require(first in {"created", "existing", "reconciled"}, "native App publish was deferred")
     replay = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
     require(replay in {"existing", "reconciled"}, "native App replay did not reuse the same proposal")
-    readback = verify_app_pr(runner, preview_data, rendered, patch_sha)
+    readback = verify_app_pr(runner, prepared.preview, prepared.rendered, patch_sha)
     return {"first": first, "replay": replay, "pull_request": readback}
 
 
-def run_lockfile_case(phase: str, approved_patch: str, runner: Runner, repo: dict,
-                      root: Path, workspace: Path, head: str) -> int:
-    preview_data, rendered, patch, report = prepare_lockfile(runner, repo, root, workspace)
-    patch_sha = preview_data["patch_sha256"]
-    if phase == "preview":
-        output = {"phase": phase, "case": "npm-lockfile", "repository_id": REPO_ID, "base": head,
-                  "image": IMAGE, "patch_sha256": patch_sha, "publication": preview_data["publication"],
-                  "title": rendered["title"]}
+def run_lockfile_case(context: RunContext) -> int:
+    prepared = prepare_lockfile(context)
+    patch_sha = prepared.preview["patch_sha256"]
+    if context.phase == "preview":
+        output = {"phase": context.phase, "case": "npm-lockfile", "repository_id": REPO_ID,
+                  "base": context.head, "image": IMAGE, "patch_sha256": patch_sha,
+                  "publication": prepared.preview["publication"], "title": prepared.rendered["title"]}
     else:
-        result = publish_lockfile(runner, repo, preview_data, rendered, patch, report, approved_patch)
-        output = {"phase": phase, "case": "npm-lockfile", "repository_id": REPO_ID, "base": head,
-                  "image": IMAGE, **result}
+        output = {"phase": context.phase, "case": "npm-lockfile", "repository_id": REPO_ID,
+                  "base": context.head, "image": IMAGE, **publish_lockfile(context, prepared)}
     print(json.dumps(output, sort_keys=True))
     return 0
 
