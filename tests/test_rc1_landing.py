@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-BASE = "47d5dadd6c6498cd99191f402ecc268744caf96f"
+BASE = "5cbab6d942a4381d4847b7472e425fceb5c5b6b7"
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 
 

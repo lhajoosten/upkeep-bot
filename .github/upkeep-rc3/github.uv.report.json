@@ -1,0 +1,56 @@
+{
+  "security": {
+    "scanner_image": "sha256:d2372bdb1ec557773dfacc545544c6a463288087b52f3ac77d7ee0ab9a2501a5",
+    "planning_report_sha256": "90efebc9fe63fa204ab77eb126324d7f86adc67987c67712939df4da30ca4fb9",
+    "before_sha256": "73a07dc43650d81fa602146b727cb20da7431073a63c8cd91a942e4490f8f71b",
+    "after_sha256": "e9cd44ad91dd5743c8659a913c96dfcfe89794bd1ef420a575eea7ec88487320",
+    "checks": [
+      {
+        "package": "idna",
+        "lockfile": "uv.lock",
+        "baseline": "3.6",
+        "target": "3.15",
+        "cleared": [
+          "CVE-2026-45409"
+        ],
+        "remaining": []
+      }
+    ],
+    "unresolved_findings": []
+  },
+  "files": {
+    "pyproject.toml": {
+      "before": "27d60bb1e7cc4c23d9d68f9def847a0e452130d758a5efa14a56d3d085533ba5",
+      "after": "9e9b919fd2d2d38f855d33a09ca8df0299b7b107ee91a770e667a8a9514ee916",
+      "content": "[project]\nname=\"case-idna\"\nversion=\"0.0.1\"\nrequires-python=\">=3.11\"\ndependencies=[\"idna==3.15\"]\n"
+    },
+    "uv.lock": {
+      "before": "b833c2eac7916c029c812c8441ac23805c33468bbd18f17ed32911114d1018be",
+      "after": "55b85eb3f87b0b530b724663610d0f7a8f24c2c3881dff967b3154d995fd1447",
+      "content": "version = 1\nrevision = 5\nrequires-python = \">=3.11\"\n\n[[package]]\nname = \"case-idna\"\nversion = \"0.0.1\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"idna\" },\n]\n\n[package.metadata]\nrequires-dist = [{ name = \"idna\", specifier = \"==3.15\" }]\n\n[[package]]\nname = \"idna\"\nversion = \"3.15\"\nsource = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://files.pythonhosted.org/packages/82/77/7b3966d0b9d1d31a36ddf1746926a11dface89a83409bf1483f0237aa758/idna-3.15.tar.gz\", hash = \"sha256:ca962446ea538f7092a95e057da437618e886f4d349216d2b1e294abfdb65fdc\", size = 199245, upload-time = \"2026-05-12T22:45:57.011Z\" }\nwheels = [\n    { url = \"https://files.pythonhosted.org/packages/d2/23/408243171aa9aaba178d3e2559159c24c1171a641aa83b67bdd3394ead8e/idna-3.15-py3-none-any.whl\", hash = \"sha256:048adeaf8c2d788c40fee287673ccaa74c24ffd8dcf09ffa555a2fbb59f10ac8\", size = 72340, upload-time = \"2026-05-12T22:45:55.733Z\" },\n]\n"
+    }
+  },
+  "schema_version": 1,
+  "base_revision": "6188a853130bf0000b61026caf24b6d83ee784c8",
+  "patch_sha256": "51a7c9cc086705ae0a49166d5dd9d0e24cdd38d5678090404a9bb7c713a88049",
+  "resolver_image": "sha256:93691a80d82f3b979ffc967c95354ed4b1c0bb17d035208d73a648872e7a3b1c",
+  "update_group": null,
+  "updates": [
+    {
+      "declaration": {
+        "manifest": "pyproject.toml",
+        "group": "project",
+        "name": "idna",
+        "ecosystem": "python",
+        "requirement": "idna==3.6",
+        "constraint": "==3.6"
+      },
+      "baseline": "3.6",
+      "target": "3.15",
+      "category": "minor",
+      "release_notes": "https://github.com/kjd/idna/blob/master/HISTORY.md",
+      "lockfile": "uv.lock",
+      "lockfile_only": false
+    }
+  ]
+}

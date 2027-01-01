@@ -22,7 +22,7 @@ jobs:
     # The RC2 change only updates the canary harness. Strict up-to-date squash rules bind its parent.
     if: >-
       (github.event_name == 'push' && github.ref_protected &&
-       github.event.before && github.event.before != '47d5dadd6c6498cd99191f402ecc268744caf96f') ||
+       github.event.before && github.event.before != '5cbab6d942a4381d4847b7472e425fceb5c5b6b7') ||
       (github.event_name == 'workflow_dispatch' &&
        (inputs.retry-pr == '' || (github.ref == 'refs/heads/main' && github.ref_protected)))
     permissions:

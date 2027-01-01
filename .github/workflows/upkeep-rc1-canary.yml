@@ -1,4 +1,4 @@
-name: Upkeep RC2 private draft qualification
+name: Upkeep RC3 private CVE draft qualification
 on:
   workflow_dispatch:
 permissions:
@@ -15,7 +15,7 @@ jobs:
       github.actor_id == '168067651' && github.triggering_actor == 'lhajoosten' &&
       github.run_attempt == '1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -23,12 +23,25 @@ jobs:
           fetch-depth: 2
       - name: Verify the one reviewed landing before exposing the app key
         run: |
-          test "$(git rev-parse HEAD^1)" = "47d5dadd6c6498cd99191f402ecc268744caf96f"
-          echo "e08f1f4bf4f45b18a093d7d28ef2fa352383ac48a591395c2487c4cc48b3354a  scripts/github_rc_canary.py" | sha256sum -c -
+          test "$(git rev-parse HEAD^1)" = "5cbab6d942a4381d4847b7472e425fceb5c5b6b7"
+          echo "3a459d7811e89e1d6027c4a7ae86fae8019f475c6b4ebca6ccfce755dc0ca9cb  scripts/github_rc_canary.py" | sha256sum -c -
           echo "27478d2b14e6dd2d5cc4b7acb67e75e90d5ed4a424059a99d7e340a4fea9d9c0  scripts/github_scheduler.py" | sha256sum -c -
       - name: Fetch only the reviewed Linux amd64 image
         run: docker pull --platform linux/amd64 lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
-      - name: Verify two private drafts and repeat with the same evidence
+      - name: Build the exact public candidate without app credentials
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          sha=505ad91bfe7009f2c3db28847591df9c2c95e15f
+          git init -q --template= "$dir"
+          GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch -q --no-tags --depth=1 https://source.tanstack.com/@lhajoosten/upkeep-bot.git refs/heads/feat/cargo-advisory-rc3
+          test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$sha"
+          git -C "$dir" archive "$sha" | docker build --platform linux/amd64 --iidfile "$dir/image" -
+          id=$(docker create --network none "$(cat "$dir/image")" --version)
+          docker cp "$id:/usr/local/bin/upkeep" /tmp/upkeep-candidate-505ad91
+          docker rm "$id"
+          echo "e307f757a7f8961c225a3c888d493efab9185764ec2b828780d6dce84cf1c15a  /tmp/upkeep-candidate-505ad91" | sha256sum -c -
+      - name: Verify three private drafts and repeat with the same evidence
         env:
           UPKEEP_PRIVATE_KEY: ${{ secrets.UPKEEP_BOT_PRIVATE_KEY }}
         run: exec python3 -I -B scripts/github_rc_canary.py
