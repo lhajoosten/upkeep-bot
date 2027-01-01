@@ -2,8 +2,8 @@
 """Fixed-scope, read-only RC3 previews for the private registry canary."""
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -11,11 +11,12 @@ import tempfile
 import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
-from github_pin_publisher import Runner, command_json, target_descriptor, write_json
-from github_scheduler import SchedulerError, api, checkout, jwt, revoke
+from github_pin_publisher import PublicationFailure, Runner, command_json, target_descriptor, write_json
+from github_scheduler import GitHubRequestError, SchedulerError, api, checkout, jwt, revoke
 
 OWNER = "lhajoosten"
 REPO = "lhajoosten/upkeep-rc3-registry-canary"
@@ -64,6 +65,97 @@ class PreparedLockfile:
     patch: Path
     report: Path
     resolver_input: str
+
+
+SAFE_STAGES = frozenset({
+    "preflight", "app_installation", "mint_scoped_token", "target_base_rules",
+    "preview_preparation", "patch_digest", "native_publish", "native_readback",
+})
+SAFE_CODES = re.compile(r"[a-z][a-z0-9_]{0,63}")
+SAFE_REFUSALS = {
+    "lockfile candidate monitor failed": "lockfile_monitor_refused",
+    "RC3 preparation failed": "rc3_prepare_refused",
+    "approved patch digest does not match prepared bytes": "approved_digest_mismatch",
+    "native App publish was deferred": "app_publish_deferred",
+    "native App replay did not reuse the same proposal": "app_replay_mismatch",
+    "native App PR history is missing or ambiguous": "app_pr_history_ambiguous",
+    "native App PR is not an open draft": "app_pr_state_mismatch",
+    "native PR author is not the Upkeep App": "app_author_mismatch",
+    "native PR head repository mismatch": "app_head_repository_mismatch",
+    "native PR branch differs from preview": "app_branch_mismatch",
+    "native PR base ref is not main": "app_base_ref_mismatch",
+    "native PR base SHA differs from approved baseline": "app_base_sha_mismatch",
+    "native PR title mismatch": "app_title_mismatch",
+    "native PR body mismatch": "app_body_mismatch",
+    "native PR body omits the approved patch digest": "app_digest_missing",
+    "native App PR changed files outside the lockfile-only scope": "app_files_scope_mismatch",
+}
+
+
+class CanaryStageFailure(Exception):
+    """Failure details restricted to fixed stages and sanitized scalar fields."""
+
+    def __init__(self, stage: str, details: dict | None = None):
+        super().__init__("private registry stage failed closed")
+        self.stage = stage
+        self.details = details or {}
+
+
+def safe_code(value: object, fallback: str) -> str:
+    return value if isinstance(value, str) and SAFE_CODES.fullmatch(value) else fallback
+
+
+def safe_type_name(value: object) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", value) else "Exception"
+
+
+def safe_error_type(error: BaseException) -> str:
+    return safe_type_name(type(error).__name__)
+
+
+def safe_detail(key: str, value: object) -> str:
+    if key == "category":
+        return f"category={safe_code(value, 'publication_failure')}"
+    if key == "reason":
+        return f"reason={safe_code(value, 'refusal')}"
+    if key == "error_type":
+        return f"error_type={safe_type_name(value)}"
+    if key == "http_status" and type(value) is int and 100 <= value <= 599:
+        return f"http_status={value}"
+    if key == "exit_code" and type(value) is int and -255 <= value <= 255:
+        return f"exit_code={value}"
+    return ""
+
+
+def safe_failure_message(error: CanaryStageFailure) -> str:
+    stage = error.stage if error.stage in SAFE_STAGES else "preflight"
+    fields = [f"stage={stage}", *(safe_detail(key, value) for key, value in error.details.items())]
+    return "private registry failed closed " + " ".join(field for field in fields if field)
+
+
+def safe_stage_failure(stage: str, error: Exception) -> CanaryStageFailure:
+    if isinstance(error, PublicationFailure):
+        details = {"category": safe_code(getattr(error, "category", None), "publication_failure"),
+                   "error_type": safe_error_type(error)}
+    elif isinstance(error, GitHubRequestError):
+        details = {"error_type": "GitHubRequestError", "http_status": error.status}
+    elif isinstance(error, subprocess.CalledProcessError):
+        details = {"error_type": "CalledProcessError", "exit_code": error.returncode}
+    else:
+        reason = SAFE_REFUSALS.get(str(error))
+        details = {"reason": reason} if reason else {"error_type": safe_error_type(error)}
+    return CanaryStageFailure(stage, details)
+
+
+@contextmanager
+def diagnostic_stage(stage: str):
+    stage = stage if stage in SAFE_STAGES else "preflight"
+    try:
+        yield
+    except CanaryStageFailure:
+        raise
+    except Exception as error:
+        raise safe_stage_failure(stage, error) from None
 
 
 def require(ok: bool, reason: str) -> None:
@@ -144,7 +236,8 @@ def lockfile_config(workspace: Path) -> Path:
 def verified_lockfile_plan(runner: Runner, root: Path, workspace: Path, config: Path) -> Path:
     status, monitor = command_json([runner.upkeep, "monitor", "--path", str(root), "--config", str(config),
                                     "--target", str(REPO_ID), "--minimum-days", "7"])
-    require(status == 0, "lockfile candidate monitor failed")
+    if status != 0:
+        raise CanaryStageFailure("preview_preparation", {"reason": "rc3_exit", "exit_code": status})
     plan_data = monitor.get("plan", {})
     require(plan_data.get("complete") is True, "lockfile candidate plan is incomplete")
     require(plan_data.get("base_revision") == BASE_SHA, "lockfile plan has a different base")
@@ -220,7 +313,8 @@ def prepare_lockfile_report(inputs: LockfileInputs) -> tuple[dict, Path]:
                                    "--group", "dependencies", "--package", "picocolors", "--target", "1.1.1",
                                    "--resolver-image", resolver, "--resolver-cache", str(cache),
                                    "--delivery-report", "--output", str(patch)])
-    require(status == 0, "RC3 preparation failed")
+    if status != 0:
+        raise CanaryStageFailure("preview_preparation", {"reason": "rc3_exit", "exit_code": status})
     require(report.get("resolver_image") == resolver, "RC3 resolver input differs from local image identity")
     verify_preparation(report, patch)
     report_path = workspace / "report.json"
@@ -229,7 +323,8 @@ def prepare_lockfile_report(inputs: LockfileInputs) -> tuple[dict, Path]:
 
 
 def verify_native_preview(status: int, preview: dict, patch_sha: str) -> None:
-    require(status == 0, "native GitHub preview command failed")
+    if status != 0:
+        raise CanaryStageFailure("preview_preparation", {"reason": "rc3_exit", "exit_code": status})
     require(preview.get("publication") == "eligible" and preview.get("expected_base") == BASE_SHA,
             "native GitHub preview rejected the baseline")
     require(preview.get("patch_sha256") == patch_sha, "native preview patch digest mismatch")
@@ -303,21 +398,25 @@ def verify_app_pr(runner: Runner, preview_data: dict, rendered: dict, patch_sha:
 def publish_lockfile(context: RunContext, prepared: PreparedLockfile) -> dict:
     runner, repo = context.runner, context.repo
     patch_sha = prepared.preview["patch_sha256"]
-    require(context.approved_patch == patch_sha, "approved patch digest does not match prepared bytes")
+    with diagnostic_stage("patch_digest"):
+        require(context.approved_patch == patch_sha, "approved patch digest does not match prepared bytes")
     target = prepared.report.parent / "target.json"
     write_json(target, target_descriptor(repo, runner.app_id, runner.bot_id))
     delivery = ["--path", str(context.root), "--target", str(target),
                 "--report", str(prepared.report), "--patch", str(prepared.patch)]
-    first = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
-    require(first in {"created", "existing", "reconciled"}, "native App publish was deferred")
-    replay = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
-    require(replay in {"existing", "reconciled"}, "native App replay did not reuse the same proposal")
-    readback = verify_app_pr(runner, prepared.preview, prepared.rendered, patch_sha)
+    with diagnostic_stage("native_publish"):
+        first = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
+        require(first in {"created", "existing", "reconciled"}, "native App publish was deferred")
+        replay = runner.invoke_publication(repo, [runner.upkeep, "github-publish", *delivery])
+        require(replay in {"existing", "reconciled"}, "native App replay did not reuse the same proposal")
+    with diagnostic_stage("native_readback"):
+        readback = verify_app_pr(runner, prepared.preview, prepared.rendered, patch_sha)
     return {"first": first, "replay": replay, "pull_request": readback}
 
 
 def run_lockfile_case(context: RunContext) -> int:
-    prepared = prepare_lockfile(context)
+    with diagnostic_stage("preview_preparation"):
+        prepared = prepare_lockfile(context)
     patch_sha = prepared.preview["patch_sha256"]
     if context.phase == "preview":
         output = {"phase": context.phase, "case": "npm-lockfile", "repository_id": REPO_ID,
@@ -367,33 +466,38 @@ def run() -> int:
     phase = os.environ.get("UPKEEP_REGISTRY_PHASE", "preview")
     approved_patch = os.environ.get("UPKEEP_APPROVED_PATCH_SHA256", "")
     cli = os.environ.get("UPKEEP_BINARY", "")
-    require(phase in {"preview", "publish"}, "unsupported phase")
-    require(case in CASES, "unsupported fixed canary case")
-    require(phase == "preview" or case == "npm-lockfile", "publish is limited to lockfile-only case")
-    if phase == "publish":
-        require(re.fullmatch(r"[0-9a-f]{64}", approved_patch) is not None,
-                "publish phase requires exact approved patch SHA-256")
-    runner = load_runner(cli)
-    token = runner.token(REPO_ID, {"contents": "read"})
+    with diagnostic_stage("target_base_rules"):
+        require(phase in {"preview", "publish"}, "unsupported phase")
+        require(case in CASES, "unsupported fixed canary case")
+        require(phase == "preview" or case == "npm-lockfile", "publish is limited to lockfile-only case")
+        if phase == "publish":
+            require(re.fullmatch(r"[0-9a-f]{64}", approved_patch) is not None,
+                    "publish phase requires exact approved patch SHA-256")
+    with diagnostic_stage("app_installation"):
+        runner = load_runner(cli)
+    with diagnostic_stage("mint_scoped_token"):
+        token = runner.token(REPO_ID, {"contents": "read"})
     try:
-        repo = api(f"/repositories/{REPO_ID}", token)
-        require(repo.get("id") == REPO_ID and repo.get("full_name") == REPO and repo.get("private") is True,
-                "unexpected private canary")
-        require(repo.get("default_branch") == "main" and not repo.get("archived"),
-                "unexpected canary default branch state")
-        head = api(f"/repos/{REPO}/git/ref/heads/main", token).get("object", {}).get("sha", "")
-        require(head == BASE_SHA, "canary main differs from the reviewed fixed baseline")
-        with tempfile.TemporaryDirectory(prefix="upkeep-registry-preview-") as temp:
-            workspace = Path(temp)
-            root = workspace / "checkout"
-            checkout(repo, token, root, head)
-            verify_manifest(root, case)
-            if case == "npm-lockfile":
-                context = RunContext(phase, approved_patch, runner, repo, root, workspace, head)
-                return run_lockfile_case(context)
-            return run_other_case(phase, case, cli, root)
+        with diagnostic_stage("target_base_rules"):
+            repo = api(f"/repositories/{REPO_ID}", token)
+            require(repo.get("id") == REPO_ID and repo.get("full_name") == REPO and repo.get("private") is True,
+                    "unexpected private canary")
+            require(repo.get("default_branch") == "main" and not repo.get("archived"),
+                    "unexpected canary default branch state")
+            head = api(f"/repos/{REPO}/git/ref/heads/main", token).get("object", {}).get("sha", "")
+            require(head == BASE_SHA, "canary main differs from the reviewed fixed baseline")
+            with tempfile.TemporaryDirectory(prefix="upkeep-registry-preview-") as temp:
+                workspace = Path(temp)
+                root = workspace / "checkout"
+                checkout(repo, token, root, head)
+                verify_manifest(root, case)
+                if case == "npm-lockfile":
+                    context = RunContext(phase, approved_patch, runner, repo, root, workspace, head)
+                    return run_lockfile_case(context)
+                return run_other_case(phase, case, cli, root)
     finally:
-        revoke(token)
+        with diagnostic_stage("mint_scoped_token"):
+            revoke(token)
 
 
 def self_test() -> None:
@@ -435,6 +539,10 @@ if __name__ == "__main__":
             self_test()
         else:
             raise SystemExit(run())
-    except (SchedulerError, OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
-        print("private registry preview failed closed")
+    except CanaryStageFailure as error:
+        print(safe_failure_message(error), file=sys.stderr)
+        raise SystemExit(1)
+    except Exception as error:
+        safe = CanaryStageFailure("preflight", {"error_type": safe_error_type(error)})
+        print(safe_failure_message(safe), file=sys.stderr)
         raise SystemExit(1)
