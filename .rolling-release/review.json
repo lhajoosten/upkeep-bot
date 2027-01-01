@@ -4,96 +4,60 @@
   "publishImage": false,
   "repository": "lhajoosten/upkeep-bot",
   "branch": "main",
-  "baseline": "f2febe048cc844b026265b7c07ade5c3e6b8bef7",
-  "source": "13c3d0173716f2609046a04b30e7f1b232d94f61",
-  "previousVersion": "0.11.0",
+  "baseline": "45716fe99f65855855c4c4562049062d1b7be476",
+  "source": "aba29eff2077bbe6e5ca2f9bafd62f9f218717b2",
+  "previousVersion": "0.12.0",
   "changes": [
     {
-      "number": 259,
-      "title": "chore(deps): Update regex from 1.13.1 to 1.13.2",
-      "author": "up-keep-bot[bot]",
-      "requiredAction": null
-    },
-    {
-      "number": 260,
-      "title": "ci(quality): enforce lint and configure dependency maintenance",
+      "number": 280,
+      "title": "ci(upkeep): qualify the pinned RC on one private GitHub canary",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 261,
-      "title": "feat(workflows): publish atomic reusable workflow pin groups",
+      "number": 281,
+      "title": "ci(canary): pin the private qualification workflow to Upkeep RC2",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 263,
-      "title": "refactor(quality): resolve strict lint gate violations",
+      "number": 282,
+      "title": "ci(canary): verify three private advisory drafts with the pinned RC3 executable",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 268,
-      "title": "feat(pnpm): maintain compatible version-range groups",
+      "number": 283,
+      "title": "ci(canary): qualify private Upkeep refresh",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 269,
-      "title": "feat(github): synchronize receipt-bound proposal branches",
+      "number": 284,
+      "title": "test(canary): add digest-gated RC3 registry publish harness",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 270,
-      "title": "feat(python): publish recurring dependency groups",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 272,
-      "title": "fix(github): wait for synchronization readback",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 275,
-      "title": "fix(github): skip archived installed consumers",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 276,
-      "title": "fix(pnpm): disable skill linking during preparation",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 277,
-      "title": "chore(deps): Update serde-saphyr from 2.1.1 to 2.2.0",
-      "author": "up-keep-bot[bot]",
-      "requiredAction": null
-    },
-    {
-      "number": 278,
-      "title": "fix(npm): handle larger public registry packuments",
+      "number": 285,
+      "title": "fix(canary): verify hosted Docker resolver metadata",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.12.0",
+  "version": "0.12.1",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "f77b87c6eade1336823c96fa332d76415abd061107b78b7fbc7eae39eb7f655b"
+      "sha256": "0bbdd922eb83cf187fb5dd17a16cd4916dbf38e111f677a52bd395a7351e8f0a"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "fff705a871d5dfa639c8ee165186b5a38d40682bfd8630cbf46ce919a67b75e2"
+      "sha256": "6bfa6a45cbdbe4b2ea685e770718d3644935c93359b38e4e863b3d4000dfa0c6"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "0f394b7333e706a88612ddb58d4c91dc1e015f87cb2a82ae59fb2ed3a1195385"
+      "sha256": "bafd857fbcc61e03034dbde89e8ba0bab2b92f19d512c7728d23c6de56ab1ef1"
     }
   ]
 }
