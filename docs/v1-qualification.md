@@ -1,10 +1,24 @@
 # V1 qualification record
 
-**Keep dependency publication off by default.** The 1.0.0-rc.2 candidate is for isolated testing only. The stable V1 prerequisites below still apply. The candidate includes [independent Source app identity verification](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/318).
+**Keep dependency publication off by default.** The 1.0.0-rc.3 candidate is for isolated testing only. The stable V1 prerequisites below still apply. The candidate includes [independent Source app identity verification](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/318).
 
-### RC2 acceptance
+### RC3 security updates
 
-RC1 retained an edited Azure title but incorrectly accepted the draft on replay. For RC2, verify that a reviewer change to the title or description stops replay and active verification with exit 5. Check the original branch heads and PR text after refusal. Run the same checks with the original text restored. Use the exact candidate digest and keep the earlier RC1 results separate.
+RC3 created a draft for each of three security fixes on each private test repository. Source used the local CLI with an app installation. [GitHub Actions](https://github.com/lhajoosten/upkeep-bot/actions/runs/53069822664) and Azure Pipelines used protected bot identities. Replaying all nine proposals returned the original drafts. No dependency PR was merged.
+
+| Registry | Frozen update | Finding in the preparation receipt | Also cleared on rescan |
+| --- | --- | --- | --- |
+| npm | Transitive `lodash` 4.17.23 → 4.18.1 | CVE-2026-2950 | CVE-2026-4800 |
+| PyPI | `idna` 3.6 → 3.15 via uv | CVE-2026-45409 | CVE-2024-3651 |
+| crates.io | Direct `regex` 1.5.4 → 1.5.5 | CVE-2022-24713 | — |
+
+The local preparation step used seeded resolvers and offline Trivy 0.76.2 scans before and after each patch. Each provider received the same patch bytes for a given update. The hosted workflows rebuilt the [reviewed source](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/325) and checked the executable SHA-256 against the Linux amd64 release build before using credentials. The published image contains the same executable. The scanner and resolvers run separately.
+
+These checks cover creation and reuse. Source requires the default branch and lacks atomic same-PR refresh. Refresh on GitHub and Azure still needs separate ownership and concurrency checks.
+
+### Earlier RC2 checks
+
+RC1 retained an edited Azure title but incorrectly accepted the draft on replay. The RC2 Azure canary rejected mismatched expected titles and verified the original npm and uv drafts. It also created and replayed a pnpm catalog update and a Cargo pin. Source reused an npm draft and refused a moved uv head. GitHub reused both drafts.
 
 ### Historical pre-RC baseline
 
@@ -12,12 +26,14 @@ The tested Linux code was `93a1e461509fdb0f52c850ab3c93e67b9b48baf9` on the stac
 
 ## Consumer rehearsal
 
-1. Start with the [manual scan integrations](../README.md#copy-a-report-only-integration). Their pinned 0.13.1 image was inspected locally. Both YAML shell steps and the Kubernetes image arguments returned the same 286-byte JSON for `tests/fixtures/inventory/uv`. The Source consumer ran locally with the extracted executable. Tampering failed before scan and local trust failed before manual monitoring. The Azure monitor and artifact handoff replay passed using the local digest and Debian yq's default JSON output. No cloud job or cluster deployment is implied.
+1. Start with the [manual scan integrations](../README.md#copy-a-report-only-integration). The RC3 quickstart, both YAML shell steps, Kubernetes container arguments and local Source scan returned equivalent JSON on the same npm and uv fixture. The Source plan parsed locally. These example checks used no hosted runner or cluster.
 2. On the candidate run `bash scripts/verify-local.sh` and the [README offline plan](../README.md#try-a-complete-plan-offline) with `target/release/upkeep` and `--format json`. The old and new binaries selected widget 1.2.4 with matching plan SHA-256 `56999ffcefa4ad0eadae524cf74047beee9af4deaaed45232f6d8b24d9cdc806`. The scheduler and CLI must move together for workspace selection. Keep existing configuration and schema versions. Review partial diagnostics, new evidence failures and installation allowlists before opting in.
 3. Pause schedules and writers before migration. Save immutable reports, patches, target configuration, review IDs, refs, approval records, pending GitHub intents, Azure v3 ledger and Source claims. Reconcile against live history before allowing another operation. Rehearse missing, malformed, changed and repeated receipts with the CLI and loopback suite. Never clear uncertain ownership or re-create an orphaned branch.
 4. To roll back, remove publication authorization first. Restore the previous pinned scheduler and binary together in report-only mode. Replay the same catalog and compare results. Keep new-format records for manual reconciliation if the older reader cannot account for them. Never migrate the retired Source pilot flag to draft approval. A live rollback with pending writes remains untested.
 
 ## Provider evidence and release gates
+
+The table records the pre-RC baseline. The RC3 checks above cover a subset of these release gates.
 
 | Provider | Local evidence | Missing or unsupported |
 | --- | --- | --- |
@@ -25,7 +41,7 @@ The tested Linux code was `93a1e461509fdb0f52c850ab3c93e67b9b48baf9` on the stac
 | GitHub | [App and state](github-delivery.md), exact repository and filtered pages, candidate-specific refs, pending intent recovery and reviewed-tree sync in local fixtures. | No live app permissions, concurrency, completed merge or check evidence. Non-force ref updates enforce fast-forward only. Changed candidates require an explicit recovery decision. |
 | Azure | [Federated operator path](azure-delivery.md), conditional ref results, iteration checks, receipt refresh, stale slots, capacity and coordination loopbacks. | No live service connection or hosted pipeline. Provider consistency, denied grants and same-ID refresh need current real proof. |
 
-For **each** forge independently, obtain separate owner authorization on a disposable target. Record the exact CLI, workflow revision, run and attempt, repository identity, protected base, resolver, plan/report/patch hashes, request counts, PR ID, before and after refs, latest checks and a redacted evidence URL. Require report-only zero writes, approved npm and uv patches with frozen verification, one bot draft, no-write replay, contested-writer recovery, changed base, safe same-ID refresh, denial, human edits and terminal readback from existing history. Never merge as part of qualification. Treat unavailable primitives as scope decisions. Do not infer a green check from an observed draft. These live rows are open for all three providers.
+For **each** forge independently, obtain separate owner authorization on a disposable target. Record the exact CLI, workflow revision, run and attempt, repository identity, protected base, resolver, plan/report/patch hashes, request counts, PR ID, before and after refs, latest checks and a redacted evidence URL. Require report-only zero writes, approved npm and uv patches with frozen verification, one bot draft, no-write replay, contested-writer recovery, changed base, safe same-ID refresh, denial, human edits and terminal readback from existing history. Never merge as part of qualification. Treat unavailable primitives as scope decisions. Do not infer a green check from an observed draft. Track each remaining gate separately.
 
 ## Local workload evidence
 

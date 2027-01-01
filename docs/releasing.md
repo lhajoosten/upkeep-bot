@@ -4,17 +4,17 @@
 
 The [Source caller](../.source/workflows/rolling-release.ts) and [module lock](../.source/src.lock) pin Rolling Release v1.3.3 at `708f7d540a9614c2ec0f301c0422f4cb074b310d`. [Check the release and Docker Hub image](container-evidence.md) independently. Do not publish stable V1 until the [qualification requirements](v1-qualification.md) are met, Rolling Release V2 is released and separately adopted and the major policy is explicitly approved.
 
-## Private qualification with v1.0.0-rc.2
+## Private qualification with v1.0.0-rc.3
 
 Only the reviewed merge into `v1/integration` is eligible for this prerelease.
 Verify its parents and tree, run `bash scripts/verify-local.sh`, and check all
 workspace versions and the packaged executable. The normal caller requires
 protected main. Leave it and the last stable review record unchanged.
 
-Use only a fresh `v1.0.0-rc.2` tag at that landing and mark the Source release
+Use only a fresh `v1.0.0-rc.3` tag at that landing and mark the Source release
 as a prerelease. Protect the exact Docker Hub tag against overwrites before
 publishing. Verify the pulled Linux amd64 digest, revision, version, notices
-and locked dependencies with `bash scripts/check-container.sh IMAGE 1.0.0-rc.2`.
+and locked dependencies with `bash scripts/check-container.sh IMAGE 1.0.0-rc.3`.
 Do not update production pins, aliases or the stable release. Record live
 provider outcomes separately from local rehearsals.
 

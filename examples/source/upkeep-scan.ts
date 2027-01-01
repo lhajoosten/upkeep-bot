@@ -1,7 +1,7 @@
 import { defineWorkflow, pullRequest } from '@tanstack-source/ci'
 
 // Extract the pinned amd64 CLI once as described in docs/source-delivery.md.
-const digest = '495f49c8ffe8d78e250e01b598e3a534166ee4ed3f77af159db470559fe221b8'
+const digest = 'e307f757a7f8961c225a3c888d493efab9185764ec2b828780d6dce84cf1c15a'
 
 export default defineWorkflow('upkeep-scan', {
   on: [pullRequest({ branches: ['main'] })],

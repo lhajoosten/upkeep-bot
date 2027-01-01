@@ -10,12 +10,12 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 
 ## Try the Linux amd64 release candidate
 
-[Upkeep v1.0.0-rc.2](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.2) comes from `c831c3cf609e65fafdb15a52d11e2be9e0996a7c`. [v0.13.1](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v0.13.1) remains stable. Keep your stable pin unless you intend to test RC2.
+[Upkeep v1.0.0-rc.3](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.3) comes from `8254f26e951a22e09f1ca6b90a378b349770e086`. [v0.13.1](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v0.13.1) remains stable. Keep your stable pin unless you intend to test RC3.
 
-Run from a checkout with npm or Python declarations. Expect `upkeep 1.0.0-rc.2` followed by a JSON report.
+Run from a checkout with npm or Python declarations. Expect `upkeep 1.0.0-rc.3` followed by a JSON report.
 
 ```sh
-image=lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
+image=lhajoosten/upkeep-bot@sha256:75b330f5b79cb0de8f2762cb7d1b0902aa3d80074481af44bd4616084b48b25e
 docker pull "$image"
 docker run --rm --network none "$image" --version
 docker run --rm --network none --read-only --cap-drop ALL \
@@ -26,11 +26,11 @@ docker run --rm --network none --read-only --cap-drop ALL \
 
 ## Copy a report-only integration
 
-These inactive RC2 examples use `lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f` or its verified executable. They run `upkeep scan --format json` without provider credentials. Expect npm and Python declarations and diagnostics. Exit 4 signals partial coverage. Scan output cannot authorize updates.
+These inactive RC3 examples use `lhajoosten/upkeep-bot@sha256:75b330f5b79cb0de8f2762cb7d1b0902aa3d80074481af44bd4616084b48b25e` or its verified executable. They run `upkeep scan --format json` without provider credentials. Expect npm and Python declarations and diagnostics. Exit 4 signals partial coverage. Scan output cannot authorize updates.
 
 | File and destination | Required inputs and minimum access | Optional settings |
 | --- | --- | --- |
-| [Source PR scan](examples/source/upkeep-scan.ts) → `.source/workflows/` | Stage `.source/tools/upkeep` at SHA-256 `495f49c8ffe8d78e250e01b598e3a534166ee4ed3f77af159db470559fe221b8` using the [setup instructions](docs/source-delivery.md#source-ci-examples). Native checkout only. | Adjust the base branch filter. No registry egress or cache. |
+| [Source PR scan](examples/source/upkeep-scan.ts) → `.source/workflows/` | Stage `.source/tools/upkeep` at SHA-256 `e307f757a7f8961c225a3c888d493efab9185764ec2b828780d6dce84cf1c15a` using the [setup instructions](docs/source-delivery.md#source-ci-examples). Native checkout only. | Adjust the base branch filter. No registry egress or cache. |
 | [Source manual monitor](examples/source/upkeep-plan.ts) → `.source/workflows/` | Same binary. Set the repository constant and protected default ref. Source supplies `TSS_REPO`, event, trust, ref and head. `upkeep monitor --target "$TSS_REPO"` sends public names to npm and PyPI. | Install only for approved public metadata. Retains the report for three days. |
 | [GitHub Actions](examples/integrations/github-actions.yml) → `.github/workflows/` | Manual dispatch on Ubuntu. Checkout uses the job's automatic token with `contents: read` and discards it before Docker. | No Actions variables or user secrets. |
 | [Azure Pipelines](examples/integrations/azure-pipelines.yml) → select as pipeline YAML | Manual run on Ubuntu. Project build identity needs repository Read. Azure supplies `Build.SourcesDirectory`. | No service connection, variable group or PAT. |
@@ -76,10 +76,10 @@ Keep publication separate from preview. Review the provider-specific permissions
 
 ## Scan your repository with Docker
 
-Run from the checkout root. The example pins RC2. Include the `sha256:` prefix when selecting another reviewed digest.
+Run from the checkout root. The example pins RC3. Include the `sha256:` prefix when selecting another reviewed digest.
 
 ```sh
-UPKEEP_DIGEST=sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
+UPKEEP_DIGEST=sha256:75b330f5b79cb0de8f2762cb7d1b0902aa3d80074481af44bd4616084b48b25e
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
   "docker.io/lhajoosten/upkeep-bot@${UPKEEP_DIGEST:?set a verified sha256 digest}" scan --format json
@@ -98,7 +98,7 @@ Install [rustup](https://rustup.rs/), Git and a native linker such as Ubuntu's `
 ```sh
 git clone https://source.tanstack.com/@lhajoosten/upkeep-bot.git
 cd upkeep-bot
-git checkout --detach c831c3cf609e65fafdb15a52d11e2be9e0996a7c
+git checkout --detach 8254f26e951a22e09f1ca6b90a378b349770e086
 cargo install --locked --path crates/upkeep-cli
 upkeep --version
 ```
@@ -157,19 +157,21 @@ For public npm updates, use [collect-releases](docs/pr-context.md#match-public-n
 
 For optional AI assistance, [add a Foundry review question](docs/pr-context.md#optional-foundry-review-question) to an individual draft. Default rendering stays offline.
 
-## RC2 coverage and limits
+## RC3 coverage and limits
 
-Use the RC2 executable above for the V1 commands below. See the [qualification notes](docs/v1-qualification.md) for the earlier integration baseline.
+Use the RC3 executable above for the V1 commands below. See the [qualification notes](docs/v1-qualification.md) for the earlier integration baseline.
 
 | Public registry | Manager and lock | Prepared examples |
 | --- | --- | --- |
 | npm registry | npm with `package-lock.json`, pnpm with `pnpm-lock.yaml` | npm ranges, groups and explicit majors. pnpm direct declarations, ranges, groups and default or named catalogs. |
 | PyPI | uv with `uv.lock` | Minor updates, ranges and groups. |
-| crates.io | Cargo with `Cargo.lock` | Pins and ranges. |
+| crates.io | Cargo with `Cargo.lock` | Pins, ranges and [direct advisory fixes](docs/cargo.md#direct-cargo-advisory-preparation-in-the-rc3-candidate). |
 
 These examples cover prepared reports and patches in offline preview. Preparation requires a separately pinned resolver and seeded inputs. The scan image alone cannot regenerate locks.
 
-Private canaries demonstrated npm and uv drafts on Source, GitHub and Azure Repos with RC1. RC2 on GitHub verified each existing draft twice with identical receipts. Live RC2 Source replay reused the npm draft and refused a moved uv head. Source requires the default branch and does not support same-PR refresh. GitHub and Azure refresh need independently protected ownership evidence. Replay alone cannot qualify refresh. Treat additional registry paths and the Azure edited-title fix as pending live qualification.
+RC3 created a draft for each of three security fixes on each private test repository. Source used the local CLI with an app installation. [GitHub Actions](https://github.com/lhajoosten/upkeep-bot/actions/runs/53069822664) and Azure Pipelines used protected bot identities. Replaying all nine proposals returned the original drafts. No dependency PR was merged.
+
+See the [tested fixes and evidence](docs/v1-qualification.md#rc3-security-updates). These checks cover creation and reuse. Source requires the default branch and lacks atomic same-PR refresh. Refresh on GitHub and Azure still needs separate ownership and concurrency checks.
 
 ### Cross-manager coverage
 
