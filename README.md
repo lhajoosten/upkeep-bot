@@ -16,25 +16,29 @@ For **stable v0.13.1** on Linux amd64, use the reviewed image below. The rest of
 docker pull lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
 ```
 
-To evaluate [v1.0.0-rc.3](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.3), run this offline scan from a checkout containing npm or Python declarations.
+To evaluate [v1.0.0-rc.4](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.4), run this offline scan from a checkout containing npm or Python declarations.
 
 ```sh
-image=lhajoosten/upkeep-bot@sha256:75b330f5b79cb0de8f2762cb7d1b0902aa3d80074481af44bd4616084b48b25e
+image=lhajoosten/upkeep-bot@sha256:c43d850927128732189b84c3cf00dff59fd1d6f049e2d4f13504d031ea2db576
 docker pull "$image"
 docker run --rm --network none "$image" --version
 docker run --rm --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" "$image" scan --format json
 ```
 
-Use the [RC3 setup and permissions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/README.md#copy-a-report-only-integration) and matching inactive examples for [Source](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/source/upkeep-scan.ts), [GitHub Actions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/integrations/github-actions.yml), [Azure Pipelines](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/integrations/azure-pipelines.yml) and [Kubernetes](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/integrations/kubernetes-job.yml). A scan needs no provider secret. Preparing a lockfile patch requires separate pinned tools and seeded inputs.
+Use the [RC4 setup and permissions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/23be5d9a576e551757d3b4a69944f610c2ff6f3e/README.md#copy-a-report-only-integration) and matching inactive examples for [Source](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/23be5d9a576e551757d3b4a69944f610c2ff6f3e/examples/source/upkeep-scan.ts), [GitHub Actions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/23be5d9a576e551757d3b4a69944f610c2ff6f3e/examples/integrations/github-actions.yml), [Azure Pipelines](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/23be5d9a576e551757d3b4a69944f610c2ff6f3e/examples/integrations/azure-pipelines.yml) and [Kubernetes](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/23be5d9a576e551757d3b4a69944f610c2ff6f3e/examples/integrations/kubernetes-job.yml). A scan needs no provider secret. Preparing a lockfile patch requires separate pinned tools and seeded inputs.
+
+### RC4 draft delivery
+
+The [RC4 candidate](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/23be5d9a576e551757d3b4a69944f610c2ff6f3e/docs/v1-qualification.md#rc4-delivery-checks) recovered an interrupted Azure refresh and replayed it on the same draft. Source verified an explicitly bound installation for a private npm-major draft. Source still lacks atomic same-PR refresh. GitHub verified [same-PR refresh](https://github.com/lhajoosten/upkeep-bot/actions/runs/53164995314) and [lockfile-only replay](https://github.com/lhajoosten/upkeep-bot/actions/runs/53185152203) on RC3.
+
+The [GitHub prerelease](https://github.com/lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.4) mirrors the Source release. Expect `upkeep 1.0.0-rc.4` from the image above.
 
 ### Routine dependency qualification (RC2)
 
 - Source reused an npm draft and refused a moved uv head. Same-PR refresh is unsupported.
 - [GitHub Actions](https://github.com/lhajoosten/upkeep-bot/actions/runs/53062088177) verified repeat delivery of existing npm and uv drafts without duplicates.
 - Azure Pipelines verified npm and uv drafts, rejected changed expected titles, and created and replayed pnpm catalog and Cargo pin drafts. These routine cases were verified on RC2; the RC3 security cases below were tested separately.
-
-Same-PR refresh on GitHub and Azure remains unqualified. These routine dependency updates are separate from vulnerability remediation.
 
 ### RC3 security qualification
 
