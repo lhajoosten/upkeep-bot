@@ -63,6 +63,7 @@ class PreparedLockfile:
     rendered: dict
     patch: Path
     report: Path
+    resolver_input: str
 
 
 def require(ok: bool, reason: str) -> None:
@@ -162,7 +163,8 @@ def verified_lockfile_plan(runner: Runner, root: Path, workspace: Path, config: 
 
 def validate_resolver_metadata(local: dict, manifest: dict) -> str:
     manifest_digest = NODE_IMAGE.split("@", 1)[1]
-    require(local.get("Id") == manifest_digest, "local resolver image ID differs from the pinned platform manifest")
+    require(local.get("Id") in {manifest_digest, NODE_CONFIG_ID},
+            "local resolver image ID matches neither pinned manifest nor verified config digest")
     require(local.get("Os") == "linux" and local.get("Architecture") == "amd64",
             "resolver image platform is not linux/amd64")
     require(NODE_IMAGE in local.get("RepoDigests", []), "local resolver RepoDigest differs from the pinned manifest")
@@ -219,6 +221,7 @@ def prepare_lockfile_report(inputs: LockfileInputs) -> tuple[dict, Path]:
                                    "--resolver-image", resolver, "--resolver-cache", str(cache),
                                    "--delivery-report", "--output", str(patch)])
     require(status == 0, "RC3 preparation failed")
+    require(report.get("resolver_image") == resolver, "RC3 resolver input differs from local image identity")
     verify_preparation(report, patch)
     report_path = workspace / "report.json"
     write_json(report_path, report)
@@ -252,7 +255,7 @@ def prepare_lockfile(context: RunContext) -> PreparedLockfile:
     delivery = ["--path", str(root), "--target", str(target), "--report", str(report_path), "--patch", str(patch)]
     status, native_preview = command_json([runner.upkeep, "github-preview", *delivery])
     verify_native_preview(status, native_preview, patch_sha)
-    return PreparedLockfile(native_preview, rendered, patch, report_path)
+    return PreparedLockfile(native_preview, rendered, patch, report_path, resolver)
 
 
 def pr_query(token: str, branch: str) -> dict:
@@ -319,6 +322,8 @@ def run_lockfile_case(context: RunContext) -> int:
     if context.phase == "preview":
         output = {"phase": context.phase, "case": "npm-lockfile", "repository_id": REPO_ID,
                   "base": context.head, "image": IMAGE, "patch_sha256": patch_sha,
+                  "resolver_manifest": NODE_IMAGE, "resolver_input": prepared.resolver_input,
+                  "resolver_config_digest": NODE_CONFIG_ID,
                   "publication": prepared.preview["publication"], "title": prepared.rendered["title"]}
     else:
         output = {"phase": context.phase, "case": "npm-lockfile", "repository_id": REPO_ID,
@@ -396,9 +401,12 @@ def self_test() -> None:
              "RepoDigests": [NODE_IMAGE]}
     manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json",
                 "config": {"digest": NODE_CONFIG_ID}}
-    require(validate_resolver_metadata(local, manifest) == local["Id"], "resolver metadata positive control failed")
+    require(validate_resolver_metadata(local, manifest) == local["Id"], "resolver manifest-ID positive control failed")
+    config_id_local = {**local, "Id": NODE_CONFIG_ID}
+    require(validate_resolver_metadata(config_id_local, manifest) == NODE_CONFIG_ID,
+            "resolver config-ID positive control failed")
     for invalid_local, invalid_manifest in [
-        ({**local, "Id": NODE_CONFIG_ID}, manifest),
+        ({**local, "Id": "sha256:" + "0" * 64}, manifest),
         (local, {**manifest, "config": {"digest": "sha256:" + "0" * 64}}),
     ]:
         try:
