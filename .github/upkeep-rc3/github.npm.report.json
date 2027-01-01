@@ -1,0 +1,55 @@
+{
+  "security": {
+    "scanner_image": "sha256:d2372bdb1ec557773dfacc545544c6a463288087b52f3ac77d7ee0ab9a2501a5",
+    "planning_report_sha256": "78f5221c345ba42910835bb2ce373f9b7c66513eabca99864e5190dee14a1cc3",
+    "before_sha256": "6904e2a85209b118805490f46b6ba870747f052e3812994bab2993e16b83051b",
+    "after_sha256": "3b0cbeb677a88b3ea7916f4d7d02e0b1927a9df40d64c3f87408ef4b0ed5f7e8",
+    "checks": [
+      {
+        "package": "lodash",
+        "lockfile": "package-lock.json",
+        "baseline": "4.17.23",
+        "target": "4.18.1",
+        "cleared": [
+          "CVE-2026-2950"
+        ],
+        "remaining": []
+      }
+    ],
+    "unresolved_findings": []
+  },
+  "files": {
+    "package-lock.json": {
+      "before": "893015c1756d451e2eae33182502d388d48b2defb3a1a947ec1806ab4c7298c4",
+      "after": "5d7d4f00d9852b8c295b81fb450737515de5f138554d4f1f20c919ecacf6fa92",
+      "content": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"version\": \"1.0.0\",\n      \"dependencies\": {\n        \"lodash-deep\": \"2.0.0\"\n      }\n    },\n    \"node_modules/lodash\": {\n      \"version\": \"4.18.1\",\n      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.18.1.tgz\",\n      \"integrity\": \"sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==\",\n      \"license\": \"MIT\"\n    },\n    \"node_modules/lodash-deep\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/lodash-deep/-/lodash-deep-2.0.0.tgz\",\n      \"integrity\": \"sha512-+Yxj+pYo4tc9+n52qyIF7lySncvCYXRBF0jE0jkRxORpnvEHm6eO/DeUvZlH9zSCCUg4HQY+mzqZqhXmMyLuPw==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"lodash\": \">=3.7.0\"\n      },\n      \"engines\": {\n        \"node\": \">=0.8.0\",\n        \"npm\": \">=1.2.10\"\n      }\n    }\n  }\n}\n"
+    },
+    "package.json": {
+      "before": "7a994b276ab538f28336966eb1751751206da6ba4e4c3b09670b83af225a7b43",
+      "after": "7a994b276ab538f28336966eb1751751206da6ba4e4c3b09670b83af225a7b43"
+    }
+  },
+  "schema_version": 1,
+  "base_revision": "9de72dcc9104195acb077909448e6cb5e3e22544",
+  "patch_sha256": "979bb813797f649fba6edb188513316354fb903a24972691a95b0c556285b076",
+  "resolver_image": "sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214",
+  "update_group": null,
+  "updates": [
+    {
+      "declaration": {
+        "manifest": "package.json",
+        "group": "transitive:lodash-deep",
+        "name": "lodash",
+        "ecosystem": "npm",
+        "requirement": ">=3.7.0",
+        "constraint": ">=3.7.0"
+      },
+      "baseline": "4.17.23",
+      "target": "4.18.1",
+      "category": "minor",
+      "release_notes": null,
+      "lockfile": "package-lock.json",
+      "lockfile_only": true
+    }
+  ]
+}

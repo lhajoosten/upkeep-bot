@@ -89,39 +89,39 @@ class Canary(unittest.TestCase):
         review = dict(id=7, head=head, source=proposal["head"])
         pr = dict(state="open", draft=True, title="t", body="b", user=dict(id=rc.BOT, type="Bot"),
                   head=dict(sha=head, ref=proposal["head"], repo=dict(id=rc.REPO)),
-                  base=dict(sha=rc.BASE, ref="main", repo=dict(id=rc.REPO)))
+                  base=dict(sha=rc.BASES["npm"], ref=rc.branch("npm"), repo=dict(id=rc.REPO)))
         receipt = dict(pull_request=7, review=review)
 
         def api(path):
             if path == "/pulls/7":
                 return current
-            return {"object": {"sha": rc.BASE if path.endswith("/main") else head}}
+            return {"object": {"sha": rc.BASES["npm"] if path.endswith(rc.branch("npm")) else head}}
 
         current = pr
-        rc.readback(api, proposal, receipt)
+        rc.readback(api, proposal, receipt, "npm")
         for edit in (dict(draft=False), dict(user=dict(id=1)), dict(body="changed"),
                      dict(base=dict(pr["base"], sha="a" * 40)), dict(head=dict(pr["head"], ref="manual"))):
             current = dict(pr, **edit)
             with self.assertRaises(ValueError):
-                rc.readback(api, proposal, receipt)
+                rc.readback(api, proposal, receipt, "npm")
 
-    def test_both_previews_before_creation_and_exact_replay(self):
+    def test_all_previews_before_creation_and_exact_replay(self):
         calls = []
         repo = {"full_name": "example/test"}
 
         def invoke(root, group, token=None):
             calls.append((group, bool(token)))
             if not token:
-                return dict(expected_base=rc.BASE, patch_sha256=rc.EVIDENCE[group][1],
-                            pull_request=dict(draft=True, base="main", head=group))
+                return dict(expected_base=rc.BASES[group], patch_sha256=rc.EVIDENCE[group][1],
+                            pull_request=dict(draft=True, base=rc.branch(group), head=group))
             return dict(observation=dict(review={"source": group},
                                          outcome="created" if calls.count((group, True)) == 1 else "existing"))
 
-        with patch.object(rc.gh, "api", return_value={"object": {"sha": rc.BASE}}), \
-                patch.object(rc.gh, "checkout"), patch.object(rc, "execute", return_value=rc.BASE.encode()), \
+        with patch.object(rc.gh, "api", side_effect=[{"object": {"sha": h}} for h in [rc.BASE, *rc.BASES.values()]]), \
+                patch.object(rc.gh, "checkout"), patch.object(rc, "execute", side_effect=[h.encode() for h in rc.BASES.values()]), \
                 patch.object(rc, "readback") as check, patch.object(rc, "invoke", side_effect=invoke), \
                 rc.tempfile.TemporaryDirectory() as root, patch("builtins.print"):
             rc.exercise(rc.Path(root), repo, "fixture")
-            self.assertEqual(check.call_count, 4)
-            self.assertEqual(calls, [("npm", False), ("uv", False), ("npm", True),
-                                     ("npm", True), ("uv", True), ("uv", True)])
+            self.assertEqual(check.call_count, 6)
+            self.assertEqual(calls, [("npm", False), ("uv", False), ("cargo", False), ("npm", True),
+                                     ("npm", True), ("uv", True), ("uv", True), ("cargo", True), ("cargo", True)])

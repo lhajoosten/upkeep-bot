@@ -1,0 +1,54 @@
+{
+  "security": {
+    "scanner_image": "sha256:d2372bdb1ec557773dfacc545544c6a463288087b52f3ac77d7ee0ab9a2501a5",
+    "planning_report_sha256": "6c377590e8592ca834ffa1069dd36bb6368edddd838db21d222e257f7f5293ef",
+    "before_sha256": "ade8e9154f79bac08b2e13333b3b36743d02981940f6c56a666a958bf4f49ef5",
+    "after_sha256": "c67401bd1e35b1244ffbd2e665c97b75e937eaf7d306a0e20a3e53dbeabe3258",
+    "checks": [
+      {
+        "package": "regex",
+        "lockfile": "Cargo.lock",
+        "baseline": "1.5.4",
+        "target": "1.5.5",
+        "cleared": [
+          "CVE-2022-24713"
+        ],
+        "remaining": []
+      }
+    ],
+    "unresolved_findings": []
+  },
+  "files": {
+    "Cargo.lock": {
+      "before": "d13f1847cab9bdbcc14e1c0790b7c02f112d92d5cda4116f4e9491179f5f2e18",
+      "after": "34f4128127c618f3f2484f5e06f426345713dbf37751da706a0905af31b79dd3"
+    },
+    "Cargo.toml": {
+      "before": "c00e725faa16297e781d40e1f57b3f3f616f77b1025432dc34080ad695a14a7b",
+      "after": "802c9e01a4300553375b586767048c68a754cf62dffaacdb63442b348fe5d726"
+    }
+  },
+  "schema_version": 1,
+  "base_revision": "cb25c36a3960e7dd650cce88350f0951a740b8d0",
+  "patch_sha256": "fcc903f63b122fa72a9e5c689956b6c770e4507e33560addbd8b00d534ef8bbf",
+  "resolver_image": "sha256:bba277538a60da8b5f6c96dd08f441b97d6db4f0e8e2209ea9a0cba02517ae26",
+  "update_group": null,
+  "updates": [
+    {
+      "declaration": {
+        "manifest": "Cargo.toml",
+        "group": "dependencies/regex",
+        "name": "regex",
+        "ecosystem": "cargo",
+        "requirement": "=1.5.4",
+        "constraint": "=1.5.4"
+      },
+      "baseline": "1.5.4",
+      "target": "1.5.5",
+      "category": "patch",
+      "release_notes": null,
+      "lockfile": "Cargo.lock",
+      "lockfile_only": false
+    }
+  ]
+}
