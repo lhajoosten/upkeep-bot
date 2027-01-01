@@ -389,7 +389,8 @@ def run() -> int:
             checkout(repo, token, root, head)
             verify_manifest(root, case)
             if case == "npm-lockfile":
-                return run_lockfile_case(phase, approved_patch, runner, repo, root, workspace, head)
+                context = RunContext(phase, approved_patch, runner, repo, root, workspace, head)
+                return run_lockfile_case(context)
             return run_other_case(phase, case, cli, root)
     finally:
         revoke(token)
