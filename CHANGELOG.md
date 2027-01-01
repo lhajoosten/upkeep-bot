@@ -2,6 +2,24 @@
 
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
+## v0.12.1
+
+### 🐛 Fixes
+
+- verify hosted Docker resolver metadata ([#285](https://github.com/lhajoosten/upkeep-bot/pull/285)) by [@lhajoosten](https://github.com/lhajoosten)
+- pass run context to lockfile preview ([#287](https://github.com/lhajoosten/upkeep-bot/pull/287)) by [@lhajoosten](https://github.com/lhajoosten)
+- report safe publish failure stages ([#288](https://github.com/lhajoosten/upkeep-bot/pull/288)) by [@lhajoosten](https://github.com/lhajoosten)
+
+### 🔧 Internal maintenance
+
+- qualify the pinned RC on one private GitHub canary ([#280](https://github.com/lhajoosten/upkeep-bot/pull/280)) by [@lhajoosten](https://github.com/lhajoosten)
+- pin the private qualification workflow to Upkeep RC2 ([#281](https://github.com/lhajoosten/upkeep-bot/pull/281)) by [@lhajoosten](https://github.com/lhajoosten)
+- verify three private advisory drafts with the pinned RC3 executable ([#282](https://github.com/lhajoosten/upkeep-bot/pull/282)) by [@lhajoosten](https://github.com/lhajoosten)
+- qualify private Upkeep refresh ([#283](https://github.com/lhajoosten/upkeep-bot/pull/283)) by [@lhajoosten](https://github.com/lhajoosten)
+- add digest-gated RC3 registry publish harness ([#284](https://github.com/lhajoosten/upkeep-bot/pull/284)) by [@lhajoosten](https://github.com/lhajoosten)
+
+[Full changelog v0.12.0...v0.12.1](https://github.com/lhajoosten/upkeep-bot/compare/v0.12.0...v0.12.1)
+
 ## v0.12.0
 
 ### ✨ Features
