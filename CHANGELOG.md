@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.0-rc.4
+
+This prerelease is for private qualification. Keep stable consumers on their reviewed pins.
+
+- Azure Repos now rechecks the exact promoted head during merge evaluation and verifies the complete draft description on the PR detail response. Recovery and replay preserve the existing PR.
+- Source draft publication can use an existing account-wide installation only with explicit target and runner opt-in. The app, owner, repository and installation must match. Atomic same-PR refresh remains unsupported.
+
 ## v1.0.0-rc.3
 
 - [Cargo advisory preparation](docs/cargo.md#direct-cargo-advisory-preparation-in-the-rc3-candidate) can select a direct crates.io patch from a complete Trivy report. The offline resolver must preserve the dependency graph and the follow-up scan must clear the findings.

@@ -40,14 +40,21 @@ impl GrantProfile {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum RepositoryScope {
+    Picked(Vec<String>),
+    All(String),
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InstallationGrant {
     token: String,
     expires_at: Expiration,
     actions: Vec<String>,
-    // Source returns a list for picked repositories and "all" for account-wide scope.
-    repos: Vec<String>,
-    // Only the protected operator can supply this target and selection.
+    repos: RepositoryScope,
+    #[serde(skip)]
+    bound_repository: String,
     #[serde(skip)]
     binding: Option<PickedBinding>,
 }
@@ -65,24 +72,37 @@ enum Expiration {
 }
 
 impl InstallationGrant {
-    fn matches_scope(&self, repository: &str, profile: GrantProfile) -> bool {
-        match &self.binding {
-            None => self.repos == [repository],
-            Some(binding) => {
-                matches!(profile, GrantProfile::DisposablePilot)
-                    && binding.target == repository
-                    && picked::matches(&self.repos, repository, &binding.approved)
-            }
-        }
-    }
-
     fn verify(
         &self,
-        repository: &str,
+        target: &Target,
         profile: GrantProfile,
+        allow_all_repos: bool,
         now: jiff::Timestamp,
     ) -> Result<(), Failure> {
         let expected = profile.actions();
+        let scope_matches = match (&self.binding, &self.repos) {
+            (None, RepositoryScope::Picked(repos)) => repos.as_slice() == [target.full_name()],
+            (None, RepositoryScope::All(value)) => {
+                value == "all" && target.allow_all_repos && allow_all_repos
+            }
+            (Some(binding), RepositoryScope::Picked(repos)) => {
+                matches!(profile, GrantProfile::DisposablePilot)
+                    && binding.target == target.full_name()
+                    && picked::matches(repos, &binding.target, &binding.approved)
+            }
+            (Some(_), RepositoryScope::All(_)) => false,
+        };
+        let surface_extra = matches!(profile, GrantProfile::Draft)
+            && self.actions.len() == expected.len() + 1
+            && self.actions.iter().any(|action| action == "surfaces:write");
+        let actions_match = (self.actions.len() == expected.len() || surface_extra)
+            && expected
+                .iter()
+                .all(|action| self.actions.iter().any(|grant| grant == action))
+            && self.actions.iter().all(|action| {
+                expected.contains(&action.as_str())
+                    || (matches!(profile, GrantProfile::Draft) && action == "surfaces:write")
+            });
         let expiry = match &self.expires_at {
             Expiration::Milliseconds(value) => jiff::Timestamp::from_millisecond(*value)
                 .map_err(|_| error("invalid installation token expiration"))?,
@@ -91,16 +111,13 @@ impl InstallationGrant {
                 .map_err(|_| error("invalid installation token expiration"))?,
         };
         let remaining = expiry.as_millisecond() - now.as_millisecond();
-        if !self.matches_scope(repository, profile)
-            || self.actions.len() != expected.len()
-            || !expected
-                .iter()
-                .all(|action| self.actions.iter().any(|grant| grant == action))
+        if !scope_matches
+            || !actions_match
             || !credential(&self.token)
             || !(1..=3_600_000).contains(&remaining)
         {
             return Err(error(
-                "installation token is expired or differs from the required picked grant profile",
+                "installation token is expired or differs from the required allowlisted grant profile",
             ));
         }
         Ok(())
@@ -132,6 +149,16 @@ impl Repository {
         {
             return Err(error(
                 "repository identity, default branch or access differs from target",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_private(&self, target: &Target) -> Result<(), Failure> {
+        self.verify(target)?;
+        if self.visibility.as_deref() != Some("private") {
+            return Err(error(
+                "publication requires an independently verified private repository",
             ));
         }
         Ok(())
@@ -235,39 +262,38 @@ impl<'a> Remote<'a> {
         profile: GrantProfile,
         proposal: &Proposal<'_>,
     ) -> Result<Observation, Failure> {
-        let grant = self.grant(
-            &target.installation_id,
-            secret,
-            &target.full_name(),
-            profile,
-        )?;
+        let grant = self.grant(target, secret, profile, all_repos_authorized(target))?;
         self.observe(&grant, target, proposal)
     }
 
     fn grant(
         &self,
-        installation: &str,
+        target: &Target,
         app_secret: &str,
-        repository: &str,
         profile: GrantProfile,
+        allow_all_repos: bool,
     ) -> Result<InstallationGrant, Failure> {
         let response = self
             .agent
-            .post(format!("{}/app/installs/{installation}/token", self.origin))
+            .post(format!(
+                "{}/app/installs/{}/token",
+                self.origin, target.installation_id
+            ))
             .header("Authorization", bearer(app_secret)?)
             .send(&[][..]);
         let mut grant: InstallationGrant = decode(response, "installation token exchange")?;
+        grant.bound_repository = target.full_name();
         if matches!(profile, GrantProfile::DisposablePilot)
             && let Some(value) = std::env::var_os("UPKEEP_SOURCE_PICKED_REPOSITORIES")
         {
             grant.binding = Some(PickedBinding {
-                target: repository.to_owned(),
+                target: target.full_name(),
                 approved: value
                     .into_string()
                     .map_err(|_| error("invalid picked list"))?,
             });
         }
-        grant.verify(repository, profile, jiff::Timestamp::now())?;
+        grant.verify(target, profile, allow_all_repos, jiff::Timestamp::now())?;
         Ok(grant)
     }
 
@@ -276,12 +302,7 @@ impl<'a> Remote<'a> {
         grant: &InstallationGrant,
         operation: RepositoryRead<'_>,
     ) -> Result<T, Failure> {
-        let repository = match (&grant.binding, grant.repos.as_slice()) {
-            (Some(binding), _) => &binding.target,
-            (None, [only]) => only,
-            _ => return Err(error("inspection requires exactly one bound repository")),
-        };
-        let base = format!("{}/repos/{repository}", self.origin);
+        let base = format!("{}/repos/{}", self.origin, grant.bound_repository);
         let request = match operation {
             RepositoryRead::Metadata => self.agent.get(base),
             RepositoryRead::Rules => self.agent.get(format!("{base}/ci/rules")),
@@ -472,10 +493,42 @@ pub(super) fn inspect(
     Remote::new(SOURCE).inspect_installation(target, &secret, profile, proposal)
 }
 
+fn all_repos_authorized(target: &Target) -> bool {
+    runner_binding_matches(
+        target,
+        std::env::var("UPKEEP_SOURCE_ALLOW_ALL_REPOS").is_ok_and(|v| v == "true"),
+        &std::env::var("UPKEEP_SOURCE_APP_SLUG").unwrap_or_default(),
+        &std::env::var("UPKEEP_SOURCE_OWNER").unwrap_or_default(),
+        &std::env::var("UPKEEP_SOURCE_REPOSITORY").unwrap_or_default(),
+        &std::env::var("UPKEEP_SOURCE_REPOSITORY_ID").unwrap_or_default(),
+        &std::env::var("UPKEEP_SOURCE_INSTALLATION_ID").unwrap_or_default(),
+    )
+}
+
+fn runner_binding_matches(
+    target: &Target,
+    allow_all: bool,
+    app: &str,
+    owner: &str,
+    repository: &str,
+    repository_id: &str,
+    installation_id: &str,
+) -> bool {
+    target.allow_all_repos
+        && allow_all
+        && app == target.app_slug
+        && owner == target.owner
+        && repository == target.repository
+        && repository_id == target.repository_id
+        && installation_id == target.installation_id
+}
+
 fn authorized_secret(target: &Target) -> Result<String, Failure> {
     let app =
         std::env::var_os("UPKEEP_SOURCE_APP_SLUG").unwrap_or_else(|| super::DEFAULT_APP.into());
     if app != target.app_slug.as_str()
+        || !std::env::var("UPKEEP_SOURCE_OWNER").is_ok_and(|value| value == target.owner)
+        || !std::env::var("UPKEEP_SOURCE_REPOSITORY").is_ok_and(|value| value == target.repository)
         || !std::env::var("UPKEEP_SOURCE_REPOSITORY_ID")
             .is_ok_and(|value| value == target.repository_id)
         || !std::env::var("UPKEEP_SOURCE_INSTALLATION_ID")

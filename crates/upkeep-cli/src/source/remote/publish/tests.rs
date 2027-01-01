@@ -67,8 +67,9 @@ fn fixture() -> (tempfile::TempDir, Git, Target, String) {
 fn grant() -> InstallationGrant {
     InstallationGrant {
         token: "fixture".into(),
+        bound_repository: super::super::tests::REPO.into(),
         binding: None,
-        repos: vec![super::super::tests::REPO.into()],
+        repos: RepositoryScope::Picked(vec![super::super::tests::REPO.into()]),
         actions: DRAFT_ACTIONS.iter().map(|value| (*value).into()).collect(),
         expires_at: Expiration::Milliseconds(jiff::Timestamp::now().as_millisecond() + 300_000),
     }
@@ -283,12 +284,22 @@ fn scope_and_check_evidence_are_exact() {
     let now = jiff::Timestamp::now();
     assert!(
         token
-            .verify(super::super::tests::REPO, GrantProfile::Draft, now)
+            .verify(
+                &crate::source::tests::target(),
+                GrantProfile::Draft,
+                false,
+                now
+            )
             .is_ok()
     );
     let rejected = |t: &InstallationGrant| {
-        t.verify(super::super::tests::REPO, GrantProfile::Draft, now)
-            .is_err()
+        t.verify(
+            &crate::source::tests::target(),
+            GrantProfile::Draft,
+            false,
+            now,
+        )
+        .is_err()
     };
     let mut other = grant();
     other.actions[0] = other.actions[1].clone();
@@ -297,7 +308,10 @@ fn scope_and_check_evidence_are_exact() {
     other.actions.pop();
     assert!(rejected(&other));
     let mut other = grant();
-    other.repos.push("example/other".into());
+    other.repos = RepositoryScope::Picked(vec![
+        super::super::tests::REPO.into(),
+        "example/other".into(),
+    ]);
     assert!(rejected(&other));
     let mut other = grant();
     other.expires_at = Expiration::Milliseconds(now.as_millisecond());
@@ -305,7 +319,23 @@ fn scope_and_check_evidence_are_exact() {
     token.actions.push("surfaces:write".into());
     assert!(
         token
-            .verify(super::super::tests::REPO, GrantProfile::Draft, now)
+            .verify(
+                &crate::source::tests::target(),
+                GrantProfile::Draft,
+                false,
+                now
+            )
+            .is_ok()
+    );
+    token.actions.push("contents:admin".into());
+    assert!(
+        token
+            .verify(
+                &crate::source::tests::target(),
+                GrantProfile::Draft,
+                false,
+                now
+            )
             .is_err()
     );
     let mut snapshot = CheckSnapshot {

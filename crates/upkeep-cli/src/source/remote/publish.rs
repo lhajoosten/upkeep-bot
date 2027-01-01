@@ -62,21 +62,15 @@ fn preflight<'a>(
             "publication unsupported without independent draft approval",
         ));
     }
-    let repository = target.full_name();
     let secret = authorized_secret(target)?;
     let grant = remote.grant(
-        &target.installation_id,
+        target,
         &secret,
-        &repository,
         GrantProfile::Draft,
+        all_repos_authorized(target),
     )?;
     let metadata: Repository = remote.get(&grant, RepositoryRead::Metadata)?;
-    metadata.verify(target)?;
-    if metadata.visibility.as_deref() != Some("private") {
-        return Err(error(
-            "publication requires an independently verified private repository",
-        ));
-    }
+    metadata.verify_private(target)?;
     Ok(grant)
 }
 
@@ -133,8 +127,9 @@ struct Delivery<'a> {
 impl Delivery<'_> {
     fn protected(&self) -> Result<(), Failure> {
         self.grant.verify(
-            &self.target.full_name(),
+            self.target,
             GrantProfile::Draft,
+            all_repos_authorized(self.target),
             jiff::Timestamp::now(),
         )?;
         let rules: Vec<Rule> = self.remote.get(self.grant, RepositoryRead::Rules)?;

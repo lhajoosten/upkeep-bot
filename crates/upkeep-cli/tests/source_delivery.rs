@@ -144,6 +144,8 @@ mod patch {
                 .arg(evidence.path().join("patch"))
                 .arg("--target")
                 .arg(&path)
+                .env("UPKEEP_SOURCE_OWNER", "lhajoosten")
+                .env("UPKEEP_SOURCE_REPOSITORY", "consumer")
                 .env("UPKEEP_SOURCE_REPOSITORY_ID", "repo_123")
                 .env("UPKEEP_SOURCE_INSTALLATION_ID", "install_456")
                 .env_remove("UPKEEP_SOURCE_APP_SECRET")
