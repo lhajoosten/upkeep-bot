@@ -8,11 +8,32 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 
 [Release workflow](https://source.tanstack.com/@lhajoosten/rolling-release/blob/708f7d540a9614c2ec0f301c0422f4cb074b310d/docs/source-self-consumer.md) | [Docker Hub versions](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) | [Source releases](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases)
 
-For Linux amd64, choose a published version from Docker Hub and match it to the Source release.
+## Stable or release candidate
+
+For **stable v0.13.1** on Linux amd64, use the reviewed image below. The rest of this page describes the stable release.
 
 ```sh
-docker pull lhajoosten/upkeep-bot:v0.13.0
+docker pull lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
 ```
+
+To evaluate [v1.0.0-rc.2](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.2), run this offline scan from a checkout containing npm or Python declarations.
+
+```sh
+image=lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
+docker pull "$image"
+docker run --rm --network none --read-only --cap-drop ALL \
+  --mount "type=bind,src=$PWD,dst=/workspace,readonly" "$image" scan --format json
+```
+
+Use the [RC2 setup and permissions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/README.md#copy-a-report-only-integration) and matching inactive examples for [Source](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/source/upkeep-scan.ts), [GitHub Actions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/integrations/github-actions.yml), [Azure Pipelines](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/integrations/azure-pipelines.yml) and [Kubernetes](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/integrations/kubernetes-job.yml). A scan needs no provider secret. Preparing a lockfile patch requires separate pinned tools and seeded inputs.
+
+### RC2 canary results
+
+- Source reused an npm draft and refused a moved uv head. Same-PR refresh is unsupported.
+- [GitHub Actions](https://github.com/lhajoosten/upkeep-bot/actions/runs/53062088177) verified repeat delivery of existing npm and uv drafts without duplicates.
+- Azure Pipelines verified npm and uv drafts, rejected changed expected titles, and created and replayed pnpm catalog and Cargo pin drafts. These live checks supersede the pending Azure results in the pinned setup guide.
+
+Same-PR refresh on GitHub and Azure remains unqualified. These dependency updates do not establish CVE remediation.
 
 [Architecture diagram](docs/architecture-diagram.md).
 
