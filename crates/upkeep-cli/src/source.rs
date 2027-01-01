@@ -36,6 +36,8 @@ struct Target {
     repository: String,
     repository_id: String,
     installation_id: String,
+    #[serde(default)]
+    allow_all_repos: bool,
     #[serde(default = "default_app", skip_serializing_if = "legacy_app")]
     app_slug: String,
     branch: String,
@@ -327,6 +329,7 @@ mod tests {
             repository: "consumer".into(),
             repository_id: "repo_123".into(),
             installation_id: "install_456".into(),
+            allow_all_repos: false,
             app_slug: default_app(),
             branch: "main".into(),
             base_revision: "a".repeat(40),
