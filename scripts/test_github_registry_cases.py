@@ -73,7 +73,7 @@ class RegistryDiagnosticTests(unittest.TestCase):
         self.assertNotIn("manifest.json", line)
         self.assertNotIn("secret-value", line)
 
-        error = registry.CanaryStageFailure("native_publish", category="token=secret-value")
+        error = registry.CanaryStageFailure("native_publish", {"category": "token=secret-value"})
         self.assertEqual(registry.safe_failure_message(error),
                          "private registry failed closed stage=native_publish category=publication_failure")
         self.assertNotIn("secret-value", registry.safe_failure_message(error))
@@ -125,7 +125,7 @@ class RegistryDiagnosticTests(unittest.TestCase):
         self.assertEqual(len(runner.calls), 2)
 
     def test_unknown_stage_is_reduced_to_preflight(self):
-        error = registry.CanaryStageFailure("private-repo-name", error_type="Exception")
+        error = registry.CanaryStageFailure("private-repo-name", {"error_type": "Exception"})
         self.assertEqual(registry.safe_failure_message(error),
                          "private registry failed closed stage=preflight error_type=Exception")
 

@@ -95,16 +95,10 @@ SAFE_REFUSALS = {
 class CanaryStageFailure(Exception):
     """Failure details restricted to fixed stages and sanitized scalar fields."""
 
-    def __init__(self, stage: str, *, category: str | None = None, reason: str | None = None,
-                 error_type: str | None = None, http_status: int | None = None,
-                 exit_code: int | None = None):
+    def __init__(self, stage: str, details: dict | None = None):
         super().__init__("private registry stage failed closed")
         self.stage = stage
-        self.category = category
-        self.reason = reason
-        self.error_type = error_type
-        self.http_status = http_status
-        self.exit_code = exit_code
+        self.details = details or {}
 
 
 def safe_code(value: object, fallback: str) -> str:
@@ -119,20 +113,38 @@ def safe_error_type(error: BaseException) -> str:
     return safe_type_name(type(error).__name__)
 
 
+def safe_detail(key: str, value: object) -> str:
+    if key == "category":
+        return f"category={safe_code(value, 'publication_failure')}"
+    if key == "reason":
+        return f"reason={safe_code(value, 'refusal')}"
+    if key == "error_type":
+        return f"error_type={safe_type_name(value)}"
+    if key == "http_status" and type(value) is int and 100 <= value <= 599:
+        return f"http_status={value}"
+    if key == "exit_code" and type(value) is int and -255 <= value <= 255:
+        return f"exit_code={value}"
+    return ""
+
+
 def safe_failure_message(error: CanaryStageFailure) -> str:
     stage = error.stage if error.stage in SAFE_STAGES else "preflight"
-    fields = [f"stage={stage}"]
-    if error.category is not None:
-        fields.append(f"category={safe_code(error.category, 'publication_failure')}")
-    if error.reason is not None:
-        fields.append(f"reason={safe_code(error.reason, 'refusal')}")
-    if error.error_type is not None:
-        fields.append(f"error_type={safe_type_name(error.error_type)}")
-    if type(error.http_status) is int and 100 <= error.http_status <= 599:
-        fields.append(f"http_status={error.http_status}")
-    if type(error.exit_code) is int and -255 <= error.exit_code <= 255:
-        fields.append(f"exit_code={error.exit_code}")
-    return "private registry failed closed " + " ".join(fields)
+    fields = [f"stage={stage}", *(safe_detail(key, value) for key, value in error.details.items())]
+    return "private registry failed closed " + " ".join(field for field in fields if field)
+
+
+def safe_stage_failure(stage: str, error: Exception) -> CanaryStageFailure:
+    if isinstance(error, PublicationFailure):
+        details = {"category": safe_code(getattr(error, "category", None), "publication_failure"),
+                   "error_type": safe_error_type(error)}
+    elif isinstance(error, GitHubRequestError):
+        details = {"error_type": "GitHubRequestError", "http_status": error.status}
+    elif isinstance(error, subprocess.CalledProcessError):
+        details = {"error_type": "CalledProcessError", "exit_code": error.returncode}
+    else:
+        reason = SAFE_REFUSALS.get(str(error))
+        details = {"reason": reason} if reason else {"error_type": safe_error_type(error)}
+    return CanaryStageFailure(stage, details)
 
 
 @contextmanager
@@ -142,20 +154,8 @@ def diagnostic_stage(stage: str):
         yield
     except CanaryStageFailure:
         raise
-    except PublicationFailure as error:
-        category = safe_code(getattr(error, "category", None), "publication_failure")
-        raise CanaryStageFailure(stage, category=category, error_type=safe_error_type(error)) from None
-    except GitHubRequestError as error:
-        status = error.status if type(error.status) is int and 100 <= error.status <= 599 else None
-        raise CanaryStageFailure(stage, error_type="GitHubRequestError", http_status=status) from None
-    except subprocess.CalledProcessError as error:
-        code = error.returncode if type(error.returncode) is int and -255 <= error.returncode <= 255 else None
-        raise CanaryStageFailure(stage, error_type="CalledProcessError", exit_code=code) from None
     except Exception as error:
-        reason = SAFE_REFUSALS.get(str(error))
-        if reason is not None:
-            raise CanaryStageFailure(stage, reason=reason) from None
-        raise CanaryStageFailure(stage, error_type=safe_error_type(error)) from None
+        raise safe_stage_failure(stage, error) from None
 
 
 def require(ok: bool, reason: str) -> None:
@@ -237,7 +237,7 @@ def verified_lockfile_plan(runner: Runner, root: Path, workspace: Path, config: 
     status, monitor = command_json([runner.upkeep, "monitor", "--path", str(root), "--config", str(config),
                                     "--target", str(REPO_ID), "--minimum-days", "7"])
     if status != 0:
-        raise CanaryStageFailure("preview_preparation", reason="rc3_exit", exit_code=status)
+        raise CanaryStageFailure("preview_preparation", {"reason": "rc3_exit", "exit_code": status})
     plan_data = monitor.get("plan", {})
     require(plan_data.get("complete") is True, "lockfile candidate plan is incomplete")
     require(plan_data.get("base_revision") == BASE_SHA, "lockfile plan has a different base")
@@ -314,7 +314,7 @@ def prepare_lockfile_report(inputs: LockfileInputs) -> tuple[dict, Path]:
                                    "--resolver-image", resolver, "--resolver-cache", str(cache),
                                    "--delivery-report", "--output", str(patch)])
     if status != 0:
-        raise CanaryStageFailure("preview_preparation", reason="rc3_exit", exit_code=status)
+        raise CanaryStageFailure("preview_preparation", {"reason": "rc3_exit", "exit_code": status})
     require(report.get("resolver_image") == resolver, "RC3 resolver input differs from local image identity")
     verify_preparation(report, patch)
     report_path = workspace / "report.json"
@@ -324,7 +324,7 @@ def prepare_lockfile_report(inputs: LockfileInputs) -> tuple[dict, Path]:
 
 def verify_native_preview(status: int, preview: dict, patch_sha: str) -> None:
     if status != 0:
-        raise CanaryStageFailure("preview_preparation", reason="rc3_exit", exit_code=status)
+        raise CanaryStageFailure("preview_preparation", {"reason": "rc3_exit", "exit_code": status})
     require(preview.get("publication") == "eligible" and preview.get("expected_base") == BASE_SHA,
             "native GitHub preview rejected the baseline")
     require(preview.get("patch_sha256") == patch_sha, "native preview patch digest mismatch")
@@ -543,6 +543,6 @@ if __name__ == "__main__":
         print(safe_failure_message(error), file=sys.stderr)
         raise SystemExit(1)
     except Exception as error:
-        safe = CanaryStageFailure("preflight", error_type=safe_error_type(error))
+        safe = CanaryStageFailure("preflight", {"error_type": safe_error_type(error)})
         print(safe_failure_message(safe), file=sys.stderr)
         raise SystemExit(1)
