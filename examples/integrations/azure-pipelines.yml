@@ -9,7 +9,7 @@ steps:
       docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
         --security-opt no-new-privileges \
         --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-        lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667 scan --format json
+        lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f scan --format json
     displayName: Scan npm and Python declarations
     workingDirectory: $(Build.SourcesDirectory)
     timeoutInMinutes: 5

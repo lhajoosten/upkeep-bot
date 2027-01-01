@@ -17,7 +17,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: upkeep
-          image: lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
+          image: lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
           workingDir: /workspace
           args: [scan, --format, json]
           securityContext:

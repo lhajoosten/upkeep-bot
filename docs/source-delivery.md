@@ -66,12 +66,12 @@ Retain the entire publication JSON. Pass `--prior-publication FILE` to both prev
 Copy [scan](../examples/source/upkeep-scan.ts) and optionally [manual monitor](../examples/source/upkeep-plan.ts) to `.source/workflows/`. Set the exact full repository name in the monitor and review the protected main branch and public package-name egress. Both jobs use the built-in Linux runner. No cache, Docker, secrets, write permissions or package hooks are needed on the runner. In a trusted setup checkout stage the reviewed binary once alongside its redistribution notices. The scratch image itself has no shell.
 
 ```sh
-image=lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
+image=lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
 mkdir -p .source/tools
 id=$(docker create --platform linux/amd64 "$image" --version)
 docker cp "$id:/usr/local/bin/upkeep" .source/tools/upkeep
 docker rm "$id"
-echo '37ca0b698202d98755c0af7ec9891b27faead91eef2497b94756ac8218a36626  .source/tools/upkeep' | sha256sum -c -
+echo '495f49c8ffe8d78e250e01b598e3a534166ee4ed3f77af159db470559fe221b8  .source/tools/upkeep' | sha256sum -c -
 ```
 
 Include the checked executable in the reviewed consumer commit. Run `src ci sync`, `src ci plan` and `src ci run upkeep-scan scan --no-forge-cache`. A missing or mismatched blob fails before execution. The PR job emits the Git revision, npm and Python declarations and diagnostics. Inspect diagnostics for partial results. Manual monitoring requires protected main and emits a three-day report artifact. Neither job prepares a patch or authenticates an app.

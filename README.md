@@ -8,21 +8,29 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 
 [Release workflow](https://source.tanstack.com/@lhajoosten/rolling-release/blob/708f7d540a9614c2ec0f301c0422f4cb074b310d/docs/source-self-consumer.md) | [Docker Hub versions](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) | [Source releases](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases)
 
-For Linux amd64, choose a published version from Docker Hub and match it to the Source release.
+## Try the Linux amd64 release candidate
+
+[Upkeep v1.0.0-rc.2](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.2) comes from `c831c3cf609e65fafdb15a52d11e2be9e0996a7c`. [v0.13.1](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v0.13.1) remains stable. Keep your stable pin unless you intend to test RC2.
+
+Run from a checkout with npm or Python declarations. Expect `upkeep 1.0.0-rc.2` followed by a JSON report.
 
 ```sh
-docker pull lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
+image=lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
+docker pull "$image"
+docker run --rm --network none "$image" --version
+docker run --rm --network none --read-only --cap-drop ALL \
+  --mount "type=bind,src=$PWD,dst=/workspace,readonly" "$image" scan --format json
 ```
 
 [Architecture diagram](docs/architecture-diagram.md).
 
 ## Copy a report-only integration
 
-Start with the [v0.13.1 Source release](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v0.13.1), commit `5eaa559a92c183413b69efe33e92bfe8fb8b9809`. The Linux amd64 scan examples use `lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667` or its verified executable. They run `upkeep scan --format json` without provider credentials. Expect npm and Python declarations and diagnostics. Exit 4 signals partial coverage. Scan output cannot authorize updates.
+These inactive RC2 examples use `lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f` or its verified executable. They run `upkeep scan --format json` without provider credentials. Expect npm and Python declarations and diagnostics. Exit 4 signals partial coverage. Scan output cannot authorize updates.
 
 | File and destination | Required inputs and minimum access | Optional settings |
 | --- | --- | --- |
-| [Source PR scan](examples/source/upkeep-scan.ts) → `.source/workflows/` | Stage `.source/tools/upkeep` at SHA-256 `37ca0b698202d98755c0af7ec9891b27faead91eef2497b94756ac8218a36626` using the [setup instructions](docs/source-delivery.md#source-ci-examples). Native checkout only. | Adjust the base branch filter. No registry egress or cache. |
+| [Source PR scan](examples/source/upkeep-scan.ts) → `.source/workflows/` | Stage `.source/tools/upkeep` at SHA-256 `495f49c8ffe8d78e250e01b598e3a534166ee4ed3f77af159db470559fe221b8` using the [setup instructions](docs/source-delivery.md#source-ci-examples). Native checkout only. | Adjust the base branch filter. No registry egress or cache. |
 | [Source manual monitor](examples/source/upkeep-plan.ts) → `.source/workflows/` | Same binary. Set the repository constant and protected default ref. Source supplies `TSS_REPO`, event, trust, ref and head. `upkeep monitor --target "$TSS_REPO"` sends public names to npm and PyPI. | Install only for approved public metadata. Retains the report for three days. |
 | [GitHub Actions](examples/integrations/github-actions.yml) → `.github/workflows/` | Manual dispatch on Ubuntu. Checkout uses the job's automatic token with `contents: read` and discards it before Docker. | No Actions variables or user secrets. |
 | [Azure Pipelines](examples/integrations/azure-pipelines.yml) → select as pipeline YAML | Manual run on Ubuntu. Project build identity needs repository Read. Azure supplies `Build.SourcesDirectory`. | No service connection, variable group or PAT. |
@@ -68,10 +76,10 @@ Keep publication separate from preview. Review the provider-specific permissions
 
 ## Scan your repository with Docker
 
-Run from the checkout root. Set `UPKEEP_DIGEST` to the reviewed [Docker Hub digest](docs/container-evidence.md) including the `sha256:` prefix.
+Run from the checkout root. The example pins RC2. Include the `sha256:` prefix when selecting another reviewed digest.
 
 ```sh
-UPKEEP_DIGEST=sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
+UPKEEP_DIGEST=sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
   "docker.io/lhajoosten/upkeep-bot@${UPKEEP_DIGEST:?set a verified sha256 digest}" scan --format json
@@ -90,7 +98,7 @@ Install [rustup](https://rustup.rs/), Git and a native linker such as Ubuntu's `
 ```sh
 git clone https://source.tanstack.com/@lhajoosten/upkeep-bot.git
 cd upkeep-bot
-git checkout --detach 5eaa559a92c183413b69efe33e92bfe8fb8b9809
+git checkout --detach c831c3cf609e65fafdb15a52d11e2be9e0996a7c
 cargo install --locked --path crates/upkeep-cli
 upkeep --version
 ```
@@ -113,7 +121,7 @@ Update plan (complete)
 "pyproject.toml" ["project"] "widget" (feed public) — 1.2.3 -> 1.2.4 (Patch, Propose, LockfileOnly)
 ```
 
-## Plan updates for your project
+## Plan npm and Python updates
 
 | Ecosystem | Read declarations from | Verify installed versions with |
 | --- | --- | --- |
@@ -149,9 +157,19 @@ For public npm updates, use [collect-releases](docs/pr-context.md#match-public-n
 
 For optional AI assistance, [add a Foundry review question](docs/pr-context.md#optional-foundry-review-question) to an individual draft. Default rendering stays offline.
 
-## Integration branch only
+## RC2 coverage and limits
 
-The stable scan image predates the V1 commands below. Use the locked build from the [qualification revision](docs/v1-qualification.md).
+Use the RC2 executable above for the V1 commands below. See the [qualification notes](docs/v1-qualification.md) for the earlier integration baseline.
+
+| Public registry | Manager and lock | Prepared examples |
+| --- | --- | --- |
+| npm registry | npm with `package-lock.json`, pnpm with `pnpm-lock.yaml` | npm ranges, groups and explicit majors. pnpm direct declarations, ranges, groups and default or named catalogs. |
+| PyPI | uv with `uv.lock` | Minor updates, ranges and groups. |
+| crates.io | Cargo with `Cargo.lock` | Pins and ranges. |
+
+These examples cover prepared reports and patches in offline preview. Preparation requires a separately pinned resolver and seeded inputs. The scan image alone cannot regenerate locks.
+
+Private canaries demonstrated npm and uv drafts on Source, GitHub and Azure Repos with RC1. RC2 on GitHub verified each existing draft twice with identical receipts. Live RC2 Source replay reused the npm draft and refused a moved uv head. Source requires the default branch and does not support same-PR refresh. GitHub and Azure refresh need independently protected ownership evidence. Replay alone cannot qualify refresh. Treat additional registry paths and the Azure edited-title fix as pending live qualification.
 
 ### Cross-manager coverage
 
