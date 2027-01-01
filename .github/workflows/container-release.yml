@@ -63,7 +63,7 @@ jobs:
           # Never stage a SHA tag or promote edge for the RC2 canary-only landing.
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             parent=$(git rev-parse HEAD^1)
-            if [[ "$parent" == "47d5dadd6c6498cd99191f402ecc268744caf96f" ]]; then
+            if [[ "$parent" == "5cbab6d942a4381d4847b7472e425fceb5c5b6b7" ]]; then
               echo 'outcome=canary' >> "$GITHUB_OUTPUT"
               exit 0
             fi
