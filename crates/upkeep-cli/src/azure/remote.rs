@@ -977,7 +977,6 @@ impl Remote {
         if !identity.matches(pr)
             || pr["isDraft"] != true
             || pr.get("title") != Some(readback.title)
-            || pr.get("description") != Some(readback.description)
             || pr["mergeStatus"] != "succeeded"
             || pr
                 .pointer("/lastMergeTargetCommit/commitId")
@@ -1020,6 +1019,11 @@ impl Remote {
             let mut stale_readback = self.check_post_cas_pr(identity, readback, listed)?;
             let detail: serde_json::Value =
                 self.get(&format!("pullrequests/{}", identity.id), &[])?;
+            // Azure truncates descriptions in list results. Verify the complete
+            // metadata on the detail response on every attempt, including retries.
+            if detail.get("description") != Some(readback.description) {
+                return Err(Failure::new(5, "Azure active PR description changed"));
+            }
             stale_readback |= self.check_post_cas_pr(identity, readback, &detail)?;
             self.check_post_cas_refs(identity, readback)?;
             if !stale_readback {
