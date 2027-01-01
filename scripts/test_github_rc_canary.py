@@ -59,7 +59,7 @@ class Canary(unittest.TestCase):
 
     def test_exact_image_and_evidence(self):
         labels = {"org.opencontainers.image.revision": rc.LANDING,
-                  "org.opencontainers.image.version": "1.0.0-rc.1"}
+                  "org.opencontainers.image.version": "1.0.0-rc.2"}
         image = {"Config": {"Labels": labels}, "RepoDigests": [rc.IMAGE],
                  "Os": "linux", "Architecture": "amd64"}
         with patch.object(rc, "execute", return_value=rc.json.dumps([image])):

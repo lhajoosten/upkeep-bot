@@ -1,11 +1,11 @@
-"""The single RC1 harness landing cannot publish a release or GHCR edge."""
+"""The single RC2 harness landing cannot publish a release or GHCR edge."""
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-BASE = "45716fe99f65855855c4c4562049062d1b7be476"
+BASE = "47d5dadd6c6498cd99191f402ecc268744caf96f"
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 
 
