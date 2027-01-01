@@ -268,6 +268,11 @@ with tempfile.TemporaryDirectory() as directory:
                 else:
                     state["post_cas_list_reads"] += 1
                     read_kind = "list"
+                if case == "post_cas_queued" and read_kind == "list" and state["post_cas_list_reads"] == 1:
+                    pr["mergeStatus"] = "queued"
+                    state["stale_responses"] += 1
+                if case == "post_cas_conflict":
+                    pr["mergeStatus"] = "conflicts"
                 if case == "post_cas_body":
                     pr["description"] = "body changed after promotion"
                 if case == "post_cas_owner":
@@ -615,7 +620,7 @@ with tempfile.TemporaryDirectory() as directory:
                 reset(case)
                 check_replacement(case)
                 assert state["writes"] == 3
-            for case in ["post_cas_stale_list", "post_cas_stale_detail"]:
+            for case in ["post_cas_stale_list", "post_cas_stale_detail", "post_cas_queued"]:
                 reset(case)
                 check_replacement(case)
                 assert state["stale_responses"] == 1, case
@@ -624,7 +629,7 @@ with tempfile.TemporaryDirectory() as directory:
             exhausted = run_refresh()
             assert exhausted.returncode == 5 and "readback remained stale" in exhausted.stderr
             assert state["post_cas_list_reads"] == 5 and state["writes"] == 3
-            for case in ["post_cas_unrelated_head", "post_cas_body", "post_cas_owner",
+            for case in ["post_cas_conflict", "post_cas_unrelated_head", "post_cas_body", "post_cas_owner",
                          "post_cas_not_draft", "post_cas_base", "post_cas_source_moved",
                          "post_cas_base_ref_moved"]:
                 reset(case)

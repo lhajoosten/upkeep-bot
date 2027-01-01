@@ -977,7 +977,6 @@ impl Remote {
         if !identity.matches(pr)
             || pr["isDraft"] != true
             || pr.get("title") != Some(readback.title)
-            || pr["mergeStatus"] != "succeeded"
             || pr
                 .pointer("/lastMergeTargetCommit/commitId")
                 .and_then(|value| value.as_str())
@@ -985,11 +984,18 @@ impl Remote {
         {
             return Err(Failure::new(5, "Azure active PR identity changed"));
         }
+        // A newly promoted source can still be queued for Azure merge evaluation.
+        // Never confirm the promotion until both reads report successful evaluation.
+        let queued = match pr["mergeStatus"].as_str() {
+            Some("succeeded") => false,
+            Some("queued") => true,
+            _ => return Err(Failure::new(5, "Azure merge evaluation was not successful")),
+        };
         match pr
             .pointer("/lastMergeSourceCommit/commitId")
             .and_then(|value| value.as_str())
         {
-            Some(observed) if observed == readback.head => Ok(false),
+            Some(observed) if observed == readback.head => Ok(queued),
             Some(observed) if observed == readback.previous_head => Ok(true),
             _ => Err(Failure::new(
                 5,
