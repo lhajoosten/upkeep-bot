@@ -16,24 +16,37 @@ For **stable v0.13.1** on Linux amd64, use the reviewed image below. The rest of
 docker pull lhajoosten/upkeep-bot@sha256:e3f38443b6871c091dd7c46eebe8ed6ef192d0320886e8850624c0f95568f667
 ```
 
-To evaluate [v1.0.0-rc.2](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.2), run this offline scan from a checkout containing npm or Python declarations.
+To evaluate [v1.0.0-rc.3](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.3), run this offline scan from a checkout containing npm or Python declarations.
 
 ```sh
-image=lhajoosten/upkeep-bot@sha256:dc7eae43da3838abde2344c476e9261fc47fd3e61d3d32c5013795da547edd0f
+image=lhajoosten/upkeep-bot@sha256:75b330f5b79cb0de8f2762cb7d1b0902aa3d80074481af44bd4616084b48b25e
 docker pull "$image"
+docker run --rm --network none "$image" --version
 docker run --rm --network none --read-only --cap-drop ALL \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" "$image" scan --format json
 ```
 
-Use the [RC2 setup and permissions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/README.md#copy-a-report-only-integration) and matching inactive examples for [Source](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/source/upkeep-scan.ts), [GitHub Actions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/integrations/github-actions.yml), [Azure Pipelines](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/integrations/azure-pipelines.yml) and [Kubernetes](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/3eab06cb99071baf301139efe2ce689f419f2856/examples/integrations/kubernetes-job.yml). A scan needs no provider secret. Preparing a lockfile patch requires separate pinned tools and seeded inputs.
+Use the [RC3 setup and permissions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/README.md#copy-a-report-only-integration) and matching inactive examples for [Source](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/source/upkeep-scan.ts), [GitHub Actions](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/integrations/github-actions.yml), [Azure Pipelines](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/integrations/azure-pipelines.yml) and [Kubernetes](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/examples/integrations/kubernetes-job.yml). A scan needs no provider secret. Preparing a lockfile patch requires separate pinned tools and seeded inputs.
 
-### RC2 canary results
+### Routine dependency qualification (RC2)
 
 - Source reused an npm draft and refused a moved uv head. Same-PR refresh is unsupported.
 - [GitHub Actions](https://github.com/lhajoosten/upkeep-bot/actions/runs/53062088177) verified repeat delivery of existing npm and uv drafts without duplicates.
-- Azure Pipelines verified npm and uv drafts, rejected changed expected titles, and created and replayed pnpm catalog and Cargo pin drafts. These live checks supersede the pending Azure results in the pinned setup guide.
+- Azure Pipelines verified npm and uv drafts, rejected changed expected titles, and created and replayed pnpm catalog and Cargo pin drafts. These routine cases were verified on RC2; the RC3 security cases below were tested separately.
 
-Same-PR refresh on GitHub and Azure remains unqualified. These dependency updates do not establish CVE remediation.
+Same-PR refresh on GitHub and Azure remains unqualified. These routine dependency updates are separate from vulnerability remediation.
+
+### RC3 security qualification
+
+The published RC3 includes verified direct Cargo advisory preparation. In isolated canaries, npm, PyPI (uv), and Cargo each produced a bot-authored draft on Source, GitHub and Azure Repos; repeat delivery retained the same draft. The scanner rescanned the resolved lockfiles against the same approved advisory database.
+
+| Registry | Verified update | Findings cleared |
+| --- | --- | --- |
+| npm | lodash 4.17.23 → 4.18.1 | CVE-2026-4800, CVE-2026-2950 |
+| PyPI | idna 3.6 → 3.15 | CVE-2024-3651, CVE-2026-45409 |
+| crates.io | regex 1.5.4 → 1.5.5 | CVE-2022-24713 |
+
+See the [RC3 advisory guide](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/docs/advisories.md) and [direct Cargo preparation](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/docs/cargo.md#direct-cargo-advisory-preparation-in-the-rc3-candidate). Cargo advisory mode is deliberately limited to a standalone direct crates.io dependency with an unchanged locked graph. Generic advisory planning remains npm/uv only. Unsupported graphs, stale evidence and findings that persist stop preparation. No draft is merged by Upkeep.
 
 [Architecture diagram](docs/architecture-diagram.md).
 
@@ -63,7 +76,7 @@ Keep publication separate from preview. Review the provider-specific permissions
 
 ## Scan your repository with Docker
 
-Run this in the repository you want to inspect. Set `UPKEEP_DIGEST` to the verified digest of a [published image](docs/container-evidence.md), including the `sha256:` prefix. Docker needs access to GHCR to pull the Linux/amd64 image. If the pull returns `unauthorized`, authenticate to GHCR with package read access or use the source installation below.
+Run this in the repository you want to inspect. Set `UPKEEP_DIGEST` to the verified digest of a [published image](docs/container-evidence.md), including the `sha256:` prefix. Docker needs access to Docker Hub to pull the published Linux/amd64 image. Authenticate only if required for the selected registry; do not pass registry credentials into the scan container.
 
 ```sh
 docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
@@ -84,7 +97,7 @@ Install [rustup](https://rustup.rs/), Git and a native linker such as Ubuntu's `
 ```sh
 git clone https://source.tanstack.com/@lhajoosten/upkeep-bot.git
 cd upkeep-bot
-git checkout --detach 9d522bf36f01953c6498f83c06fd486f21a65b20
+git checkout --detach 5eaa559a92c183413b69efe33e92bfe8fb8b9809
 cargo install --locked --path crates/upkeep-cli
 upkeep --version
 ```

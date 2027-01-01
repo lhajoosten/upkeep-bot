@@ -1,5 +1,7 @@
 # Match a Trivy scan to dependency inventory
 
+> **Release candidate:** [v1.0.0-rc.3](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases/tag/v1.0.0-rc.3) adds [conservative direct Cargo advisory preparation](https://source.tanstack.com/@lhajoosten/upkeep-bot/blob/7db9b39b01453677a1a8e50d06e57285b3551fb2/docs/cargo.md#direct-cargo-advisory-preparation-in-the-rc3-candidate). The following stable documentation describes npm and uv. See the [RC3 qualification and exact pinned image](../README.md#rc3-security-qualification) before trying the new candidate.
+
 Run Trivy from the repository root using your approved scanner and database. This example was exercised with Trivy 0.76.2 and an existing vulnerability database. The shell runs Upkeep only if the scan succeeds.
 
 ```sh
