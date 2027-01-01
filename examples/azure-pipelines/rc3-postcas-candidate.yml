@@ -36,9 +36,11 @@ steps:
     toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$CHECKOUT/rust-toolchain.toml")
     [[ "$toolchain" == "1.100.0" ]]
     rustup toolchain install "$toolchain" --profile minimal
+    export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$CHECKOUT=/upkeep"
     cargo "+$toolchain" build --workspace --release --locked --manifest-path "$CHECKOUT/Cargo.toml"
     binary="$CHECKOUT/target/release/upkeep"
     actual_sha256=$(sha256sum "$binary" | awk '{print $1}')
+    echo "Built $SOURCE_SHA release binary $actual_sha256"
     [[ "$actual_sha256" == "$EXPECTED_BINARY_SHA256" ]]
     printf '%s  %s\n' "$EXPECTED_BINARY_SHA256" "$binary" | sha256sum --check
 
