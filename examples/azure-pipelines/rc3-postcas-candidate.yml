@@ -1,0 +1,142 @@
+# Manual, one-job native qualification for the exact RC3-based readback candidate.
+# The hosted job builds the checked-out commit and executes its release binary directly.
+trigger: none
+pr: none
+
+parameters:
+- name: sourceCommit
+  type: string
+  default: ''
+- name: releaseBinarySha256
+  type: string
+  default: ''
+
+pool:
+  vmImage: ubuntu-24.04
+
+steps:
+- checkout: self
+  clean: true
+  fetchDepth: 0
+  persistCredentials: false
+
+- bash: |
+    set -euo pipefail
+    set +x
+    [[ "$BUILD_REASON" == Manual ]]
+    [[ "$SOURCE_BRANCH" == "refs/heads/swarm/uk-ado-rc3-postcas" ]]
+    [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+    [[ "$SOURCE_SHA" == "$EXPECTED_SOURCE_COMMIT" ]]
+    [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
+    [[ "$REPOSITORY_ID" == "082a627a-756f-4a3e-8a2c-49d7934b4d3f" ]]
+    [[ "$EXPECTED_BINARY_SHA256" =~ ^[0-9a-f]{64}$ ]]
+    [[ "$BOT_ID" == "b5698d8e-f315-4f1b-93e8-2b550ec11310" ]]
+    [[ -n "$UPKEEP_AZURE_TOKEN" ]]
+
+    toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$CHECKOUT/rust-toolchain.toml")
+    [[ "$toolchain" == "1.100.0" ]]
+    rustup toolchain install "$toolchain" --profile minimal
+    cargo "+$toolchain" build --workspace --release --locked --manifest-path "$CHECKOUT/Cargo.toml"
+    binary="$CHECKOUT/target/release/upkeep"
+    actual_sha256=$(sha256sum "$binary" | awk '{print $1}')
+    [[ "$actual_sha256" == "$EXPECTED_BINARY_SHA256" ]]
+    printf '%s  %s\n' "$EXPECTED_BINARY_SHA256" "$binary" | sha256sum --check
+
+    evidence="$AGENT_TEMP/rc3-postcas"
+    mkdir -p "$evidence"
+    printf '%s\n' "$actual_sha256" > "$evidence/release-binary.sha256"
+    identity=$(curl --fail --silent --show-error --max-time 15 \
+      -H "Authorization: Bearer $UPKEEP_AZURE_TOKEN" \
+      "https://dev.azure.com/lucjoosten/_apis/connectionData?connectOptions=1&lastChangeId=-1&lastChangeId64=-1")
+    [[ "$(jq -er '.authenticatedUser.id' <<<"$identity")" == "$BOT_ID" ]]
+
+    jq -n --arg project "75377d9c-3a60-4b16-9213-8076c22dc7fa" \
+      --arg repository "$REPOSITORY_ID" \
+      '{organization:"lucjoosten",project_id:$project,repository_id:$repository,
+        branch:"qualification/rc3-postcas-fixture",refreshable_groups:true,
+        rollout:{mode:"publish",ecosystems:["npm"],groups:["fixture-tools"]}}' \
+      > "$evidence/target.json"
+    python3 "$CHECKOUT/scripts/prepare_azure_refresh_fixture.py" \
+      --base "$SOURCE_SHA" --version 1.0.1 --out "$evidence"
+
+    seed=$("$binary" azure-publish --path "$CHECKOUT" --target "$evidence/target.json" \
+      --report "$evidence/prepared.json" --patch "$evidence/update.patch")
+    jq -e '.result == "created" and (.pull_request_id | type == "number") and
+      (.source_head | test("^[0-9a-f]{40}$"))' <<<"$seed" >/dev/null
+    printf '%s\n' "$seed" > "$evidence/seed-receipt.json"
+    cp "$evidence/prepared.json" "$evidence/prior.json"
+    cp "$evidence/update.patch" "$evidence/prior.patch"
+    pull_request_id=$(jq -er '.pull_request_id' "$evidence/seed-receipt.json")
+    seed_head=$(jq -er '.source_head' "$evidence/seed-receipt.json")
+    seed_active=$("$binary" azure-preview --path "$CHECKOUT" --target "$evidence/target.json" \
+      --report "$evidence/prior.json" --patch "$evidence/prior.patch" --verify-active "$pull_request_id")
+    jq -e '.result == "verified" and .pull_request_id == $id and .bot_id == $bot and
+      .source_head == $head and .target_head == $base and .target_ref == $target' \
+      --argjson id "$pull_request_id" --arg bot "$BOT_ID" --arg head "$seed_head" \
+      --arg base "$SOURCE_SHA" --arg target "refs/heads/qualification/rc3-postcas-fixture" \
+      <<<"$seed_active" >/dev/null
+    source_ref=$(jq -er '.source_ref' <<<"$seed_active")
+
+    python3 "$CHECKOUT/scripts/prepare_azure_refresh_fixture.py" \
+      --base "$SOURCE_SHA" --version 1.0.2 --out "$evidence"
+    "$binary" azure-refresh --path "$CHECKOUT" --target "$evidence/target.json" \
+      --pull-request-id "$pull_request_id" --expected-head "$seed_head" \
+      --prior-report "$evidence/prior.json" --prior-patch "$evidence/prior.patch" \
+      --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
+      > "$evidence/refresh-receipt.json"
+    jq -e '.result == "refreshed" and .pull_request_id == $id and
+      (.source_head | test("^[0-9a-f]{40}$"))' \
+      --argjson id "$pull_request_id" "$evidence/refresh-receipt.json" >/dev/null
+    refreshed_head=$(jq -er '.source_head' "$evidence/refresh-receipt.json")
+    refreshed_active=$("$binary" azure-preview --path "$CHECKOUT" --target "$evidence/target.json" \
+      --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
+      --verify-active "$pull_request_id")
+    jq -e '.result == "verified" and .pull_request_id == $id and .bot_id == $bot and
+      .source_ref == $source and .source_head == $head and .target_head == $base and
+      .target_ref == $target' \
+      --argjson id "$pull_request_id" --arg bot "$BOT_ID" --arg source "$source_ref" \
+      --arg head "$refreshed_head" --arg base "$SOURCE_SHA" \
+      --arg target "refs/heads/qualification/rc3-postcas-fixture" \
+      <<<"$refreshed_active" >/dev/null
+
+    "$binary" azure-refresh --path "$CHECKOUT" --target "$evidence/target.json" \
+      --pull-request-id "$pull_request_id" --expected-head "$seed_head" \
+      --prior-report "$evidence/prior.json" --prior-patch "$evidence/prior.patch" \
+      --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
+      > "$evidence/replay-receipt.json"
+    jq -e '.result == "unchanged" and .pull_request_id == $id and .source_head == $head' \
+      --argjson id "$pull_request_id" --arg head "$refreshed_head" \
+      "$evidence/replay-receipt.json" >/dev/null
+    replay_active=$("$binary" azure-preview --path "$CHECKOUT" --target "$evidence/target.json" \
+      --report "$evidence/prepared.json" --patch "$evidence/update.patch" \
+      --verify-active "$pull_request_id")
+    jq -e '.result == "verified" and .pull_request_id == $id and .bot_id == $bot and
+      .source_ref == $source and .source_head == $head and .target_head == $base and
+      .target_ref == $target' \
+      --argjson id "$pull_request_id" --arg bot "$BOT_ID" --arg source "$source_ref" \
+      --arg head "$refreshed_head" --arg base "$SOURCE_SHA" \
+      --arg target "refs/heads/qualification/rc3-postcas-fixture" \
+      <<<"$replay_active" >/dev/null
+    printf 'Candidate %s binary %s: seeded/refreshed/replayed PR %s at %s\n' \
+      "$SOURCE_SHA" "$actual_sha256" "$pull_request_id" "$refreshed_head"
+  displayName: Build pinned RC3 candidate and run native seed-refresh-replay
+  env:
+    EXPECTED_SOURCE_COMMIT: ${{ parameters.sourceCommit }}
+    EXPECTED_BINARY_SHA256: ${{ parameters.releaseBinarySha256 }}
+    SOURCE_BRANCH: $(Build.SourceBranch)
+    SOURCE_SHA: $(Build.SourceVersion)
+    REPOSITORY_ID: $(Build.Repository.ID)
+    CHECKOUT: $(Build.SourcesDirectory)
+    AGENT_TEMP: $(Agent.TempDirectory)
+    BOT_ID: b5698d8e-f315-4f1b-93e8-2b550ec11310
+    UPKEEP_AZURE_BOT_ID: b5698d8e-f315-4f1b-93e8-2b550ec11310
+    UPKEEP_AZURE_REPOSITORY_ID: $(Build.Repository.ID)
+    UPKEEP_AZURE_TARGET_REF: refs/heads/qualification/rc3-postcas-fixture
+    UPKEEP_AZURE_TOKEN: $(System.AccessToken)
+
+- task: PublishPipelineArtifact@1
+  displayName: Retain exact candidate hash and native receipts
+  inputs:
+    targetPath: $(Agent.TempDirectory)/rc3-postcas
+    artifact: rc3-postcas-candidate-evidence
+    publishLocation: pipeline
