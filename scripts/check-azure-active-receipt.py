@@ -113,7 +113,8 @@ with tempfile.TemporaryDirectory() as directory:
     )
     source = preview["pull_request"]["sourceRefName"]
     marker = f"Upkeep dependency update\n\nBase: {base}\nPatch-SHA256: {digest(patch)}"
-    state = {"case": "ok", "details": 0, "writes": 0}
+    state = {"case": "ok", "details": 0, "writes": 0, "promoted": False,
+             "post_cas_list_reads": 0, "post_cas_detail_reads": 0, "stale_responses": 0}
 
     def git_hash(kind, payload):
         return hashlib.sha1(f"{kind} {len(payload)}\0".encode() + payload).hexdigest()
@@ -260,6 +261,35 @@ with tempfile.TemporaryDirectory() as directory:
                 pr["createdBy"]["id"] = "foreign"
             if case == "fork":
                 pr["forkSource"] = {"repository": {}}
+            if state.get("promoted"):
+                if path.endswith("/pullrequests/17"):
+                    state["post_cas_detail_reads"] += 1
+                    read_kind = "detail"
+                else:
+                    state["post_cas_list_reads"] += 1
+                    read_kind = "list"
+                if case == "post_cas_body":
+                    pr["description"] = "body changed after promotion"
+                if case == "post_cas_owner":
+                    pr["createdBy"]["id"] = "foreign"
+                if case == "post_cas_not_draft":
+                    pr["isDraft"] = False
+                if case == "post_cas_base":
+                    pr["lastMergeTargetCommit"]["commitId"] = target_head
+                if case == "post_cas_source_moved" and read_kind == "list" and state["post_cas_list_reads"] == 1:
+                    state["refs"][source] = "7" * 40
+                    pr["lastMergeSourceCommit"]["commitId"] = state["refs"][source]
+                if case == "post_cas_base_ref_moved" and read_kind == "list" and state["post_cas_list_reads"] == 1:
+                    state["refs"][main] = target_head
+                if case in ("post_cas_stale_list", "post_cas_stale_detail", "post_cas_stale_forever"):
+                    stale = case == "post_cas_stale_forever"
+                    stale = stale or (case == "post_cas_stale_list" and read_kind == "list" and state["post_cas_list_reads"] == 1)
+                    stale = stale or (case == "post_cas_stale_detail" and read_kind == "detail" and state["post_cas_detail_reads"] == 1)
+                    if stale:
+                        state["stale_responses"] += 1
+                        pr["lastMergeSourceCommit"]["commitId"] = state["previous"]
+                if case == "post_cas_unrelated_head":
+                    pr["lastMergeSourceCommit"]["commitId"] = "9" * 40
             if path.endswith("/pullrequests/17"):
                 state["details"] += 1
                 if case == "edited_title" or (case == "late_title" and state["details"] == 2):
@@ -507,6 +537,9 @@ with tempfile.TemporaryDirectory() as directory:
             assert update["newObjectId"] == state["next"]
             state["previous"] = update["oldObjectId"]
             state["refs"][source] = state["next"]
+            state["promoted"] = True
+            state["post_cas_list_reads"] = 0
+            state["post_cas_detail_reads"] = 0
             if state["case"] == "lost_response":
                 return self.send_error(500)
             return self.reply({"count": 1, "value": [{**update, "success": True, "updateStatus": "succeeded"}]})
@@ -530,6 +563,7 @@ with tempfile.TemporaryDirectory() as directory:
     def reset(case):
         draft = second_preview["pull_request"]
         state.update(case=case, writes=0, details=0, refs={source: head, main: base}, next=second,
+                     promoted=False, post_cas_list_reads=0, post_cas_detail_reads=0, stale_responses=0,
                      text={k: draft[k] for k in ("title", "description")})
 
     def check_replacement(case, reverse=False):
@@ -581,8 +615,27 @@ with tempfile.TemporaryDirectory() as directory:
                 reset(case)
                 check_replacement(case)
                 assert state["writes"] == 3
-            state.update(case="remove", next=head,
-                         text={k: preview["pull_request"][k] for k in ("title", "description")})
+            for case in ["post_cas_stale_list", "post_cas_stale_detail"]:
+                reset(case)
+                check_replacement(case)
+                assert state["stale_responses"] == 1, case
+                assert state["writes"] == 3, case
+            reset("post_cas_stale_forever")
+            exhausted = run_refresh()
+            assert exhausted.returncode == 5 and "readback remained stale" in exhausted.stderr
+            assert state["post_cas_list_reads"] == 5 and state["writes"] == 3
+            for case in ["post_cas_unrelated_head", "post_cas_body", "post_cas_owner",
+                         "post_cas_not_draft", "post_cas_base", "post_cas_source_moved",
+                         "post_cas_base_ref_moved"]:
+                reset(case)
+                failed = run_refresh()
+                assert failed.returncode == 5, (case, failed.stderr)
+                assert state["writes"] == 3, case
+                assert state["post_cas_list_reads"] == 1, case
+            reset("remove")
+            state["refs"][source] = second
+            state["next"] = head
+            state["text"] = {k: preview["pull_request"][k] for k in ("title", "description")}
             check_replacement("remove", reverse=True)
         finally:
             server.shutdown()

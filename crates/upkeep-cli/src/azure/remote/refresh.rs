@@ -1,6 +1,6 @@
 //! An operator-selected replacement of a single, already active draft.
 //! No PR creation, title/description write or change to the active-PR ledger.
-use super::{Failure, PullIdentity, Remote, groups};
+use super::{Failure, PostCasReadback, PullIdentity, Remote, groups};
 use crate::azure::{Changes, Delivery, Retained, digest_bytes, pr_context};
 use serde_json::{Value, json};
 
@@ -226,7 +226,20 @@ impl Refresh<'_> {
     }
 
     fn finish(&self, head: &str, outcome: &str) -> Result<Value, Failure> {
-        let mut receipt = self.verify(&self.new.report, &self.new.changes, head)?;
+        let readback = PostCasReadback {
+            previous_head: self.expected,
+            head,
+            staging: &self.staging,
+            target_head: &self.new.report.base_revision,
+            title: &self.new.draft["title"],
+            description: &self.new.draft["description"],
+        };
+        let mut receipt = self.remote.verify_active_after_cas(
+            &self.identity,
+            &self.new.report,
+            &self.new.changes,
+            &readback,
+        )?;
         let PullIdentity {
             id, source, base, ..
         } = self.identity;
@@ -234,7 +247,8 @@ impl Refresh<'_> {
             .verify_push(source, head, self.identity.bot, Some(self.expected))?;
         receipt["iteration_statuses"] =
             json!(self.remote.iteration_statuses(id, source, base, head)?);
-        self.check_ready(head)?;
+        self.remote
+            .check_active_pr_after_cas(&self.identity, &readback)?;
         receipt["mode"] = "refresh".into();
         receipt["result"] = outcome.into();
         receipt["previous_head"] = self.expected.into();

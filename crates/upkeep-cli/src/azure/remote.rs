@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::{Duration, Instant};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+// Azure ref updates can outpace the PR list/detail read models. Retry only an
+// exact pre-promotion source SHA after the staged CAS and all other PR metadata match.
+const POST_CAS_READBACK_ATTEMPTS: usize = 5;
+const POST_CAS_READBACK_DELAY: Duration = Duration::from_millis(200);
 
 // A server delay is a minimum. Leave ambiguous or unsupported values (including
 // HTTP dates) to a later run instead of guessing when the service is ready.
@@ -59,6 +63,15 @@ struct Guard<'a> {
     token: String,
     ledger: Ledger,
     limit: Option<u32>,
+}
+
+pub(super) struct PostCasReadback<'a> {
+    previous_head: &'a str,
+    head: &'a str,
+    staging: &'a str,
+    target_head: &'a str,
+    title: &'a serde_json::Value,
+    description: &'a serde_json::Value,
 }
 
 fn ledger_file(ledger: &Ledger) -> Result<String, Failure> {
@@ -936,6 +949,133 @@ impl Remote {
             return Err(Failure::new(5, "Azure active PR identity changed"));
         }
         self.check_active_detail(identity, head, draft)
+    }
+
+    fn check_post_cas_refs(
+        &self,
+        identity: &PullIdentity<'_>,
+        readback: &PostCasReadback<'_>,
+    ) -> Result<(), Failure> {
+        if self.head(identity.source)?.as_deref() != Some(readback.head)
+            || self.head(readback.staging)?.as_deref() != Some(readback.head)
+            || self.head(identity.base)?.as_deref() != Some(readback.target_head)
+        {
+            return Err(Failure::new(
+                5,
+                "Azure refs changed after refresh promotion",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_post_cas_pr(
+        &self,
+        identity: &PullIdentity<'_>,
+        readback: &PostCasReadback<'_>,
+        pr: &serde_json::Value,
+    ) -> Result<bool, Failure> {
+        if !identity.matches(pr)
+            || pr["isDraft"] != true
+            || pr.get("title") != Some(readback.title)
+            || pr.get("description") != Some(readback.description)
+            || pr["mergeStatus"] != "succeeded"
+            || pr
+                .pointer("/lastMergeTargetCommit/commitId")
+                .and_then(|value| value.as_str())
+                != Some(readback.target_head)
+        {
+            return Err(Failure::new(5, "Azure active PR identity changed"));
+        }
+        match pr
+            .pointer("/lastMergeSourceCommit/commitId")
+            .and_then(|value| value.as_str())
+        {
+            Some(observed) if observed == readback.head => Ok(false),
+            Some(observed) if observed == readback.previous_head => Ok(true),
+            _ => Err(Failure::new(
+                5,
+                "Azure active PR source head changed during refresh readback",
+            )),
+        }
+    }
+
+    fn check_active_pr_after_cas(
+        &self,
+        identity: &PullIdentity<'_>,
+        readback: &PostCasReadback<'_>,
+    ) -> Result<(), Failure> {
+        for attempt in 0..POST_CAS_READBACK_ATTEMPTS {
+            self.check_post_cas_refs(identity, readback)?;
+            let page: Page<serde_json::Value> = self.get(
+                "pullrequests",
+                &[
+                    ("searchCriteria.sourceRefName", identity.source),
+                    ("searchCriteria.status", "active"),
+                    ("$top", "101"),
+                ],
+            )?;
+            let [listed] = &page.value[..] else {
+                return Err(Failure::new(5, "ambiguous Azure active PR"));
+            };
+            let mut stale_readback = self.check_post_cas_pr(identity, readback, listed)?;
+            let detail: serde_json::Value =
+                self.get(&format!("pullrequests/{}", identity.id), &[])?;
+            stale_readback |= self.check_post_cas_pr(identity, readback, &detail)?;
+            self.check_post_cas_refs(identity, readback)?;
+            if !stale_readback {
+                return Ok(());
+            }
+            if attempt + 1 < POST_CAS_READBACK_ATTEMPTS {
+                std::thread::sleep(POST_CAS_READBACK_DELAY);
+            }
+        }
+        Err(Failure::new(
+            5,
+            "Azure active PR source head readback remained stale after refresh promotion",
+        ))
+    }
+
+    pub(super) fn verify_active_after_cas(
+        &self,
+        identity: &PullIdentity<'_>,
+        report: &super::pr_context::Prepared,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        readback: &PostCasReadback<'_>,
+    ) -> Result<serde_json::Value, Failure> {
+        let PullIdentity {
+            id,
+            bot,
+            base,
+            source,
+        } = *identity;
+        let target_head = self
+            .head(base)?
+            .ok_or_else(|| Failure::new(5, "missing Azure target"))?;
+        if target_head != report.base_revision || target_head != readback.target_head {
+            return Err(Failure::new(
+                5,
+                "Azure base advanced after refresh promotion",
+            ));
+        }
+        if self.head(source)?.as_deref() != Some(readback.head) {
+            return Err(Failure::new(
+                5,
+                "Azure source changed after refresh promotion",
+            ));
+        }
+        self.check_active_pr_after_cas(identity, readback)?;
+        let marker = self.marker(report)?;
+        let (base_tree, source_tree, depth) =
+            self.verify_active_commit(identity, (readback.head, &marker), report, changes)?;
+        self.check_active_pr_after_cas(identity, readback)?;
+        self.ensure_heads(source, readback.head, base, &target_head)?;
+        Ok(
+            serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
+            "base":report.base_revision, "target_ref":base, "repository_id":self.repository_id,
+            "bot_id":bot,
+            "target_head":target_head, "source_ref":source,
+            "source_head":readback.head, "source_depth":depth, "base_tree":base_tree, "source_tree":source_tree, "patch_sha256":report.patch_sha256}),
+        )
     }
 
     pub(super) fn verify_active(
