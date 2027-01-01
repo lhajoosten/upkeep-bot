@@ -76,7 +76,7 @@ struct Selection {
     /// Exact locked baseline.
     #[arg(long)]
     from: String,
-    /// Approved newer exact version.
+    /// Approved newer exact version, or advisory for the smallest shared patch fix during preparation.
     #[arg(long)]
     to: String,
 }
@@ -94,6 +94,12 @@ pub(super) struct StageArgs {
 pub(super) struct PrepareArgs {
     #[command(flatten)]
     selection: Selection,
+    /// Require an exact direct fix from a complete Cargo Trivy report.
+    #[arg(long, requires = "scanner_image")]
+    trivy_report: Option<PathBuf>,
+    /// Trusted offline Trivy image including its vulnerability database.
+    #[arg(long, requires = "trivy_report")]
+    scanner_image: Option<String>,
     /// Immutable local Linux Cargo resolver image ID.
     #[arg(long)]
     resolver_image: String,
@@ -465,12 +471,28 @@ fn stage_seed(args: StageArgs) -> Result<(), Failure> {
     review.verify_current()
 }
 
-fn prepare_workspace(args: PrepareArgs) -> Result<(), Failure> {
+fn prepare_workspace(mut args: PrepareArgs) -> Result<(), Failure> {
+    if args.selection.to == "advisory" {
+        let plan = args
+            .trivy_report
+            .as_deref()
+            .ok_or_else(|| fail("advisory selection requires --trivy-report"))?;
+        args.selection.to = crate::advisories::cargo::candidate(plan, &args.selection.from)?;
+    }
     let review = Reviewed::open(args.selection)?;
     let (parent, output, cache) =
         prepare::preparation_paths(&args.output, &args.resolver_cache, &review.checkout)?;
     let scratch = tempfile::tempdir().map_err(|_| fail("cannot stage Cargo preparation"))?;
     let mut report = prepare_resolution(&review, &args.resolver_image, &cache, scratch.path())?;
+    if let (Some(plan), Some(scanner)) = (args.trivy_report, args.scanner_image) {
+        report.security = Some(crate::advisories::cargo::verify(
+            &report,
+            scratch.path(),
+            &cache,
+            &plan,
+            scanner,
+        )?);
+    }
     review.verify_current()?;
     let patch = prepare::publish_patch(scratch.path(), &parent, &output)?;
     report.patch_sha256 = crate::digest_bytes(&patch);

@@ -1,4 +1,5 @@
 //! Match a bounded, operator-supplied Trivy filesystem report to local lockfile evidence.
+pub(crate) mod cargo;
 pub(crate) mod leaf;
 use super::{Failure, digest_bytes, local_inventory, pr_context::read};
 use clap::Args as ClapArgs;

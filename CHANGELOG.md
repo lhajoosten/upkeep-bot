@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.0-rc.3
+
+- [Cargo advisory preparation](docs/cargo.md#direct-cargo-advisory-preparation-in-the-rc3-candidate) can select a direct crates.io patch from a complete Trivy report. The offline resolver must preserve the dependency graph and the follow-up scan must clear the findings.
+- Existing Cargo preparation without an advisory report and the npm and uv workflows retain their interfaces.
+
 ## v1.0.0-rc.2
 
 This candidate is for private qualification. Keep production consumers on their reviewed versions.
