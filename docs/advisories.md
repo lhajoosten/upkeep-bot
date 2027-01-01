@@ -1,5 +1,7 @@
 # Match a Trivy scan to dependency inventory
 
+For the RC3 candidate, use the separate [direct Cargo preparation path](cargo.md#direct-cargo-advisory-preparation-in-the-rc3-candidate) for a single root crates.io dependency.
+
 Run Trivy from the repository root using your approved scanner and database. This example was exercised with Trivy 0.76.2 and an existing vulnerability database. The shell runs Upkeep only if the scan succeeds.
 
 ```sh
