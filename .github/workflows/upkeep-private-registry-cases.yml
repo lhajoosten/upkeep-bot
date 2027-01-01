@@ -55,9 +55,9 @@ jobs:
           chmod 500 "$UPKEEP_BINARY"
           printf '%s  %s\n' 'e307f757a7f8961c225a3c888d493efab9185764ec2b828780d6dce84cf1c15a' "$UPKEEP_BINARY" | sha256sum --check --status
           case "$("$UPKEEP_BINARY" --version)" in *'1.0.0-rc.3'*) ;; *) exit 1 ;; esac
-          resolver='node@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214'
+          resolver='node@sha256:4efb752c7d33702f7c9411ee09342c53b41dacc97fa06620593b20c33521bc7c'
           docker pull --platform linux/amd64 "$resolver" >/dev/null
-          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$resolver")" = 'sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 linux/amd64'
+          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$resolver")" = 'sha256:4efb752c7d33702f7c9411ee09342c53b41dacc97fa06620593b20c33521bc7c linux/amd64'
       - name: Run fixed case through repository-scoped Upkeep App
         env:
           UPKEEP_APP_ID: ${{ vars.UPKEEP_APP_ID }}

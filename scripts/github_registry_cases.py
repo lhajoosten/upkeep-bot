@@ -26,7 +26,8 @@ BASE_SHA = "150d1d8c491964de475fe63f274a3bc233f129dd"
 IMAGE = "docker.io/lhajoosten/upkeep-bot@sha256:75b330f5b79cb0de8f2762cb7d1b0902aa3d80074481af44bd4616084b48b25e"
 MANIFEST_CASES = {"npm": "npm-grouped-patch", "pnpm": "pnpm-catalog",
                   "cargo": "cargo-pinned", "npm-lockfile": "npm-lockfile-only"}
-NODE_IMAGE = "node@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214"
+NODE_IMAGE = "node@sha256:4efb752c7d33702f7c9411ee09342c53b41dacc97fa06620593b20c33521bc7c"
+NODE_CONFIG_ID = "sha256:7df5359c70915aa7be1b0e979c65bc453c7e1377e1151462ffd1ab02ab066104"
 CASES = {
     "npm": ["npm-group/package.json", "npm-range/package.json", "npm-major/package.json"],
     "pnpm": ["web/package.json", "web/pnpm-lock.yaml", "web/pnpm-workspace.yaml"],
@@ -159,11 +160,29 @@ def verified_lockfile_plan(runner: Runner, root: Path, workspace: Path, config: 
     return plan
 
 
+def validate_resolver_metadata(local: dict, manifest: dict) -> str:
+    manifest_digest = NODE_IMAGE.split("@", 1)[1]
+    require(local.get("Id") == manifest_digest, "local resolver image ID differs from the pinned platform manifest")
+    require(local.get("Os") == "linux" and local.get("Architecture") == "amd64",
+            "resolver image platform is not linux/amd64")
+    require(NODE_IMAGE in local.get("RepoDigests", []), "local resolver RepoDigest differs from the pinned manifest")
+    require(manifest.get("mediaType") == "application/vnd.oci.image.manifest.v1+json",
+            "resolver reference is not a platform image manifest")
+    require(manifest.get("config", {}).get("digest") == NODE_CONFIG_ID,
+            "resolver image config digest differs from the reviewed config")
+    return local["Id"]
+
+
 def resolver_identity() -> str:
-    identity = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}",
-                                        NODE_IMAGE], text=True, stderr=subprocess.DEVNULL, timeout=30).strip().split()
-    require(identity == [NODE_IMAGE.split("@", 1)[1], "linux/amd64"], "unexpected resolver image identity")
-    return identity[0]
+    raw_local = subprocess.check_output(["docker", "image", "inspect", NODE_IMAGE],
+                                        text=True, stderr=subprocess.DEVNULL, timeout=30)
+    raw_manifest = subprocess.check_output(["docker", "buildx", "imagetools", "inspect", NODE_IMAGE, "--raw"],
+                                           text=True, stderr=subprocess.DEVNULL, timeout=60)
+    local_values = json.loads(raw_local)
+    require(isinstance(local_values, list) and len(local_values) == 1, "resolver image inspect is ambiguous")
+    local = local_values[0]
+    manifest = json.loads(raw_manifest)
+    return validate_resolver_metadata(local, manifest)
 
 
 def seed_npm_cache(workspace: Path) -> Path:
@@ -373,6 +392,20 @@ def run() -> int:
 
 def self_test() -> None:
     validate("npm", REPO_ID, IMAGE, CASES["npm"])
+    local = {"Id": NODE_IMAGE.split("@", 1)[1], "Os": "linux", "Architecture": "amd64",
+             "RepoDigests": [NODE_IMAGE]}
+    manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": {"digest": NODE_CONFIG_ID}}
+    require(validate_resolver_metadata(local, manifest) == local["Id"], "resolver metadata positive control failed")
+    for invalid_local, invalid_manifest in [
+        ({**local, "Id": NODE_CONFIG_ID}, manifest),
+        (local, {**manifest, "config": {"digest": "sha256:" + "0" * 64}}),
+    ]:
+        try:
+            validate_resolver_metadata(invalid_local, invalid_manifest)
+        except SchedulerError:
+            continue
+        raise AssertionError("resolver identity negative control passed")
     negatives = [
         ("npm", REPO_ID + 1, IMAGE, CASES["npm"]),
         ("npm", REPO_ID, IMAGE.replace("75b330", "85b330"), CASES["npm"]),
@@ -384,7 +417,7 @@ def self_test() -> None:
         except SchedulerError:
             continue
         raise AssertionError("negative control passed")
-    print("3 negative controls rejected")
+    print("5 negative controls rejected")
 
 
 if __name__ == "__main__":
