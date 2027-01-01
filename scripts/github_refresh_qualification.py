@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -85,36 +86,59 @@ def verify_commit(token: str, head: str, tree: str, parent: str) -> None:
             "Qualification commit differs from its reviewed tree or base.")
 
 
-def open_pr(token: str, branch: str, head: str, expected_base: str, title: str, body: str) -> str:
-    query = urlencode({"state": "all", "head": f"{OWNER}:{branch}", "base": "main", "per_page": 100})
+@dataclass(frozen=True)
+class PRProposal:
+    branch: str
+    head: str
+    base: str
+    title: str
+    body: str
+
+
+def active_bot_pr(pr: dict) -> bool:
+    return all((pr.get("state") == "open", pr.get("draft") is False,
+                pr.get("user", {}).get("id") == BOT_ID))
+
+
+def exact_pr_head(pr: dict, proposal: PRProposal) -> bool:
+    head = pr.get("head", {})
+    return all((head.get("repo", {}).get("id") == REPOSITORY_ID,
+                head.get("sha") == proposal.head, head.get("ref") == proposal.branch))
+
+
+def exact_pr_base(pr: dict, proposal: PRProposal) -> bool:
+    base = pr.get("base", {})
+    return all((base.get("ref") == "main", base.get("sha") == proposal.base))
+
+
+def exact_pr_text(pr: dict, proposal: PRProposal) -> bool:
+    return all((pr.get("title") == proposal.title, pr.get("body") == proposal.body))
+
+
+def verify_pr(pr: dict, proposal: PRProposal) -> None:
+    require(active_bot_pr(pr), "Qualification PR is not an active bot PR.")
+    require(exact_pr_head(pr, proposal), "Qualification PR head differs from the exact proposal.")
+    require(exact_pr_base(pr, proposal), "Qualification PR base differs from the exact proposal.")
+    require(exact_pr_text(pr, proposal), "Qualification PR text differs from the exact proposal.")
+
+
+def open_pr(token: str, proposal: PRProposal) -> str:
+    query = urlencode({"state": "all", "head": f"{OWNER}:{proposal.branch}", "base": "main", "per_page": 100})
     matches = api(f"/repos/{REPOSITORY}/pulls?{query}", token)
     require(isinstance(matches, list) and len(matches) <= 100, "Could not verify qualification PR history.")
     if matches:
         require(len(matches) == 1, "Ambiguous qualification PR history.")
         pr = api(f"/repos/{REPOSITORY}/pulls/{matches[0]['number']}", token)
-        require(pr.get("state") == "open" and pr.get("draft") is False
-                and pr.get("user", {}).get("id") == BOT_ID
-                and pr.get("head", {}).get("repo", {}).get("id") == REPOSITORY_ID
-                and pr.get("head", {}).get("sha") == head and pr.get("head", {}).get("ref") == branch
-                and pr.get("base", {}).get("ref") == "main" and pr.get("base", {}).get("sha") == expected_base
-                and pr.get("title") == title and pr.get("body") == body,
-                "Existing qualification PR differs from the exact approved proposal.")
+        verify_pr(pr, proposal)
         return "existing"
     created = api(f"/repos/{REPOSITORY}/pulls", token, "POST",
-                  {"title": title, "head": branch, "base": "main", "body": body, "draft": False})
+                  {"title": proposal.title, "head": proposal.branch, "base": "main",
+                   "body": proposal.body, "draft": False})
     number = created.get("number")
     require(type(number) is int, "GitHub did not return a qualification PR.")
     observed = api(f"/repos/{REPOSITORY}/pulls/{number}", token)
-    require(observed.get("state") == "open" and observed.get("draft") is False
-            and observed.get("user", {}).get("id") == BOT_ID
-            and observed.get("head", {}).get("repo", {}).get("id") == REPOSITORY_ID
-            and observed.get("head", {}).get("sha") == head
-            and observed.get("head", {}).get("ref") == branch
-            and observed.get("base", {}).get("ref") == "main"
-            and observed.get("base", {}).get("sha") == expected_base,
-            "Qualification PR readback differs from the exact proposal.")
+    verify_pr(observed, proposal)
     return "created"
-
 
 def open_fixture(runner: Runner) -> str:
     token = runner.token(REPOSITORY_ID, {"contents": "read", "pull_requests": "write"})
@@ -123,9 +147,11 @@ def open_fixture(runner: Runner) -> str:
         require(ref(token, "main") == FIXTURE_PARENT, "Private canary main moved before fixture PR creation.")
         require(ref(token, FIXTURE_BRANCH) == FIXTURE_HEAD, "Fixture branch head moved.")
         verify_commit(token, FIXTURE_HEAD, FIXTURE_TREE, FIXTURE_PARENT)
-        return open_pr(token, FIXTURE_BRANCH, FIXTURE_HEAD, FIXTURE_PARENT,
-                       "test(deps): add isolated Upkeep refresh fixture",
-                       "Private synthetic qualification fixture only. Adds one isolated npm dependency pin for the Upkeep same-PR refresh exercise. No consumer behavior or production configuration changes.")
+        proposal = PRProposal(
+            FIXTURE_BRANCH, FIXTURE_HEAD, FIXTURE_PARENT,
+            "test(deps): add isolated Upkeep refresh fixture",
+            "Private synthetic qualification fixture only. Adds one isolated npm dependency pin for the Upkeep same-PR refresh exercise. No consumer behavior or production configuration changes.")
+        return open_pr(token, proposal)
     finally:
         revoke(token)
 
@@ -154,9 +180,11 @@ def open_base_advance(runner: Runner) -> str:
                 and marker[0].get("type") == "blob" and marker[0].get("mode") == "100644"
                 and marker[0].get("sha") == ADVANCE_BLOB,
                 "Base-advance marker tree differs from the reviewed fixture.")
-        return open_pr(token, ADVANCE_BRANCH, head, base,
-                       "test: advance private Upkeep refresh fixture base",
-                       "Private synthetic qualification fixture only. Adds one inert marker file so the receipt-bound Kleur draft can be synchronized after independent review and normal merge.")
+        proposal = PRProposal(
+            ADVANCE_BRANCH, head, base,
+            "test: advance private Upkeep refresh fixture base",
+            "Private synthetic qualification fixture only. Adds one inert marker file so the receipt-bound Kleur draft can be synchronized after independent review and normal merge.")
+        return open_pr(token, proposal)
     finally:
         revoke(token)
 
@@ -176,25 +204,39 @@ def cli_json(args: list[str], *, stdin: bytes | None = None) -> dict:
     return value
 
 
+def validate_kleur_update(item: dict) -> None:
+    declaration = item.get("declaration", {})
+    valid = all((
+        declaration.get("manifest") == "package.json",
+        declaration.get("group") == "dependencies",
+        declaration.get("ecosystem") == "npm",
+        declaration.get("requirement") == "4.1.4",
+        item.get("target") == "4.1.5",
+        item.get("baseline") == "4.1.4",
+        item.get("action") == "update_candidate",
+    ))
+    require(valid, "Kleur proposal differs from the reviewed routine update.")
+
+
+def validate_picocolors_retained(item: dict) -> None:
+    declaration = item.get("declaration", {})
+    valid = all((
+        item.get("action") == "retain_pin",
+        declaration.get("requirement") == "1.1.0",
+    ))
+    require(valid, "Existing canary dependency was unexpectedly selected.")
+
+
 def qualify_plan(plan: dict, base: str) -> None:
-    require(plan.get("complete") is True and plan.get("base_revision") == base,
+    require(all((plan.get("complete") is True, plan.get("base_revision") == base)),
             "Dependency plan is incomplete or bound to a different base.")
     entries = plan.get("entries")
     require(isinstance(entries, list) and len(entries) == 2, "Dependency plan includes unexpected entries.")
     updates = [item for item in entries if item.get("declaration", {}).get("name") == "kleur"]
     retained = [item for item in entries if item.get("declaration", {}).get("name") == "picocolors"]
-    require(len(updates) == len(retained) == 1, "Dependency plan differs from the fixed package scope.")
-    item = updates[0]
-    declaration = item.get("declaration", {})
-    require(declaration.get("manifest") == "package.json" and declaration.get("group") == "dependencies"
-            and declaration.get("ecosystem") == "npm" and declaration.get("requirement") == "4.1.4"
-            and item.get("target") == "4.1.5" and item.get("baseline") == "4.1.4"
-            and item.get("action") == "update_candidate",
-            "Kleur proposal differs from the reviewed routine update.")
-    require(retained[0].get("action") == "retain_pin"
-            and retained[0].get("declaration", {}).get("requirement") == "1.1.0",
-            "Existing canary dependency was unexpectedly selected.")
-
+    require(len(updates) == 1 and len(retained) == 1, "Dependency plan differs from the fixed package scope.")
+    validate_kleur_update(updates[0])
+    validate_picocolors_retained(retained[0])
 
 def prepare_kleur(runner: Runner, repo: dict) -> str:
     read_token = runner.token(REPOSITORY_ID, {"contents": "read", "pull_requests": "read"})

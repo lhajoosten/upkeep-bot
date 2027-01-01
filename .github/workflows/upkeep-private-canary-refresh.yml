@@ -41,7 +41,7 @@ jobs:
           echo '27478d2b14e6dd2d5cc4b7acb67e75e90d5ed4a424059a99d7e340a4fea9d9c0  scripts/github_scheduler.py' | sha256sum -c -
           echo '6cb4d05533f15f890072c92c2d44722e73b6d3e9c82c5bf75e263e2262b01f57  scripts/github_pin_publisher.py' | sha256sum -c -
           echo '825d9c5c651af80b20dd6ce5cb2a4f92ba989855c573d3155c8c665bc393b3ac  scripts/github_dependency_publisher.py' | sha256sum -c -
-          echo 'c53a9d7eaef07e7484c89194eee17fb1821fc448ab4a88beba85cc5f06509b27  scripts/github_refresh_qualification.py' | sha256sum -c -
+          echo 'f8b33436c7c7a7279791499042833839120bdfd2d75e47aa9ac70b733a1d5c86  scripts/github_refresh_qualification.py' | sha256sum -c -
           echo '513c19f6464b8a92b7278091ffd9638edae9973830df8ba27343e8b687f17c17  scripts/qualification/kleur-catalog.json' | sha256sum -c -
       - name: Extract and verify the published Upkeep RC3 executable
         env:
