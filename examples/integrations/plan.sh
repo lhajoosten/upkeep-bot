@@ -30,4 +30,24 @@ cd "$provider"
 "$binary" install --prod --ignore-scripts --ignore-pnpmfile --frozen-lockfile --registry="$registry" --reporter=silent
 INSTALL
 unset GH_TOKEN ROLLING_RELEASE_REGISTRY_AUTHORIZATION ROLLING_RELEASE_SOURCE_OCI_AUTHORIZATION
+canonical=https://source.tanstack.com/@lhajoosten/upkeep-bot.git
+native=$(git config --get remote.origin.url)
+case "$native" in
+    http://git.tanstack-source.internal/@lhajoosten/upkeep-bot|http://git.tanstack-source.internal/@lhajoosten/upkeep-bot.git|"$canonical")
+        ;;
+    *) echo "Unexpected Upkeep checkout origin" >&2; exit 1 ;;
+esac
+
+check_main() {
+    [[ $(git symbolic-ref --short HEAD) == main ]]
+    [[ $(git rev-parse HEAD) == "$RR_EXPECTED_SHA" ]]
+    [[ $(git ls-remote --exit-code "$1" refs/heads/main | cut -f1) == "$RR_EXPECTED_SHA" ]]
+}
+
+# Keep the protected transport for ref checks. RR uses the canonical URL for
+# Git repository identity and its separate Source adapter for live evidence.
+check_main origin
+git remote rename origin protected-source
+git remote add origin "$canonical"
 node "$root/examples/integrations/source-release-plan.mjs" "$provider" "$root"
+check_main protected-source
