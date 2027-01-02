@@ -2,9 +2,13 @@
 
 Upkeep discovers dependencies, checks eligible releases and proposes verified changes for review. Keep local discovery offline and read-only. Treat repository scripts as untrusted.
 
-## v0.7.0 baseline
+## V1 status
 
-[Version 0.7.0](https://github.com/lhajoosten/upkeep-bot/releases/tag/v0.7.0) supports controlled adoption. Start with [report-only monitoring](monitoring.md), review a prepared patch and its evidence, then authorize draft publication for one repository. Keep merging under human review.
+Use the [qualification record](v1-qualification.md) for current adoption decisions. Keep delivery report-only. M0 freezes existing consumer contracts. M1 covers discovery, selection and immutable preparation. M2 shares replay tests. M3 qualifies each provider against its own authorization and concurrency model. M4 checks migration and samples. Major release approval remains separate.
+
+## Historical v0.7.0 baseline
+
+[Version 0.7.0](https://github.com/lhajoosten/upkeep-bot/releases/tag/v0.7.0) was evaluated for controlled adoption using [report-only monitoring](monitoring.md), review a prepared patch and its evidence, then authorize draft publication for one repository. Keep merging under human review.
 
 - [Azure delivery](azure-delivery.md) supports repeat publication and guarded replacement. An unchanged replay can return the existing draft. Replacing a changed group requires retained evidence and matching review text.
 - [pnpm preparation](pnpm.md) supports workspace declarations and catalogs. [Release matching](pr-context.md) can use approved upstream snapshots. Foundry selection is optional.
@@ -13,7 +17,7 @@ Upkeep discovers dependencies, checks eligible releases and proposes verified ch
 
 See [operational readiness](operational-readiness.md) for what has been exercised on hosted agents and where integration evidence is still missing.
 
-## v0.8.0 goals
+## Historical v0.8.0 goals
 
 The [milestone](https://github.com/lhajoosten/upkeep-bot/milestone/2) tracks acceptance and blockers. The following are verification goals for the next release.
 

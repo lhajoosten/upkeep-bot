@@ -1,6 +1,6 @@
 //! GitLab.com offline delivery preview and read-only inspection.
 mod publish;
-use super::{Failure, azure, delivery_files, pr_context, review};
+use super::{Failure, delivery_files, pr_context, review};
 use clap::Args as ClapArgs;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -97,7 +97,7 @@ fn read_target(args: &Args) -> Result<Target, Failure> {
     if target.project_id == 0
         || target.bot_id == 0
         || !project_path(&target.project_path)
-        || !azure::branch_name(&target.branch)
+        || !review::branch_name(&target.branch)
     {
         return Err(Failure::new(
             5,
@@ -120,15 +120,7 @@ fn verified_changes(
     if !sha(&report.base_revision) {
         return Err(Failure::new(5, "GitLab requires a SHA-1 base commit"));
     }
-    let embedded = delivery_files::embedded(report)?;
-    let changes = delivery_files::apply(&args.path, report, &args.evidence.patch)?;
-    if embedded.is_some_and(|files| files != changes) {
-        return Err(Failure::new(
-            5,
-            "embedded delivery content differs from verified patch",
-        ));
-    }
-    Ok(changes)
+    delivery_files::verified_patch(&args.path, report, &args.evidence.patch)
 }
 
 pub(super) fn run(args: Args, publish: bool) -> Result<(), Failure> {

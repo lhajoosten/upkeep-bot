@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::{Duration, Instant};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+// Azure ref updates can outpace the PR list/detail read models. Retry only an
+// exact pre-promotion source SHA after the staged CAS and all other PR metadata match.
+const POST_CAS_READBACK_ATTEMPTS: usize = 5;
+const POST_CAS_READBACK_DELAY: Duration = Duration::from_millis(200);
 
 // A server delay is a minimum. Leave ambiguous or unsupported values (including
 // HTTP dates) to a later run instead of guessing when the service is ready.
@@ -59,6 +63,15 @@ struct Guard<'a> {
     token: String,
     ledger: Ledger,
     limit: Option<u32>,
+}
+
+pub(super) struct PostCasReadback<'a> {
+    previous_head: &'a str,
+    head: &'a str,
+    staging: &'a str,
+    target_head: &'a str,
+    title: &'a serde_json::Value,
+    description: &'a serde_json::Value,
 }
 
 fn ledger_file(ledger: &Ledger) -> Result<String, Failure> {
@@ -336,60 +349,9 @@ impl Pull {
     }
 }
 
-fn latest_iteration(iterations: &[Iteration], head: &str) -> Result<Option<u64>, Failure> {
-    if iterations.len() > 1000 {
-        return Err(Failure::new(5, "Azure iteration limit exceeded"));
-    }
-    let Some(latest) = iterations.iter().max_by_key(|i| i.id) else {
-        return Ok(None);
-    };
-    if latest.id == 0
-        || iterations.iter().filter(|i| i.id == latest.id).count() != 1
-        || !latest
-            .source_ref_commit
-            .as_ref()
-            .is_some_and(|c| c.commit_id.eq_ignore_ascii_case(head))
-    {
-        return Ok(None);
-    }
-    Ok(Some(latest.id))
-}
-
-fn status_state(state: Option<&str>) -> &'static str {
-    match state {
-        Some("pending") => "pending",
-        Some("succeeded") => "succeeded",
-        Some("failed") => "failed",
-        Some("error") => "error",
-        Some("notApplicable") => "not_applicable",
-        _ => "unknown",
-    }
-}
-
-fn observations(statuses: Vec<Status>, latest: u64) -> Result<Vec<StatusObservation>, Failure> {
-    if statuses.len() > 1000 {
-        return Err(Failure::new(5, "Azure iteration status limit exceeded"));
-    }
-    let mut observations = Vec::with_capacity(statuses.len());
-    for status in statuses {
-        if status.id == 0
-            || status.iteration_id != Some(latest)
-            || status.context.name.is_empty()
-            || status.context.name.len() > 1024
-            || status.context.genre.len() > 1024
-        {
-            return Err(Failure::new(5, "invalid Azure iteration status"));
-        }
-        let state = status_state(status.state.as_deref()).to_owned();
-        observations.push(StatusObservation {
-            id: status.id,
-            context: status.context,
-            state,
-        });
-    }
-    observations.sort_by_key(|s| s.id);
-    Ok(observations)
-}
+mod iteration;
+mod ref_result;
+use iteration::{latest_iteration, observations};
 
 fn edited_path(row: &serde_json::Value) -> Result<&str, Failure> {
     let path = row
@@ -881,10 +843,10 @@ impl Remote {
                 "oldObjectId": "0000000000000000000000000000000000000000",
                 "newObjectId": base,
             }]);
-            if let Err(error) = self.post("refs", &request)
-                && self.reference(source)?.is_none()
-            {
-                return Err(error);
+            match self.post("refs", &request) {
+                Ok(reply) => ref_result::verify(&reply, source, &"0".repeat(40), base)?,
+                Err(error) if self.reference(source)?.is_none() => return Err(error),
+                Err(_) => {}
             }
         }
         let reference = self
@@ -948,13 +910,34 @@ impl Remote {
         Ok(observation)
     }
 
-    fn check_active_pr(&self, identity: &PullIdentity<'_>, head: &str) -> Result<(), Failure> {
-        let PullIdentity { id, source, .. } = *identity;
+    // The list can truncate descriptions. Only the detail response can bind
+    // the active draft to the exact text rendered from the retained evidence.
+    fn check_active_detail(
+        &self,
+        identity: &PullIdentity<'_>,
+        head: &str,
+        draft: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let detail: serde_json::Value = self.get(&format!("pullrequests/{}", identity.id), &[])?;
+        if !identity.matches_detail(&detail, head, draft) {
+            return Err(Failure::new(
+                5,
+                "Azure draft title, description or ownership differs from verified review context; review the existing PR",
+            ));
+        }
+        Ok(())
+    }
 
+    fn check_active_pr(
+        &self,
+        identity: &PullIdentity<'_>,
+        head: &str,
+        draft: &serde_json::Value,
+    ) -> Result<(), Failure> {
         let page: Page<serde_json::Value> = self.get(
             "pullrequests",
             &[
-                ("searchCriteria.sourceRefName", source),
+                ("searchCriteria.sourceRefName", identity.source),
                 ("searchCriteria.status", "active"),
                 ("$top", "101"),
             ],
@@ -962,23 +945,156 @@ impl Remote {
         let [pr] = &page.value[..] else {
             return Err(Failure::new(5, "ambiguous Azure active PR"));
         };
-        let detail: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-        let matches = |pr: &serde_json::Value| {
-            identity.matches(pr)
-                && pr["isDraft"] == true
-                && pr
-                    .pointer("/lastMergeSourceCommit/commitId")
-                    .and_then(|v| v.as_str())
-                    == Some(head)
-        };
-        if !matches(pr) || !matches(&detail) {
+        if !identity.matches_draft(pr, head) {
             return Err(Failure::new(5, "Azure active PR identity changed"));
+        }
+        self.check_active_detail(identity, head, draft)
+    }
+
+    fn check_post_cas_refs(
+        &self,
+        identity: &PullIdentity<'_>,
+        readback: &PostCasReadback<'_>,
+    ) -> Result<(), Failure> {
+        if self.head(identity.source)?.as_deref() != Some(readback.head)
+            || self.head(readback.staging)?.as_deref() != Some(readback.head)
+            || self.head(identity.base)?.as_deref() != Some(readback.target_head)
+        {
+            return Err(Failure::new(
+                5,
+                "Azure refs changed after refresh promotion",
+            ));
         }
         Ok(())
     }
 
+    fn post_cas_merge_queued(pr: &serde_json::Value) -> Result<bool, Failure> {
+        // A newly promoted source can still be queued for Azure merge evaluation.
+        // Never confirm the promotion until both reads report successful evaluation.
+        match pr["mergeStatus"].as_str() {
+            Some("succeeded") => Ok(false),
+            Some("queued") => Ok(true),
+            _ => Err(Failure::new(5, "Azure merge evaluation was not successful")),
+        }
+    }
+
+    fn check_post_cas_pr(
+        &self,
+        identity: &PullIdentity<'_>,
+        readback: &PostCasReadback<'_>,
+        pr: &serde_json::Value,
+    ) -> Result<bool, Failure> {
+        if !identity.matches(pr)
+            || pr["isDraft"] != true
+            || pr.get("title") != Some(readback.title)
+            || pr
+                .pointer("/lastMergeTargetCommit/commitId")
+                .and_then(|value| value.as_str())
+                != Some(readback.target_head)
+        {
+            return Err(Failure::new(5, "Azure active PR identity changed"));
+        }
+        let queued = Self::post_cas_merge_queued(pr)?;
+        match pr
+            .pointer("/lastMergeSourceCommit/commitId")
+            .and_then(|value| value.as_str())
+        {
+            Some(observed) if observed == readback.head => Ok(queued),
+            Some(observed) if observed == readback.previous_head => Ok(true),
+            _ => Err(Failure::new(
+                5,
+                "Azure active PR source head changed during refresh readback",
+            )),
+        }
+    }
+
+    fn check_active_pr_after_cas(
+        &self,
+        identity: &PullIdentity<'_>,
+        readback: &PostCasReadback<'_>,
+    ) -> Result<(), Failure> {
+        for attempt in 0..POST_CAS_READBACK_ATTEMPTS {
+            self.check_post_cas_refs(identity, readback)?;
+            let page: Page<serde_json::Value> = self.get(
+                "pullrequests",
+                &[
+                    ("searchCriteria.sourceRefName", identity.source),
+                    ("searchCriteria.status", "active"),
+                    ("$top", "101"),
+                ],
+            )?;
+            let [listed] = &page.value[..] else {
+                return Err(Failure::new(5, "ambiguous Azure active PR"));
+            };
+            let mut stale_readback = self.check_post_cas_pr(identity, readback, listed)?;
+            let detail: serde_json::Value =
+                self.get(&format!("pullrequests/{}", identity.id), &[])?;
+            // Azure truncates descriptions in list results. Verify the complete
+            // metadata on the detail response on every attempt, including retries.
+            if detail.get("description") != Some(readback.description) {
+                return Err(Failure::new(5, "Azure active PR description changed"));
+            }
+            stale_readback |= self.check_post_cas_pr(identity, readback, &detail)?;
+            self.check_post_cas_refs(identity, readback)?;
+            if !stale_readback {
+                return Ok(());
+            }
+            if attempt + 1 < POST_CAS_READBACK_ATTEMPTS {
+                std::thread::sleep(POST_CAS_READBACK_DELAY);
+            }
+        }
+        Err(Failure::new(
+            5,
+            "Azure active PR source head readback remained stale after refresh promotion",
+        ))
+    }
+
+    pub(super) fn verify_active_after_cas(
+        &self,
+        identity: &PullIdentity<'_>,
+        report: &super::pr_context::Prepared,
+        changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        readback: &PostCasReadback<'_>,
+    ) -> Result<serde_json::Value, Failure> {
+        let PullIdentity {
+            id,
+            bot,
+            base,
+            source,
+        } = *identity;
+        let target_head = self
+            .head(base)?
+            .ok_or_else(|| Failure::new(5, "missing Azure target"))?;
+        if target_head != report.base_revision || target_head != readback.target_head {
+            return Err(Failure::new(
+                5,
+                "Azure base advanced after refresh promotion",
+            ));
+        }
+        if self.head(source)?.as_deref() != Some(readback.head) {
+            return Err(Failure::new(
+                5,
+                "Azure source changed after refresh promotion",
+            ));
+        }
+        self.check_active_pr_after_cas(identity, readback)?;
+        let marker = self.marker(report)?;
+        let (base_tree, source_tree, depth) =
+            self.verify_active_commit(identity, (readback.head, &marker), report, changes)?;
+        self.check_active_pr_after_cas(identity, readback)?;
+        self.ensure_heads(source, readback.head, base, &target_head)?;
+        Ok(
+            serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
+            "base":report.base_revision, "target_ref":base, "repository_id":self.repository_id,
+            "bot_id":bot,
+            "target_head":target_head, "source_ref":source,
+            "source_head":readback.head, "source_depth":depth, "base_tree":base_tree, "source_tree":source_tree, "patch_sha256":report.patch_sha256}),
+        )
+    }
+
     pub(super) fn verify_active(
         &self,
+        draft: &serde_json::Value,
         identity: &PullIdentity<'_>,
         report: &super::pr_context::Prepared,
         changes: &std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -995,11 +1111,11 @@ impl Remote {
         let head = self
             .head(source)?
             .ok_or_else(|| Failure::new(5, "missing Azure active source"))?;
-        self.check_active_pr(identity, &head)?;
+        self.check_active_pr(identity, &head, draft)?;
         let marker = self.marker(report)?;
         let (base_tree, source_tree, depth) =
             self.verify_active_commit(identity, (&head, &marker), report, changes)?;
-        self.check_active_pr(identity, &head)?;
+        self.check_active_pr(identity, &head, draft)?;
         self.ensure_heads(source, &head, base, &target_head)?;
         Ok(
             serde_json::json!({"mode":"verify_active", "result":"verified", "pull_request_id":id,
@@ -1228,6 +1344,22 @@ pub(super) struct PullIdentity<'a> {
 }
 
 impl PullIdentity<'_> {
+    fn matches_detail(
+        &self,
+        pr: &serde_json::Value,
+        head: &str,
+        draft: &serde_json::Value,
+    ) -> bool {
+        self.matches_draft(pr, head)
+            && ["title", "description"]
+                .into_iter()
+                .all(|field| draft[field].as_str().is_some_and(|text| pr[field] == text))
+    }
+
+    fn matches_draft(&self, pr: &serde_json::Value, head: &str) -> bool {
+        self.matches(pr) && pr["isDraft"] == true && pr["lastMergeSourceCommit"]["commitId"] == head
+    }
+
     fn matches(&self, pr: &serde_json::Value) -> bool {
         pr["pullRequestId"].as_u64() == Some(self.id)
             && pr["sourceRefName"] == self.source
@@ -1517,27 +1649,9 @@ impl Remote {
         Ok(1)
     }
 
-    fn verify_group_text(
-        &self,
-        full: &serde_json::Value,
-        draft: &serde_json::Value,
-        status: &str,
-    ) -> Result<(), Failure> {
-        if self.refreshable_groups
-            && (full["title"] != draft["title"] || (status == "active" && full["isDraft"] != true))
-        {
-            return Err(Failure::new(
-                5,
-                "refreshable group draft title or draft state differs",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn verify_advisory_pr(
+    fn verify_completed_review(
         &self,
         identity: &PullIdentity<'_>,
-        status: &str,
         draft: &serde_json::Value,
     ) -> Result<(), Failure> {
         let PullIdentity {
@@ -1547,11 +1661,13 @@ impl Remote {
             bot,
         } = *identity;
         let full: serde_json::Value = self.get(&format!("pullrequests/{id}"), &[])?;
-        self.verify_group_text(&full, draft, status)?;
+        if self.refreshable_groups && full["title"] != draft["title"] {
+            return Err(Failure::new(5, "completed Azure group title differs"));
+        }
         if full["pullRequestId"].as_u64() != Some(id)
             || full["sourceRefName"] != source
             || full["targetRefName"] != base
-            || full["status"] != status
+            || full["status"] != "completed"
             || !full
                 .pointer("/createdBy/id")
                 .and_then(|v| v.as_str())
@@ -2064,14 +2180,13 @@ impl Publication<'_> {
             return Ok(None);
         };
         if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
-            self.remote.verify_advisory_pr(
+            self.remote.verify_completed_review(
                 &PullIdentity {
                     id: *id,
                     source: self.source,
                     base: self.base,
                     bot: self.bot,
                 },
-                "completed",
                 self.draft,
             )?;
         }
@@ -2261,18 +2376,18 @@ impl Publication<'_> {
                 "Azure PR state changed during reconciliation",
             ));
         }
-        if self.report.security.is_some() || self.report.runtime || self.remote.refreshable_groups {
-            self.remote.verify_advisory_pr(
-                &PullIdentity {
-                    id,
-                    source: self.source,
-                    base: self.base,
-                    bot: self.bot,
-                },
-                "active",
-                self.draft,
-            )?;
-        }
+        self.remote.check_active_detail(
+            &PullIdentity {
+                id,
+                source: self.source,
+                base: self.base,
+                bot: self.bot,
+            },
+            head,
+            self.draft,
+        )?;
+        self.remote
+            .ensure_heads(self.source, head, self.base, &self.report.base_revision)?;
         Ok(
             serde_json::json!({"mode":"publish","result":outcome,"pull_request_id":id,"base":self.report.base_revision,"source_ref":self.source,"source_head":head}),
         )

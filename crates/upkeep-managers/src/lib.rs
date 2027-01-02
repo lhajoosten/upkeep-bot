@@ -13,7 +13,9 @@ use upkeep_core::{Diagnostic, DiagnosticCode, Ecosystem, ScanReport};
 mod cargo_inventory;
 pub use cargo_inventory::{CargoDependency, CargoError, CargoInventory, cargo_inventory};
 mod inventory;
+mod repository;
 pub use inventory::{inventory, inventory_with_exclusions};
+pub use repository::{RepositoryInventory, repository_inventory};
 mod npm;
 mod pnpm;
 pub use pnpm::{
@@ -100,7 +102,7 @@ pub fn scan_with_exclusions(
         root,
         options,
         exclusions,
-        (|_| {}, |_| {}, |_, _| {}),
+        (|_| {}, |_| true, |_, _| {}),
     )
 }
 
@@ -127,7 +129,7 @@ fn scan_directory(
     exclusions: &[PathBuf],
     (mut excluded, mut candidate, mut observe): (
         impl FnMut(PathBuf),
-        impl FnMut(&Path),
+        impl FnMut(&Path) -> bool,
         impl FnMut(&Path, &str),
     ),
 ) -> Result<ScanReport, ScanError> {
@@ -150,8 +152,7 @@ fn scan_directory(
         exclusions,
         |path| {
             let ecosystem = selected_manifest(path, options, &mut excluded)?;
-            candidate(path);
-            Some(ecosystem)
+            candidate(path).then_some(ecosystem)
         },
         |path, ecosystem, report| parse_file(directory, path, ecosystem, report, &mut observe),
     )
@@ -224,16 +225,9 @@ fn scan_limit_reached(visited: usize, report: &mut ScanReport) -> bool {
         );
         return true;
     }
-    if report.dependencies.len() + report.diagnostics.len() >= MAX_RECORDS {
-        diagnostic(
-            report,
-            Path::new("."),
-            DiagnosticCode::Limit,
-            "report limit exceeded (10000 records); scan a smaller directory",
-        );
-        return true;
-    }
-    false
+    // The next entry may be a lockfile or another ignored path. Only an
+    // attempted extra record can exhaust the inclusive discovery budget.
+    report.dependencies.len() + report.diagnostics.len() > MAX_RECORDS
 }
 
 fn excluded_path(path: &Path, exclusions: &[PathBuf]) -> bool {
@@ -424,12 +418,60 @@ fn read_manifest(directory: &Dir, path: &Path) -> Result<String, (DiagnosticCode
 }
 
 fn diagnostic(report: &mut ScanReport, path: &Path, code: DiagnosticCode, message: &str) {
-    if report.dependencies.len() + report.diagnostics.len() > MAX_RECORDS {
+    let used = report.dependencies.len() + report.diagnostics.len();
+    if used > MAX_RECORDS {
         return;
     }
+    let (code, message) = if used == MAX_RECORDS {
+        (
+            DiagnosticCode::Limit,
+            "report limit exceeded (10000 records); scan a smaller directory",
+        )
+    } else {
+        (code, message)
+    };
     report.diagnostics.push(Diagnostic {
         manifest: path.to_owned(),
         code,
         message: message.to_owned(),
     });
+}
+
+#[cfg(test)]
+mod record_limits {
+    use super::*;
+
+    #[test]
+    fn a_lockfile_after_the_last_declaration_does_not_cost_a_record() {
+        let mut report = ScanReport::default();
+        let names = (0..MAX_RECORDS)
+            .map(|i| format!(r#""lib-{i}":"1.0.0""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let manifest = format!(r#"{{"dependencies":{{{names}}}}}"#);
+        npm::parse_manifest(&manifest, Path::new("package.json"), &mut report);
+        assert_eq!(report.dependencies.len(), MAX_RECORDS);
+        assert!(!scan_limit_reached(2, &mut report));
+        assert!(report.diagnostics.is_empty());
+        npm::parse_manifest(
+            r#"{"dependencies":{"another":"1"}}"#,
+            Path::new("nested/package.json"),
+            &mut report,
+        );
+        assert!(scan_limit_reached(3, &mut report));
+        assert_eq!(report.dependencies.len(), MAX_RECORDS);
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, DiagnosticCode::Limit);
+        report.diagnostics.clear();
+        for _ in 0..2 {
+            diagnostic(
+                &mut report,
+                Path::new("bad"),
+                DiagnosticCode::InvalidManifest,
+                "bad",
+            );
+        }
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, DiagnosticCode::Limit);
+    }
 }

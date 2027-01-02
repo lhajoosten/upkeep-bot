@@ -57,6 +57,16 @@ pub fn inventory_with_exclusions(
     exclusions: &[PathBuf],
 ) -> Result<Inventory, ScanError> {
     let (root_path, root) = super::open_root(path)?;
+    inventory_at(root_path, root, options, exclusions, &Default::default())
+}
+
+pub(super) fn inventory_at(
+    root_path: PathBuf,
+    root: Dir,
+    options: ScanOptions,
+    exclusions: &[PathBuf],
+    owners: &std::collections::BTreeSet<PathBuf>,
+) -> Result<Inventory, ScanError> {
     let mut input_sha256 = BTreeMap::new();
     let mut excluded_manifests = std::collections::BTreeSet::new();
     let mut excluded_manifests_omitted = 0;
@@ -74,9 +84,7 @@ pub fn inventory_with_exclusions(
                     excluded_manifests_omitted += 1;
                 }
             },
-            |path| {
-                manifest_candidates.insert(path.to_owned());
-            },
+            |path| !owners.contains(path) && manifest_candidates.insert(path.to_owned()),
             |path, body| {
                 input_sha256.insert(path.to_owned(), sha256(body));
             },

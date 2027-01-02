@@ -199,7 +199,8 @@ def publish(runtime, directory, repo, delivery, focused_ordinary=False):
                 if not uncertain_writes and state["writes"] == ["reserve","push"]:
                     state["writes"].append("interrupted")
                     return self.reply({}, 503)
-                state["pr"] = {**body, "createdBy": {"id": pr_creator}, "pullRequestId": 17, "status": "active"}
+                state["pr"] = {**body, "createdBy": {"id": pr_creator}, "pullRequestId": 17,
+                               "status": "active", "lastMergeSourceCommit": {"commitId": head}}
                 state["writes"].append("pr")
                 if uncertain_writes:
                     return self.reply({}, 503)
@@ -241,16 +242,24 @@ def publish(runtime, directory, repo, delivery, focused_ordinary=False):
         target.write_text(json.dumps({**settings, "rollout": {"mode": "publish"}}))
         state.update(branch=head, marker=f"Upkeep dependency update\n\nBase: {base}\nPatch-SHA256: {report['patch_sha256']}")
         state["pr"] = {**draft["pull_request"], "createdBy": {"id": bot}, "pullRequestId": 17,
-                       "status": "active", "description": "Edited ordinary description"}
+                       "status": "active", "lastMergeSourceCommit": {"commitId": head}}
+        for field in ("title", "description"):
+            state["pr"][field] = "Edited ordinary " + field
+            edited = invoke()
+            assert edited.returncode == 5 and not edited.stdout and not state["writes"], edited.stderr
+            state["pr"][field] = draft["pull_request"][field]
         active = invoke()
         assert active.returncode == 0 and json.loads(active.stdout)["result"] == "unchanged", active.stderr
+        active_reads = len(detail_requests)
+        assert active_reads >= 3
         target_head = merged
         state.update(branch=None)
         state["pr"].update(status="completed", mergeStatus="succeeded",
+                           description="Edited ordinary historical description",
                            lastMergeSourceCommit={"commitId": head}, lastMergeCommit={"commitId": merged})
         completed = invoke()
         assert completed.returncode == 0 and json.loads(completed.stdout)["result"] == "completed", completed.stderr
-        assert detail_requests == [] and state["writes"] == []
+        assert len(detail_requests) == active_reads and state["writes"] == []
         print(f"Focused ordinary publication: {launches} container launches")
 
     def check_rollout():
@@ -313,26 +322,23 @@ def publish(runtime, directory, repo, delivery, focused_ordinary=False):
         nonlocal detail_override
         state["pr"]["description"] = "Older ordinary update description"
         stale = invoke()
-        if report.get("security") is not None:
-            assert stale.returncode == 5 and "description or ownership differs" in stale.stderr, stale.stderr
-        else:
-            assert stale.returncode == 0, stale.stderr
-            assert json.loads(stale.stdout)["result"] == "unchanged"
+        assert stale.returncode == 5 and "description or ownership differs" in stale.stderr, stale.stderr
         assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
         state["pr"]["description"] = original_description
-        if report.get("security") is not None:
-            for field, value in [("pullRequestId", 18), ("sourceRefName", "refs/heads/wrong"),
-                                 ("targetRefName", "refs/heads/wrong"), ("status", "completed"),
-                                 ("createdBy", {"id": "other"}), ("description", None)]:
-                detail_override = {**state["pr"], field: value}
-                refused = invoke()
-                assert refused.returncode == 5 and "description or ownership differs" in refused.stderr, (field, refused.stderr)
-                assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
-            detail_override = {}
-            malformed = invoke()
-            assert malformed.returncode == 5 and "description or ownership differs" in malformed.stderr, malformed.stderr
-            assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
-            detail_override = None
+        for field, value in [("pullRequestId", 18), ("sourceRefName", "refs/heads/wrong"),
+                             ("targetRefName", "refs/heads/wrong"), ("status", "completed"),
+                             ("createdBy", {"id": "other"}), ("description", None),
+                             ("title", "Edited by reviewer"), ("title", None), ("isDraft", False),
+                             ("lastMergeSourceCommit", {"commitId": "f" * 40})]:
+            detail_override = {**state["pr"], field: value}
+            refused = invoke()
+            assert refused.returncode == 5 and "description or ownership differs" in refused.stderr, (field, refused.stderr)
+            assert not refused.stdout and state["writes"] == ["reserve", "push", "interrupted", "pr"]
+        detail_override = {}
+        malformed = invoke()
+        assert malformed.returncode == 5 and "description or ownership differs" in malformed.stderr, malformed.stderr
+        assert state["writes"] == ["reserve", "push", "interrupted", "pr"]
+        detail_override = None
         state["actor"]="44444444-4444-4444-8444-444444444444"
         foreign=invoke()
         assert foreign.returncode==5 and "outside the verified update" in foreign.stderr,foreign.stderr

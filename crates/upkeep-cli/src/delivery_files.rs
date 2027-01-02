@@ -137,6 +137,22 @@ pub(crate) fn embedded(report: &Prepared) -> Result<Option<BTreeMap<PathBuf, Str
     }
     Ok(Some(changes))
 }
+pub(super) fn verified_patch(
+    repo: &Path,
+    report: &Prepared,
+    patch: &Path,
+) -> Result<BTreeMap<PathBuf, String>, Failure> {
+    let recorded = embedded(report)?;
+    let changes = apply(repo, report, patch)?;
+    if changes.is_empty() || recorded.is_some_and(|files| files != changes) {
+        return Err(Failure::new(
+            5,
+            "embedded delivery content differs from verified patch",
+        ));
+    }
+    Ok(changes)
+}
+
 pub(crate) fn apply(
     repo: &Path,
     report: &Prepared,

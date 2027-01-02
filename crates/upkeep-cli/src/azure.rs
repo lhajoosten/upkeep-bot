@@ -67,22 +67,6 @@ fn guid(id: &str) -> bool {
         })
 }
 
-pub(super) fn branch_name(branch: &str) -> bool {
-    !branch.is_empty()
-        && branch.len() <= 240
-        && !branch.starts_with('-')
-        && !branch.ends_with('.')
-        && !branch.contains("..")
-        && !branch.starts_with("upkeep/")
-        && !branch.starts_with("refs/")
-        && branch
-            .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
-        && branch
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_/.".contains(&b))
-}
-
 pub(super) enum Operation {
     OfflinePreview,
     Inspect,
@@ -388,10 +372,7 @@ impl Delivery {
             base: &self.base,
             bot: &bot,
         };
-        if self.report.runtime || self.target.refreshable_groups {
-            remote.verify_advisory_pr(&identity, "active", &self.draft)?;
-        }
-        remote.verify_active(&identity, &self.report, &self.changes)
+        remote.verify_active(&self.draft, &identity, &self.report, &self.changes)
     }
 
     fn publish(&self, remote: remote::Remote) -> Result<serde_json::Value, Failure> {
@@ -472,7 +453,7 @@ fn parse_target(bytes: &[u8]) -> Result<Target, Failure> {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || !guid(&target.project_id)
         || !guid(&target.repository_id)
-        || !branch_name(&target.branch)
+        || !crate::review::branch_name(&target.branch)
     {
         return Err(Failure::new(
             5,

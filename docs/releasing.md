@@ -1,6 +1,27 @@
 # Releasing Upkeep Bot
 
-## Rolling Release
+## Source and Docker Hub
+
+The [Source workflow](../.source/workflows/rolling-release.ts) runs the read-only plan from protected main. The [installer](../examples/integrations/plan.sh) pins [Rolling Release v2.0.0](https://source.tanstack.com/@lhajoosten/rolling-release/releases/tag/v2.0.0) at `07b9f78b2ac308e1276bb674a77d9ebc1be90b95` and installs its locked dependencies without lifecycle scripts. Run the manual workflow with full Source history and all tags. The stable baseline is v0.13.1. The `targetMajor` setting requests 1.0.0.
+
+A complete plan requires the native merged PRs and verified original commits since the baseline. Preserve those objects before squashing a PR. If the planner reports missing originals or a landing without a verified PR, keep the blocked report and recover the original evidence. Review the generated proposal and run the normal required checks before merging. The preview workflow has no publication grant. [Check the release and Docker Hub image](container-evidence.md) independently.
+
+## Private qualification with v1.0.0-rc.4
+
+Only the reviewed merge into `v1/integration` is eligible for this prerelease.
+Verify its parents and tree, run `bash scripts/verify-local.sh`, and check all
+workspace versions and the packaged executable. The normal caller requires
+protected main. Leave it and the last stable review record unchanged.
+
+Use only a fresh `v1.0.0-rc.4` tag at that landing and mark both the Source and
+GitHub mirror releases as prereleases. Verify both tags point to the same commit.
+Protect the exact Docker Hub tag against overwrites before
+publishing. Verify the pulled Linux amd64 digest, revision, version, notices
+and locked dependencies with `bash scripts/check-container.sh IMAGE 1.0.0-rc.4`.
+Do not update production pins, aliases or the stable release. Record live
+provider outcomes separately from local rehearsals.
+
+## Historical GitHub Rolling Release
 
 The caller pins the release cycle and release proposal verifier to Rolling Release v0.10.2. Ordinary PRs retain the existing Rust, Windows, macOS and container gates. The existing required `quality` check also requires the provider verifier for a same-repository `release/next` PR targeting `main`. [Rolling Release consumer setup](https://github.com/lhajoosten/rolling-release/blob/v0.10.2/docs/consumer-setup.md)
 
@@ -18,7 +39,7 @@ The release cycle receives `image-enabled: 'false'`. It owns the stable Git tag 
 
 To roll back, pause the writer with `ROLLING_RELEASE_V010_ENABLED=false`, allow active publication attempts to settle, then revert the caller and CI together. Check for existing proposals and stable tags before enabling the prior caller. Preserve the release App settings and release history throughout.
 
-## Container images
+## Historical GHCR container images
 
 See [container evidence](container-evidence.md) for staging, signing, independent verification and rollback.
 

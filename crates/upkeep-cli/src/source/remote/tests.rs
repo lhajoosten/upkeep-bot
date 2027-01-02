@@ -43,7 +43,13 @@ pub(super) fn script(
     (origin, thread)
 }
 
-const REPO: &str = "lhajoosten/consumer";
+pub(super) const REPO: &str = "lhajoosten/consumer";
+
+fn target() -> Target {
+    let mut target = crate::source::tests::target();
+    target.repository = "consumer".into();
+    target
+}
 
 fn grant_response() -> Value {
     json!({
@@ -75,7 +81,12 @@ fn grant_scope_requires_one_picked_repo_and_exact_current_read_actions() {
         if let Ok(grant) = serde_json::from_value::<InstallationGrant>(reply) {
             assert!(
                 grant
-                    .verify(REPO, GrantProfile::ReadOnly, jiff::Timestamp::now())
+                    .verify(
+                        &target(),
+                        GrantProfile::ReadOnly,
+                        false,
+                        jiff::Timestamp::now()
+                    )
                     .is_err(),
                 "{field}"
             );
@@ -93,7 +104,7 @@ fn source_http_errors_exclude_response_text_and_credentials() {
             json!({"error":"secret-canary"}),
         )]);
         let result =
-            Remote::new(&origin).grant("install_456", "tsk_fixture", REPO, GrantProfile::ReadOnly);
+            Remote::new(&origin).grant(&target(), "tsk_fixture", GrantProfile::ReadOnly, false);
         let Err(failure) = result else {
             panic!("HTTP failure accepted");
         };
@@ -238,6 +249,30 @@ fn installation_preflight_stops_before_repository_operations_on_unexpected_grant
 }
 
 #[test]
+fn draft_author_must_match_the_pinned_app_exactly() {
+    let mut target = super::super::tests::target();
+    target.app_slug = "canary-1".into();
+    let summary = PullSummary {
+        number: 42,
+        head_sha: "b".repeat(40),
+    };
+    let mut pull: Pull = serde_json::from_value(draft()).unwrap();
+    for actor in [
+        "upkeep-bot[app]",
+        "canary-1",
+        "canary-1[bot]",
+        "Canary-1[app]",
+        "canary-1[app]",
+    ] {
+        pull.author = actor.into();
+        assert_eq!(
+            verify_pull(&pull, &summary, &target, &proposal()).is_ok(),
+            actor == "canary-1[app]"
+        );
+    }
+}
+
+#[test]
 fn changed_or_foreign_drafts_fail_closed() {
     let target = super::super::tests::target();
     let summary = PullSummary {
@@ -245,6 +280,9 @@ fn changed_or_foreign_drafts_fail_closed() {
         head_sha: "b".repeat(40),
     };
     for (field, value) in [
+        ("mergedAt", json!(123)),
+        ("mergeCommitSha", json!("a".repeat(40))),
+        ("state", json!("merged")),
         ("draft", json!(false)),
         ("author", json!("human")),
         ("headRepo", json!("fork/consumer")),
@@ -272,34 +310,119 @@ fn changed_or_foreign_drafts_fail_closed() {
 }
 
 #[test]
-fn shared_grant_cannot_choose_the_operator_binding_or_redirect_a_read() {
-    let mut reply = grant_response();
-    reply["actions"] = json!(PILOT_ACTIONS);
-    reply["repos"] = json!(["lhajoosten/other", REPO]);
-    reply["binding"] = json!({"target": "lhajoosten/other", "approved": "lhajoosten/other"});
-    let mut grant: InstallationGrant = serde_json::from_value(reply).unwrap();
+fn all_scope_requires_explicit_target_and_exact_runner_identity() {
+    let mut target = target();
+    target.allow_all_repos = true;
     let now = jiff::Timestamp::now();
-    assert!(grant.binding.is_none());
+    let mut response = grant_response();
+    response["actions"] = json!(PILOT_ACTIONS);
+    response["repos"] = json!("all");
+    let mut grant: InstallationGrant = serde_json::from_value(response).unwrap();
+    grant.bound_repository = target.full_name();
+    grant.binding = None;
     assert!(
         grant
-            .verify(REPO, GrantProfile::DisposablePilot, now)
-            .is_err()
-    );
-    grant.binding = Some(PickedBinding {
-        target: REPO.into(),
-        approved: format!("{REPO},lhajoosten/other"),
-    });
-    assert!(grant.verify(REPO, GrantProfile::ReadOnly, now).is_err());
-    assert!(
-        grant
-            .verify("lhajoosten/other", GrantProfile::DisposablePilot, now)
-            .is_err()
-    );
-    assert!(
-        grant
-            .verify(REPO, GrantProfile::DisposablePilot, now)
+            .verify(&target, GrantProfile::DisposablePilot, true, now)
             .is_ok()
     );
+    assert!(
+        grant
+            .verify(&target, GrantProfile::DisposablePilot, false, now)
+            .is_err()
+    );
+    let mut no_opt_in = crate::source::tests::target();
+    no_opt_in.repository = "consumer".into();
+    no_opt_in.allow_all_repos = false;
+    assert!(
+        grant
+            .verify(&no_opt_in, GrantProfile::DisposablePilot, true, now)
+            .is_err()
+    );
+
+    let runner = |app: &str, owner: &str, repo: &str, id: &str, install: &str| {
+        runner_binding_matches(
+            &target,
+            true,
+            &RunnerBinding {
+                app,
+                owner,
+                repository: repo,
+                repository_id: id,
+                installation_id: install,
+            },
+        )
+    };
+    assert!(runner(
+        "upkeep-bot",
+        "lhajoosten",
+        "consumer",
+        "repo_123",
+        "install_456"
+    ));
+    for (app, owner, repo, id, install) in [
+        (
+            "other-app",
+            "lhajoosten",
+            "consumer",
+            "repo_123",
+            "install_456",
+        ),
+        (
+            "upkeep-bot",
+            "other-owner",
+            "consumer",
+            "repo_123",
+            "install_456",
+        ),
+        (
+            "upkeep-bot",
+            "lhajoosten",
+            "other-repo",
+            "repo_123",
+            "install_456",
+        ),
+        (
+            "upkeep-bot",
+            "lhajoosten",
+            "consumer",
+            "other-id",
+            "install_456",
+        ),
+        (
+            "upkeep-bot",
+            "lhajoosten",
+            "consumer",
+            "repo_123",
+            "other-install",
+        ),
+    ] {
+        assert!(!runner(app, owner, repo, id, install));
+    }
+    grant.actions.push("contents:admin".into());
+    assert!(
+        grant
+            .verify(&target, GrantProfile::DisposablePilot, true, now)
+            .is_err()
+    );
+    grant.actions.pop();
+    grant.repos = RepositoryScope::Picked(vec!["lhajoosten/other".into(), REPO.into()]);
+    assert!(
+        grant
+            .verify(&target, GrantProfile::DisposablePilot, true, now)
+            .is_err()
+    );
+}
+
+#[test]
+fn inspection_routes_all_scope_to_the_bound_target() {
+    let mut target = target();
+    target.allow_all_repos = true;
+    let mut response = grant_response();
+    response["actions"] = json!(PILOT_ACTIONS);
+    response["repos"] = json!("all");
+    let mut grant: InstallationGrant = serde_json::from_value(response).unwrap();
+    grant.bound_repository = target.full_name();
+    grant.binding = None;
     let (origin, server) = script(vec![(
         "GET /api/v1/repos/lhajoosten/consumer HTTP/1.1",
         "fixture-grant",
@@ -312,4 +435,56 @@ fn shared_grant_cannot_choose_the_operator_binding_or_redirect_a_read() {
         .unwrap();
     assert_eq!(response["id"], "selected");
     server.join().unwrap();
+}
+
+#[test]
+fn exact_target_metadata_must_be_private_for_publication() {
+    let target = target();
+    let private: Repository = serde_json::from_value(json!({
+        "id":target.repository_id, "owner":target.owner, "name":target.repository,
+        "defaultBranch":target.branch, "objectFormat":"sha1", "archived":false,
+        "viewerCanAdminister":false, "visibility":"private"
+    }))
+    .unwrap();
+    assert!(private.verify_private(&target).is_ok());
+    let public: Repository = serde_json::from_value(json!({
+        "id":target.repository_id, "owner":target.owner, "name":target.repository,
+        "defaultBranch":target.branch, "objectFormat":"sha1", "archived":false,
+        "viewerCanAdminister":false, "visibility":"public"
+    }))
+    .unwrap();
+    assert!(public.verify_private(&target).is_err());
+    let mut wrong = target;
+    wrong.owner = "other-owner".into();
+    assert!(private.verify_private(&wrong).is_err());
+}
+
+#[test]
+fn picked_multi_repository_pilot_requires_the_exact_operator_list() {
+    let target = target();
+    let now = jiff::Timestamp::now();
+    let mut response = grant_response();
+    response["actions"] = json!(PILOT_ACTIONS);
+    response["repos"] = json!([REPO, "lhajoosten/other"]);
+    let mut grant: InstallationGrant = serde_json::from_value(response).unwrap();
+    grant.binding = Some(PickedBinding {
+        target: REPO.into(),
+        approved: format!("{REPO},lhajoosten/other"),
+    });
+    assert!(
+        grant
+            .verify(&target, GrantProfile::DisposablePilot, false, now)
+            .is_ok()
+    );
+    grant.binding.as_mut().unwrap().approved = format!("{REPO},lhajoosten/wrong");
+    assert!(
+        grant
+            .verify(&target, GrantProfile::DisposablePilot, false, now)
+            .is_err()
+    );
+    assert!(
+        grant
+            .verify(&target, GrantProfile::ReadOnly, false, now)
+            .is_err()
+    );
 }

@@ -1,0 +1,15 @@
+trigger: none
+pr: none
+pool:
+  vmImage: ubuntu-24.04
+steps:
+  - checkout: self
+    persistCredentials: false
+  - bash: |
+      docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges \
+        --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+        lhajoosten/upkeep-bot@sha256:c43d850927128732189b84c3cf00dff59fd1d6f049e2d4f13504d031ea2db576 scan --format json
+    displayName: Scan npm and Python declarations
+    workingDirectory: $(Build.SourcesDirectory)
+    timeoutInMinutes: 5

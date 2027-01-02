@@ -1,38 +1,93 @@
-//! Single-repository Source draft pilot. Only the winner of a new-ref push may POST.
+//! Independently approved private Source draft. Only the winner of a new-ref push may POST.
 use super::*;
 use crate::{delivery_git::Git, review::Candidate};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
-const PILOT_REPO: &str = "lhajoosten/source-app-pilot";
-const PILOT_REPOSITORY_ID: &str = "11719152-f6ba-441b-b92a-0b72d1a4cce5";
-const PILOT_INSTALLATION: &str = "1e95ed1e-803f-4873-b046-64118d55be15";
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Rule {
+    pattern: String,
+    require_pull: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckSnapshot {
+    base: String,
+    head_sha: String,
+    rules: CheckRules,
+    checks: Vec<Check>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckRules {
+    require_pull: bool,
+}
+#[derive(Deserialize)]
+struct Check {
+    name: String,
+    state: String,
+}
+impl CheckSnapshot {
+    fn verify(&self, base: &str, head: &str) -> Result<(), Failure> {
+        let mut names = std::collections::BTreeSet::new();
+        if self.base != base
+            || self.head_sha != head
+            || !self.rules.require_pull
+            || self.checks.iter().any(|c| {
+                c.name.trim().is_empty()
+                    || c.state.trim().is_empty()
+                    || !names.insert(c.name.trim())
+            })
+        {
+            return Err(error(
+                "check snapshot does not identify the protected draft head",
+            ));
+        }
+        Ok(())
+    }
+}
+pub(in crate::source) struct Approval<'a> {
+    pub digest: &'a str,
+    pub prior: Option<&'a crate::review::Review>,
+}
+
+fn preflight<'a>(
+    remote: &Remote<'a>,
+    target: &Target,
+    digest: &str,
+) -> Result<InstallationGrant, Failure> {
+    if !std::env::var("UPKEEP_SOURCE_APPROVED_DRAFT").is_ok_and(|d| d == digest) {
+        return Err(error(
+            "publication unsupported without independent draft approval",
+        ));
+    }
+    let secret = authorized_secret(target)?;
+    let grant = remote.grant(
+        target,
+        &secret,
+        GrantProfile::Draft,
+        all_repos_authorized(target),
+    )?;
+    let metadata: Repository = remote.get(&grant, RepositoryRead::Metadata)?;
+    metadata.verify_private(target)?;
+    Ok(grant)
+}
 
 pub(in crate::source) fn publish(
     target: &Target,
     proposal: &Proposal<'_>,
     candidate: &Candidate,
     changes: &BTreeMap<PathBuf, String>,
+    approval: Approval<'_>,
 ) -> Result<Value, Failure> {
-    let secret = pilot_secret(target)?;
     let remote = Remote::new(SOURCE);
-    let grant = remote.grant(
-        &target.installation_id,
-        &secret,
-        PILOT_REPO,
-        GrantProfile::DisposablePilot,
-    )?;
-    let metadata: Repository = remote.get(&grant, RepositoryRead::Metadata)?;
-    metadata.verify(target)?;
-    if metadata.visibility.as_deref() != Some("private") {
-        return Err(error(
-            "publication requires an independently verified private repository",
-        ));
-    }
+    let grant = preflight(&remote, target, approval.digest)?;
+    let repository = target.full_name();
     let git = Git::new(
-        format!("https://source.tanstack.com/@{PILOT_REPO}.git"),
+        format!("https://source.tanstack.com/@{repository}.git"),
         Some(grant.token.clone()),
-        "upkeep-bot[app]",
+        &target.actor(),
     )?;
     let head = git.candidate(
         &target.branch,
@@ -48,27 +103,16 @@ pub(in crate::source) fn publish(
         proposal,
         head: &head,
     };
-    let (id, outcome) = delivery.run()?;
+    let (id, outcome) = match approval.prior {
+        Some(prior) => delivery.replay(prior.id, &prior.head)?,
+        None => delivery.run()?,
+    };
     candidate.published(
         ("pull_request", outcome),
         id,
         &head,
         (proposal.title, proposal.body),
     )
-}
-
-fn pilot_secret(target: &Target) -> Result<String, Failure> {
-    if !std::env::var("UPKEEP_SOURCE_PILOT_PUBLISH").is_ok_and(|value| value == "true")
-        || target.full_name() != PILOT_REPO
-        || target.repository_id != PILOT_REPOSITORY_ID
-        || target.installation_id != PILOT_INSTALLATION
-        || target.branch != "main"
-    {
-        return Err(error(
-            "publication unsupported outside the explicitly authorized disposable pilot",
-        ));
-    }
-    authorized_secret(target)
 }
 
 struct Delivery<'a> {
@@ -81,6 +125,22 @@ struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
+    fn protected(&self) -> Result<(), Failure> {
+        self.grant.verify(
+            self.target,
+            GrantProfile::Draft,
+            all_repos_authorized(self.target),
+            jiff::Timestamp::now(),
+        )?;
+        let rules: Vec<Rule> = self.remote.get(self.grant, RepositoryRead::Rules)?;
+        if !rules
+            .iter()
+            .any(|r| r.pattern == self.target.branch && r.require_pull)
+        {
+            return Err(error("an exact protected target rule is required"));
+        }
+        self.check_base()
+    }
     fn check_base(&self) -> Result<(), Failure> {
         if self.git.ref_head(&self.target.branch)?.as_deref() != Some(&self.target.base_revision) {
             return Err(error("base moved; no publication receipt can be issued"));
@@ -106,6 +166,8 @@ impl Delivery<'_> {
             if observation.head.as_deref() != Some(self.head) {
                 return Err(error("draft head differs from the prepared commit"));
             }
+            let checks: CheckSnapshot = self.remote.get(self.grant, RepositoryRead::Checks(id))?;
+            checks.verify(&self.target.branch, self.head)?;
             self.require_exact_refs()?;
             return Ok(Some(id));
         }
@@ -122,11 +184,24 @@ impl Delivery<'_> {
         Ok(None)
     }
 
+    fn replay(&self, id: u64, head: &str) -> Result<(u64, &'static str), Failure> {
+        if self.head != head {
+            return Err(error("prior head differs from the prepared tree"));
+        }
+        self.require_exact_refs()?;
+        let observed = self.existing()?;
+        if observed.0 != id {
+            return Err(error("prior draft identity changed"));
+        }
+        Ok(observed)
+    }
     fn run(&self) -> Result<(u64, &'static str), Failure> {
         self.check_base()?;
         match self.git.ref_head(self.proposal.branch)?.as_deref() {
             Some(head) if head != self.head => {
-                return Err(error("proposal ref already exists with different content"));
+                return Err(error(
+                    "proposal ref already exists with different content; conditional same-draft refresh unsupported",
+                ));
             }
             Some(_) => return self.existing(),
             None => {}
@@ -137,11 +212,7 @@ impl Delivery<'_> {
             ));
         }
         self.check_base()?;
-        self.grant.verify(
-            PILOT_REPO,
-            GrantProfile::DisposablePilot,
-            jiff::Timestamp::now(),
-        )?;
+        self.protected()?;
         if self.git.push_new(self.proposal.branch, self.head).is_err() {
             return self.existing();
         }
@@ -149,12 +220,8 @@ impl Delivery<'_> {
     }
 
     fn create(&self) -> Result<(u64, &'static str), Failure> {
+        self.protected()?;
         self.require_exact_refs()?;
-        self.grant.verify(
-            PILOT_REPO,
-            GrantProfile::DisposablePilot,
-            jiff::Timestamp::now(),
-        )?;
         let issued = self.post_draft()?;
         let id = self.reconcile()?.ok_or_else(|| {
             error("Source draft creation is unconfirmed; preserve the branch and inspect manually")
@@ -190,7 +257,11 @@ impl Delivery<'_> {
         let result = self
             .remote
             .agent
-            .post(format!("{}/repos/{PILOT_REPO}/pulls", self.remote.origin))
+            .post(format!(
+                "{}/repos/{}/pulls",
+                self.remote.origin,
+                self.target.full_name()
+            ))
             .header("Authorization", bearer(&self.grant.token)?)
             .header("Content-Type", "application/json")
             .send(body.to_string().as_bytes());

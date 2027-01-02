@@ -74,8 +74,26 @@ type Result<T> = std::result::Result<T, PnpmError>;
 /// Unsupported protocols and inconsistent lock data abort the entire inventory.
 pub fn pnpm_inventory(root: &Path) -> Result<PnpmInventory> {
     let (path, dir) = super::open_root(root).map_err(|_| PnpmError::Discovery)?;
+    inventory_at(path, dir, &[])
+}
+pub(super) fn inventory_at(
+    path: std::path::PathBuf,
+    dir: Dir,
+    exclusions: &[std::path::PathBuf],
+) -> Result<PnpmInventory> {
+    if [
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+    ]
+    .iter()
+    .any(|p| super::excluded_path(Path::new(p), exclusions))
+    {
+        return Err(PnpmError::Discovery);
+    }
     let mut hashes = BTreeMap::new();
-    let (workspace, paths) = workspace_inputs(path, &dir, &mut hashes)?;
+    let (workspace, paths) = workspace_inputs(path, &dir, &mut hashes, exclusions)?;
     optional_npmrc(&dir, &mut hashes)?;
     let lock = Lock::parse(&read(&dir, "pnpm-lock.yaml", &mut hashes)?)?;
     let mut manifests = BTreeMap::new();
@@ -112,11 +130,12 @@ fn workspace_inputs(
     path: std::path::PathBuf,
     dir: &Dir,
     hashes: &mut BTreeMap<String, String>,
+    exclusions: &[std::path::PathBuf],
 ) -> Result<(Workspace, Vec<String>)> {
     match dir.symlink_metadata("pnpm-workspace.yaml") {
         Ok(_) => {
             let workspace = Workspace::parse(&read(dir, "pnpm-workspace.yaml", hashes)?)?;
-            let paths = workspace.discover(path, dir)?;
+            let paths = workspace.discover(path, dir, exclusions)?;
             Ok((workspace, paths))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

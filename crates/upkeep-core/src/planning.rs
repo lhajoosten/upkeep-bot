@@ -128,6 +128,17 @@ pub fn same_declaration(candidate: &Dependency, planned: &Dependency) -> bool {
     matches!((parse(candidate), parse(planned)), (Some(a), Some(b)) if a.marker == b.marker && a.extras == b.extras)
 }
 
+/// Recurring workspace updates stay within the major, or minor for a zero major.
+/// Age, feed routing and the declaration's own constraints are checked separately.
+pub fn compatible_workspace_update(base: &semver::Version, target: &semver::Version) -> bool {
+    [base, target]
+        .iter()
+        .all(|v| v.pre.is_empty() && v.build.is_empty())
+        && target > base
+        && base.major == target.major
+        && (base.major != 0 || base.minor == target.minor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

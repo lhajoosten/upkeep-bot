@@ -176,7 +176,8 @@ with tempfile.TemporaryDirectory() as tmp:
             if path.endswith('/pushes'):
                 return self.push(body)
             if path.endswith('/pullrequests'):
-                state['pr'] = {**body, 'createdBy': {'id': bot}, 'pullRequestId': 17, 'status': 'active'}
+                state['pr'] = {**body, 'createdBy': {'id': bot}, 'pullRequestId': 17, 'status': 'active',
+                               'lastMergeSourceCommit': {'commitId': state['refs'][body['sourceRefName']]}}
                 if state.get('fail_after_create'):
                     state['fail_connection'] = True
                 return self.reply(state['pr'], 201)

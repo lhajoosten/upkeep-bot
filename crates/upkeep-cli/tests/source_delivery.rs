@@ -128,6 +128,89 @@ mod patch {
     }
 
     #[test]
+    fn app_identity_is_bound_to_the_preview_and_independently_authorized() {
+        let checkout = tempfile::tempdir().unwrap();
+        let evidence = tempfile::tempdir().unwrap();
+        let path = evidence.path().join("target");
+        let mut target = fixture(checkout.path(), evidence.path());
+        let run = |command: &str, target: &Value| {
+            fs::write(&path, target.to_string()).unwrap();
+            let mut cli = cargo_bin_cmd!("upkeep");
+            cli.current_dir(checkout.path())
+                .arg(command)
+                .arg("--report")
+                .arg(evidence.path().join("report"))
+                .arg("--patch")
+                .arg(evidence.path().join("patch"))
+                .arg("--target")
+                .arg(&path)
+                .env("UPKEEP_SOURCE_OWNER", "lhajoosten")
+                .env("UPKEEP_SOURCE_REPOSITORY", "consumer")
+                .env("UPKEEP_SOURCE_REPOSITORY_ID", "repo_123")
+                .env("UPKEEP_SOURCE_INSTALLATION_ID", "install_456")
+                .env_remove("UPKEEP_SOURCE_APP_SECRET")
+                .env_remove("UPKEEP_SOURCE_APP_SLUG");
+            cli
+        };
+        let preview = |target: &Value| -> Value {
+            serde_json::from_slice(
+                &run("source-preview", target)
+                    .assert()
+                    .success()
+                    .get_output()
+                    .stdout,
+            )
+            .unwrap()
+        };
+        let original = preview(&target);
+        target["app_slug"] = json!("upkeep-bot");
+        assert_eq!(original, preview(&target));
+        for invalid in [
+            "",
+            "Human",
+            "bot[app]",
+            "-bot",
+            "bot-",
+            "a/b",
+            "b\not",
+            &"x".repeat(129),
+        ] {
+            target["app_slug"] = json!(invalid);
+            assert_error(run("source-preview", &target), "invalid external");
+        }
+        target["app_slug"] = json!("canary-1");
+        let custom = preview(&target);
+        assert_eq!(custom["target"]["app_slug"], "canary-1");
+        for key in ["approval_sha256", "scope"] {
+            assert_ne!(original[key], custom[key]);
+        }
+        target["rollout"] = json!({"mode":"publish"});
+        let publish = |digest: &Value| {
+            let mut cli = run("source-publish", &target);
+            cli.env("UPKEEP_SOURCE_APPROVED_DRAFT", digest.as_str().unwrap());
+            cli
+        };
+        assert_error(
+            publish(&original["approval_sha256"]),
+            "without independent draft approval",
+        );
+        let approved = &custom["approval_sha256"];
+        assert_error(publish(approved), "runner must allowlist");
+        for slug in ["other-app", "", "canary-1"] {
+            let mut cli = publish(approved);
+            cli.env("UPKEEP_SOURCE_APP_SLUG", slug);
+            assert_error(
+                cli,
+                if slug == "canary-1" {
+                    "protected app secret"
+                } else {
+                    "runner must allowlist"
+                },
+            );
+        }
+    }
+
+    #[test]
     fn report_only_is_stable_and_unsupported_publish_refuses_verified_patch() {
         let checkout = tempfile::tempdir().unwrap();
         let evidence = tempfile::tempdir().unwrap();
@@ -145,12 +228,23 @@ mod patch {
                 .arg(evidence.path().join("patch"))
                 .arg("--target")
                 .arg(&target_path)
+                .env_remove("UPKEEP_SOURCE_APPROVED_DRAFT")
+                .env("UPKEEP_SOURCE_PILOT_PUBLISH", "true")
                 .env_remove("UPKEEP_SOURCE_REPOSITORY_ID")
                 .env_remove("UPKEEP_SOURCE_INSTALLATION_ID")
                 .env("UPKEEP_SOURCE_APP_SECRET", "tsk_secret-canary");
             cli
         };
         fs::write(&target_path, target.to_string()).unwrap();
+        let path = evidence.path().join("report");
+        let saved = fs::read(&path).unwrap();
+        let mut changed: Value = serde_json::from_slice(&saved).unwrap();
+        for invalid in ["", "  ", "bad\nidentity"] {
+            changed["resolver_image"] = json!(invalid);
+            fs::write(&path, changed.to_string()).unwrap();
+            assert_error(run("source-preview", &[]), "invalid resolver identity");
+        }
+        fs::write(&path, saved).unwrap();
         let preview = run("source-preview", &[]).assert().success();
         let bytes = &preview.get_output().stdout;
         let observed: Value = serde_json::from_slice(bytes).unwrap();
@@ -190,10 +284,82 @@ mod patch {
             run("source-publish", &["--inspect", "--disposable-pilot"]),
             "inspection is available only through source-preview",
         );
-        run("source-publish", &[]).assert().success();
+        let result = run("source-publish", &[]).assert().success();
+        let deferred: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(deferred["reason"], "report_only");
+        assert!(deferred["receipt"].is_null());
+        for key in [
+            "expected_base",
+            "patch_sha256",
+            "scope",
+            "approval_sha256",
+            "proposal_sha256",
+            "pull_request",
+        ] {
+            assert!(!observed[key].is_null(), "{key}");
+            assert_eq!(observed[key], deferred[key], "{key}");
+        }
+        assert!(!deferred.to_string().contains("secret-canary"));
+        let prior_path = evidence.path().join("previous.json");
+        let mut prior = observed.clone();
+        prior["publication"] = json!("published");
+        let detail = &observed["pull_request"];
+        let text = digest(&serde_json::to_vec(&json!([detail["title"], detail["body"]])).unwrap());
+        let targets = digest(br#"[["npm","package.json","dependencies","widget","1.0.1"]]"#);
+        prior["receipt"] = json!({"pull_request":42,"outcome":"existing","review":{"id":42,"source":detail["head"],"head":"b".repeat(40),"scope":observed["scope"],"text":text,"targets":targets}});
+        let replay = |record: &Value| {
+            fs::write(&prior_path, record.to_string()).unwrap();
+            run(
+                "source-preview",
+                &["--prior-publication", prior_path.to_str().unwrap()],
+            )
+        };
+        let mut switched = target.clone();
+        switched["app_slug"] = json!("canary-1");
+        fs::write(&target_path, switched.to_string()).unwrap();
+        assert_error(replay(&prior), "conflicting prior");
+        fs::write(&target_path, target.to_string()).unwrap();
+        let replayed = replay(&prior).assert().success();
+        let result: Value = serde_json::from_slice(&replayed.get_output().stdout).unwrap();
+        assert_ne!(result["approval_sha256"], observed["approval_sha256"]);
+        assert_error(replay(&json!({})), "invalid prior");
+        for (field, value, reason) in [
+            ("/provider", json!("github"), "conflicting prior"),
+            ("/publication", json!("deferred"), "conflicting prior"),
+            ("/receipt/pull_request", json!(99), "conflicting prior"),
+            ("/expected_base", json!("d".repeat(40)), "base changed"),
+            (
+                "/receipt/review/text",
+                json!("e".repeat(64)),
+                "prior review text changed",
+            ),
+            (
+                "/patch_sha256",
+                json!("a".repeat(64)),
+                "refresh unsupported",
+            ),
+            (
+                "/receipt/review/targets",
+                json!("f".repeat(64)),
+                "refresh unsupported",
+            ),
+        ] {
+            let mut other = prior.clone();
+            *other.pointer_mut(field).unwrap() = value;
+            assert_error(replay(&other), reason);
+        }
         target["rollout"] = json!({"mode":"publish","groups":["frontend"],"ecosystems":["npm"]});
         fs::write(&target_path, target.to_string()).unwrap();
         assert_error(run("source-publish", &[]), "Source publication unsupported");
+        let mut approved = run("source-publish", &[]);
+        approved.env(
+            "UPKEEP_SOURCE_APPROVED_DRAFT",
+            observed["approval_sha256"].as_str().unwrap(),
+        );
+        assert_error(approved, "runner must allowlist");
+        let mut wrong = run("source-publish", &[]);
+        wrong.env("UPKEEP_SOURCE_APPROVED_DRAFT", "a".repeat(64));
+        assert_error(wrong, "without independent draft approval");
         target["base_revision"] = json!("c".repeat(40));
         fs::write(&target_path, target.to_string()).unwrap();
         assert_error(run("source-preview", &[]), "differs from expected base");

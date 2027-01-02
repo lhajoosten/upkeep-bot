@@ -15,7 +15,7 @@ pub(crate) struct Git {
     dir: tempfile::TempDir,
     destination: String,
     token: Option<String>,
-    username: &'static str,
+    username: String,
 }
 fn kill_process_group(child: &std::process::Child) {
     #[cfg(not(unix))]
@@ -54,7 +54,7 @@ impl Git {
     pub(crate) fn new(
         destination: String,
         token: Option<String>,
-        username: &'static str,
+        username: &str,
     ) -> Result<Self, Failure> {
         let dir = tempfile::tempdir()
             .map_err(|_| Failure::new(5, "cannot create isolated Git repository"))?;
@@ -62,7 +62,7 @@ impl Git {
             dir,
             destination,
             token,
-            username,
+            username: username.to_owned(),
         };
         git.run(&["init", "--quiet", "--template="], None)?;
         if git.token.is_some() {
@@ -135,7 +135,7 @@ impl Git {
             command
                 .env("GIT_ASKPASS", self.dir.path().join("askpass"))
                 .env("UPKEEP_GIT_SECRET", token)
-                .env("UPKEEP_GIT_USER", self.username);
+                .env("UPKEEP_GIT_USER", &self.username);
         }
         #[cfg(unix)]
         {

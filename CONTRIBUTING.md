@@ -36,3 +36,15 @@ Use `type(scope): subject` with a lowercase component and a single-line descript
 
 Open PRs in Source. See [workflow examples](docs/examples/README.md) for
 supported downstream Source, GitHub and Azure Pipelines entry points.
+
+### Local qualification
+
+Run `bash scripts/verify-local.sh` from a trusted Linux checkout with the
+[pinned tools](docs/engineering-standards.md), Git, Python and loopback
+available. The policy check needs a current advisory database. Seed dependencies
+before setting `CARGO_NET_OFFLINE=true`. Each layer reports separately.
+The container, native Source scan and Windows/macOS journeys remain separate
+checks. Use `src ci sync` and `src ci plan` for local workflow planning.
+For changed pure decisions record line and branch denominators, aiming for
+100% lines and at least 95% branches. A loopback replay does not prove hosted
+permissions or atomic writes.

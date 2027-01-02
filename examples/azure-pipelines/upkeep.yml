@@ -36,7 +36,7 @@ steps:
       [[ "$BUILD_REASON" == Manual && "$SOURCE_BRANCH" == refs/heads/main && "$PRODUCER_BRANCH" == "$SOURCE_BRANCH" ]]
       [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCER_SHA" == "$SOURCE_SHA" ]]
       [[ "$(git -C "$CHECKOUT" rev-parse HEAD)" == "$SOURCE_SHA" ]]
-      [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+      [[ "$UPKEEP_IMAGE" =~ ^(ghcr\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
       settings="$CHECKOUT/.upkeep/azure.json"
       [[ ! -L "$CHECKOUT/.upkeep" && ! -L "$settings" && -f "$settings" && $(stat -c %s "$settings") -le 65536 ]]
       jq -se --arg id "${REPOSITORY_ID,,}" '
@@ -98,7 +98,7 @@ steps:
       inlineScript: |
         set -euo pipefail
         set +x
-        [[ "$UPKEEP_IMAGE" =~ ^ghcr\.io/lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
+        [[ "$UPKEEP_IMAGE" =~ ^(ghcr\.io/)?lhajoosten/upkeep-bot@sha256:[0-9a-f]{64}$ ]]
         UPKEEP_AZURE_TOKEN="$(az account get-access-token \
           --resource 499b84ac-1321-427f-aa17-267ca6975798 \
           --query accessToken --output tsv --only-show-errors)"

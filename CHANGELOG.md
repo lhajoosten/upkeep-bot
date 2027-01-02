@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.0.0-rc.4
+
+This prerelease is for private qualification. Keep stable consumers on their reviewed pins.
+
+- Azure Repos now rechecks the exact promoted head during merge evaluation and verifies the complete draft description on the PR detail response. Recovery and replay preserve the existing PR.
+- Source draft publication can use an existing account-wide installation only with explicit target and runner opt-in. The app, owner, repository and installation must match. Atomic same-PR refresh remains unsupported.
+
+## v1.0.0-rc.3
+
+- [Cargo advisory preparation](docs/cargo.md#direct-cargo-advisory-preparation-in-the-rc3-candidate) can select a direct crates.io patch from a complete Trivy report. The offline resolver must preserve the dependency graph and the follow-up scan must clear the findings.
+- Existing Cargo preparation without an advisory report and the npm and uv workflows retain their interfaces.
+
+## v1.0.0-rc.2
+
+This candidate is for private qualification. Keep production consumers on their reviewed versions.
+
+- [Azure Pipelines](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/320) accepts digest-pinned Upkeep images from Docker Hub and GHCR. Tag-only references remain invalid.
+- [Azure Repos](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/321) now refuses active drafts whose title, description, author, refs or head differ from the reviewed proposal. Preserve the original rendering inputs for replay.
+
+## v1.0.0-rc.1
+
+This prerelease is for private qualification. Keep production consumers pinned to their reviewed versions.
+
+- Inventory npm, pnpm, Python, uv and Cargo dependencies and inspect unsupported inputs before preparing updates.
+- Verify the recorded base, manifest and lockfile evidence before delivering a proposal.
+- Reconcile owned drafts using provider-specific checks for Source, GitHub and Azure Repos. Source supports a separately pinned app identity. Existing default identities stay compatible.
+- Start in report-only mode with the [consumer examples](README.md#copy-a-report-only-integration). Keep draft publication off until the [qualification checks](docs/v1-qualification.md) pass for your provider.
+
 <!-- release-log:pending:v1 sha256:19641318ee21f57ffaade3d15a76d0e43588e90ccb4334548c75bc7afea9cb08 -->
 
 ## v0.13.1
