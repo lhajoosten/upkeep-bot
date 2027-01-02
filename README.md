@@ -6,7 +6,7 @@ Upkeep compares dependency declarations with locked versions and plans updates u
 
 [Configuration](docs/configuration.md) · [Preparation](docs/preparation.md) · [Operational readiness](docs/operational-readiness.md) · [Security](SECURITY.md)
 
-[Release workflow](docs/releasing.md) | [Docker Hub versions](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) | [Source releases](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases)
+[Release workflow (Rolling Release v2.1.1)](docs/releasing.md) | [Docker Hub versions](https://hub.docker.com/r/lhajoosten/upkeep-bot/tags) | [Source releases](https://source.tanstack.com/@lhajoosten/upkeep-bot/releases)
 
 ## Try the Linux amd64 release candidate
 

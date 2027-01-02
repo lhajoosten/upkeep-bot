@@ -8,8 +8,10 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 provider=$(realpath -- "${1:?expected Source extra checkout}")
 revision=${2:?expected pinned provider revision}
-[[ "$revision" == "07b9f78b2ac308e1276bb674a77d9ebc1be90b95" ]]
+[[ "$revision" == "fc555a5265bc90d4d0d2b02a8e33540d71f15b2c" ]]
 [[ $(git -C "$provider" rev-parse HEAD) == "$revision" ]]
+mode=${3:?expected preview, push or publish}
+case "$mode" in preview|push|publish) ;; *) exit 2 ;; esac
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 # The installer receives no forge or registry credentials or caller npm configuration.
@@ -47,7 +49,24 @@ check_main() {
 # Keep the protected transport for ref checks. RR uses the canonical URL for
 # Git repository identity and its separate Source adapter for live evidence.
 check_main origin
+if [[ "$mode" == publish ]]; then
+    RR_LANDING="$RR_EXPECTED_SHA" node "$provider/scripts/source-publish.mjs" lhajoosten/upkeep-bot
+    check_main origin
+    exit 0
+fi
 git remote rename origin protected-source
 git remote add origin "$canonical"
-node "$root/examples/integrations/source-release-plan.mjs" "$provider" "$root"
+if [[ "$mode" == push ]]; then
+    export RUSTUP_TOOLCHAIN=1.100.0
+    export ROLLING_RELEASE_CARGO_REGISTRY="$scratch/cargo/registry"
+    read -r ROLLING_RELEASE_CARGO_SHA256 < "$root/.rolling-release/cargo-registry.sha256"
+    export ROLLING_RELEASE_CARGO_SHA256
+    [[ "$ROLLING_RELEASE_CARGO_SHA256" =~ ^[a-f0-9]{64}$ ]]
+    env -i PATH="$PATH" HOME="$scratch" CARGO_HOME="$scratch/cargo" \
+        RUSTUP_HOME="${RUSTUP_HOME:?missing pinned Rust installation}" RUSTUP_TOOLCHAIN=1.100.0 \
+        SSL_CERT_FILE="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}" cargo fetch --locked
+    HOME="$scratch" node "$provider/scripts/source-self.ts" "$RR_EXPECTED_SHA" push lhajoosten/upkeep-bot
+else
+    node "$root/examples/integrations/source-release-plan.mjs" "$provider" "$root"
+fi
 check_main protected-source
