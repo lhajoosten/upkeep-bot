@@ -1,5 +1,46 @@
 # Changelog
 
+## Release: v1.0.0 - (2027-01-02)
+
+### Summary
+
+This release includes 2 features, 6 fixes, 5 documentation updates, and 6 maintenance updates.
+
+### What changed
+
+#### Features
+
+- feat(release): integrate the verified Upkeep V1 candidate ([#331](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/331), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- feat(release): connect Upkeep to Rolling Release v2.1.1 ([#335](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/335), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+
+#### Bugfixes
+
+- fix(packaging): retain AWS-LC notices and scope ISC exceptions to locked versions ([#312](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/312), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- fix(release): verify archived Source originals before preview ([#331](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/331), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- fix(release): allow protected Source pull list reads ([#332](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/332), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- fix(release): use a pinned Source checkout for the preview ([#332](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/332), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- fix(release): retain Source runner CA trust during preview bootstrap ([#333](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/333), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- fix(release): verify protected Source origin before preview ([#334](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/334), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+
+#### Documentation
+
+- docs: refresh project banner ([#298](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/298), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- docs: standardize Source repository governance ([#299](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/299), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- docs(readme): distinguish stable scans from RC2 qualification ([#324](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/324), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- docs(rc3): document verified security remediation and exact pins ([#327](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/327), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- docs(rc4): link verified private qualification and pinned examples ([#330](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/330), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+
+#### Maintenance
+
+- chore: pin Rolling Release v1.3.3 ([#300](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/300), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- refactor(cli): route TLS notices through the local command group ([#312](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/312), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- refactor(cli): separate configuration validation from command routing ([#312](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/312), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- chore(release): pin Rolling Release v2 and request the V1 plan ([#331](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/331), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- refactor(qualification): separate advisory and draft checks ([#331](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/331), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+- chore(release): retain the stable Cargo baseline for proposal generation ([#331](https://source.tanstack.com/@lhajoosten/upkeep-bot/pull/331), by [@lhajoosten](https://source.tanstack.com/@lhajoosten))
+
+**Full changelog**: [v0.13.1...v1.0.0](https://source.tanstack.com/@lhajoosten/upkeep-bot/compare/v0.13.1...v1.0.0)
+
 ## v1.0.0-rc.4
 
 This prerelease is for private qualification. Keep stable consumers on their reviewed pins.

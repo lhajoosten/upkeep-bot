@@ -1,63 +1,1767 @@
 {
   "schema": 1,
-  "provider": "source",
-  "producer": "5617b2937294fbc14115e480da5f0401fbe7cd4e",
+  "command": "propose",
+  "mode": "generate",
   "repository": "lhajoosten/upkeep-bot",
-  "branch": "main",
-  "baseline": "b40fb88b594ace1fbf1048413cc81aa3aba377f8",
-  "source": "2f38c6ebada01071080f21b1b451be730b3304ff",
-  "previousVersion": "0.13.0",
-  "changes": [
-    {
-      "number": 291,
-      "title": "docs(architecture): add verified architecture diagram",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 292,
-      "title": "fix(source): publish reviewed releases and verify Docker Hub delivery",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 293,
-      "title": "fix(source): separate protected image builds from Docker Hub delivery",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 294,
-      "title": "fix(source): publish verified release images with one command",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 296,
-      "title": "fix(ci): stage the pinned Lint Gate scanner for offline bot checks",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 297,
-      "title": "refactor(ci): use one shared Rolling Release workflow",
-      "author": "lhajoosten",
-      "requiredAction": null
+  "provider": "source",
+  "releaseBranch": "main",
+  "producer": "fee9b7a22fe6bdc272df42ebee961b5a8ddc9e43",
+  "source": "fee9b7a22fe6bdc272df42ebee961b5a8ddc9e43",
+  "date": "2027-01-02",
+  "objectFormat": "sha1",
+  "publishImage": true,
+  "plan": {
+    "digest": "sha256:5ba7a9c2ddf8bd622e991738a40442c3d9a1f86f05b8a076198102a3fe354dab",
+    "version": "1.0.0",
+    "baseline": {
+      "kind": "stable-tag",
+      "reference": "v0.13.1",
+      "commitSha": "5eaa559a92c183413b69efe33e92bfe8fb8b9809",
+      "version": "0.13.1"
     }
-  ],
-  "version": "0.13.1",
-  "files": [
+  },
+  "scope": {
+    "node": null,
+    "python": null,
+    "cargo": ""
+  },
+  "inputs": [
+    {
+      "path": ".dockerignore",
+      "oid": "388306ed16d59501249ed9fa06e32446e2a745bf",
+      "sha256": "a5bb192087f54325844789d8ec4cc9ea010d5c3ea84e12db8bd10f54dd303119"
+    },
+    {
+      "path": ".github/workflows/ci.yaml",
+      "oid": "3cbabe668de545f72f95d09a07de3e52a313c050",
+      "sha256": "a80ca526cc32e63e8f9cbbcffae3201d2db2b57c5612c1b26c27ebc8d30ba9c1"
+    },
+    {
+      "path": ".github/workflows/container-release.yml",
+      "oid": "c977a5827e00aece6be39a5b7982ad66eb6299b3",
+      "sha256": "8c4756664b74ee08744cedec88b6bde62c828469084cb8cdbb04a308e3b09e15"
+    },
+    {
+      "path": ".github/workflows/rolling-release.yml",
+      "oid": "e91c6107ff43aec023e89b88cc3e1830c66f8097",
+      "sha256": "8053f4d425490e3a16acd21738a895b3e2ac92201a993072f9cb9e5917aba5dd"
+    },
+    {
+      "path": ".gitignore",
+      "oid": "af02157e14eb07ed79f7c4a4ecc74b680df005ac",
+      "sha256": "5045d99303b03114b42502fd97bfa312414213da40cd6166336f70686c8e86cd"
+    },
+    {
+      "path": ".lint-gate/policy.json",
+      "oid": "2a280e9a1b9e0420cdc34c151ed6932a7015c6b6",
+      "sha256": "b641d81cf5be66a1a5de46dcda15ebdac1a563619c8cee2b1234395c1a28068f"
+    },
+    {
+      "path": ".rolling-release/cargo-registry.sha256",
+      "oid": "c2d228f709c27f5b40bb9cfbaa5a3f9b53a2bb99",
+      "sha256": "20120adfc76a5574661792dd49043907343c201f1bba35acc4448071f83f7eb6"
+    },
+    {
+      "path": ".rolling-release/config.json",
+      "oid": "06625830b70d0a838fc67ff5dd023f8925dd0878",
+      "sha256": "02c647216cff6f4f5abb182c99178b2308375dec9de9287573dfcf7d405c708f"
+    },
+    {
+      "path": ".rolling-release/review.json",
+      "oid": "b1e2652f29df83849ce3d5ab6b012126a615090b",
+      "sha256": "dba3ca0432b44c04dc5ed862a0d1c47d96b9748c193c44fd9d70965831d0f341"
+    },
+    {
+      "path": ".source/CODEOWNERS",
+      "oid": "6060b54d605d0cc99a8faa944729632f61407af8",
+      "sha256": "07f1fd3b713e769d11f292d6526d489ae3ff785947d325af4511f55d7b178e60"
+    },
+    {
+      "path": ".source/ISSUE_TEMPLATE/bug_report.yml",
+      "oid": "f6cd386c5628a28801241fb1d840deb8e0e064bf",
+      "sha256": "825daa604f7fc0af19890f3040fc78059b82a909d03e905e8c8a03767fb300a9"
+    },
+    {
+      "path": ".source/ISSUE_TEMPLATE/config.yml",
+      "oid": "891ace1a8c03e8db68b8ef9fd661379cc4d01e1a",
+      "sha256": "778f009e18365bbd0305510e3bef3b711fce6fee9ba5e19c273a3aef4581c43a"
+    },
+    {
+      "path": ".source/ISSUE_TEMPLATE/feature_request.yml",
+      "oid": "72082ed2cfd4426510bd26f593a7a831dd9d41cf",
+      "sha256": "3843bbc8be208a5a59f65fc3587603f47c8553b9cdea81d7ba3387baf103fe52"
+    },
+    {
+      "path": ".source/PULL_REQUEST_TEMPLATE.md",
+      "oid": "382c5795d1aad282b9aec2da861680da7c291e08",
+      "sha256": "d6e2951a7166167d1f3a14662a766108a81ae2ac71b78c939bd777bf121b6578"
+    },
+    {
+      "path": ".source/workflows/lint-gate-cache.ts",
+      "oid": "b277f9de08f592a280a8c61be1c5bfad7c41d0e7",
+      "sha256": "a587e9f884952e24ff70b5fdd819dcc00492183c8c5e024e118a32448c8b1923"
+    },
+    {
+      "path": ".source/workflows/rolling-release.ts",
+      "oid": "53977396f464e5f87629e9cf28cc0340005baace",
+      "sha256": "6e115ac640e3a1ad2fc0ef2573cbe15d1e9cdf3482207cc93aee03aa78fbbdae"
+    },
+    {
+      "path": ".source/workflows/upkeep-inventory.ts",
+      "oid": "18288cd0e37427550a31c9bd80422bc9268153f7",
+      "sha256": "f31b4119abcb91693a5a7311dbd0738b43ac414da6ebbb9f0c7d5c56d085a98a"
+    },
+    {
+      "path": "AGENTS.md",
+      "oid": "9b9c7c53d89745ed68a62add370501e2eac4dac1",
+      "sha256": "e9f8dc20e0226712548912b86eac45dab755e9f30192028915ee79b51252bd56"
+    },
     {
       "path": "CHANGELOG.md",
-      "sha256": "aab3c9ee8cc52de4246119ce439896f622b2f9bc856d86043d5c30e44868bdb8"
+      "oid": "19b82225db85ffbf747463ffb9880f74a45a7df2",
+      "sha256": "e526b846c1af2d0f0db012af7f97ec181b1204d75d91d223044dd183ba9e058f"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "oid": "19d1db8439d31660d1f42391f956a3469ef1521a",
+      "sha256": "a942a95ce0be373250a148b28201ab5e7a3f3ab7167afdc9e28751956124a60b"
     },
     {
       "path": "Cargo.lock",
+      "oid": "94bcd464303e5554c4d68c61e476d0f77ff17721",
       "sha256": "2d6c864fc3b23fd09d7f3a96c6b58a57bbcf9e858a8197bd19c2aa87f73fc50f"
     },
     {
       "path": "Cargo.toml",
+      "oid": "2b9ee28f056cc2a2860a8d7ef81e47c25dd75fda",
       "sha256": "60c3551be77f18c5361346ccfb928a65c8a9f3b79481a057542eb08512bed1cd"
+    },
+    {
+      "path": "Dockerfile",
+      "oid": "49caa477542f9db3cbceaba02c0513cf59879ac7",
+      "sha256": "2fa27b0083ce5933059f2174c3d925be3bbe6208315498a2606ed4295315471e"
+    },
+    {
+      "path": "LICENSE",
+      "oid": "e1a7ae904af3b2ed0359d3f8ad74fd5bea224181",
+      "sha256": "2e89b69e0e22e2b72a4d20f858cb615878bf750905d2c3dc2d5ec65e6c84e8de"
+    },
+    {
+      "path": "README.md",
+      "oid": "1870c86902ae0c061ab67d3f8b0aa6c075dfd613",
+      "sha256": "b66b0e3d1f5249ad0fc31d37d2201ba5befafc601db153d3f0a4b3b8dfcaba4a"
+    },
+    {
+      "path": "SECURITY.md",
+      "oid": "f69c063322cbc126f04bcb2f76d8dccb8d53204d",
+      "sha256": "02dee63cc58f64af3a1db6cbb5b8ad2be3b92442e860a3da9d221eaccb4eb83f"
+    },
+    {
+      "path": "clippy.toml",
+      "oid": "20d01ec8fd71bd9b7b632837f19ce85f67103bce",
+      "sha256": "9866bf46204b27c73fd8425038f6128d80b1eb411be4dc55020421bf71f53a55"
+    },
+    {
+      "path": "crates/upkeep-cli/Cargo.toml",
+      "oid": "30a85f8baf3d1979c371b8906d199352d73a2c56",
+      "sha256": "a9b7519e0ad75a6c85e1e9c0ab18408bb686cbf7cf834dd4e9f1b2436d73cc59"
+    },
+    {
+      "path": "crates/upkeep-cli/licenses/aws-lc-rs-1.20.0/LICENSE",
+      "oid": "58d28381ce50dbaa4ca4d54772f5609003f169db",
+      "sha256": "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7"
+    },
+    {
+      "path": "crates/upkeep-cli/licenses/aws-lc-sys-0.48.0/LICENSE",
+      "oid": "5e3526d07a1476c17187e8f4e36d0398350b8474",
+      "sha256": "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+    },
+    {
+      "path": "crates/upkeep-cli/licenses/aws-lc-sys-0.48.0/aws-lc/third_party/fiat/LICENSE",
+      "oid": "70cae03773c68f43a4adc7b1b0421915f5527f13",
+      "sha256": "43e358d7b6eb109d0f51f7b3a090fd82607965767c25fadee39e922475de2061"
+    },
+    {
+      "path": "crates/upkeep-cli/src/advisories.rs",
+      "oid": "13b4c0e396ba740235b032daed8ad3b2430c1e6c",
+      "sha256": "2f6d4f88220d5f2511f772926692c2aa1609753cf1e91490187ab952a797a637"
+    },
+    {
+      "path": "crates/upkeep-cli/src/advisories/cargo.rs",
+      "oid": "4460d811682c04ab8c6f1073ea2347ee5c3a3ead",
+      "sha256": "dc6f501ca8063124a4507bd59ee329e48036014471e4c53cbb16a233385123e6"
+    },
+    {
+      "path": "crates/upkeep-cli/src/advisories/cargo/tests.rs",
+      "oid": "2c9c06a1fd1fc7d22cad9caf6ff43f8b370e38f8",
+      "sha256": "f0285a0fba4f66e8e0ec7eb2d410182e022f4e789a2ad45f345d213be8f2e598"
+    },
+    {
+      "path": "crates/upkeep-cli/src/advisories/leaf.rs",
+      "oid": "4983c80944ad7fa0aaef5587cf9c82b2b5f79cbd",
+      "sha256": "f52f51297aeace3a47638be4ffef525d681072e18b42580c22d2977b41ea871a"
+    },
+    {
+      "path": "crates/upkeep-cli/src/azure.rs",
+      "oid": "61967f606f8439944ceeaa947a86d1e2e1d4c57f",
+      "sha256": "e7d91a3f0043f6d6086983926470d0c9fba7447b6ed00eec430cb05e1f7f3dc3"
+    },
+    {
+      "path": "crates/upkeep-cli/src/azure/remote.rs",
+      "oid": "350cf5ccf16f5f3d73de3c3a003d6f081220c78f",
+      "sha256": "a50a81276e5b1a247bae5e403ac809bfb5e99ff4cbd4e8abf8d09cdc3c640514"
+    },
+    {
+      "path": "crates/upkeep-cli/src/azure/remote/groups.rs",
+      "oid": "e6b8d68077709e916b066fabe5475e70a69a42ca",
+      "sha256": "c9c49c1fc30ed38300d3a872688ea65d76449a0c503037bb0bb35fcfdadc8253"
+    },
+    {
+      "path": "crates/upkeep-cli/src/azure/remote/iteration.rs",
+      "oid": "28a98b6e85375f7a296e31006df144febe56dbeb",
+      "sha256": "26a6e041c8e0d06f90b4c247342f43327452bda170883665621b812ebede1785"
+    },
+    {
+      "path": "crates/upkeep-cli/src/azure/remote/ref_result.rs",
+      "oid": "71189ef0aa8ed5adec31532d05beee61d9f9fda7",
+      "sha256": "00ab05dea45f16c7bb55cc420c7f42bdceee7a11878a66adb4dc7b1e18c64bd9"
+    },
+    {
+      "path": "crates/upkeep-cli/src/azure/remote/refresh.rs",
+      "oid": "8d4b426c3a5466744529fef4fa03bb6a9d4ceafe",
+      "sha256": "deee020d0e9932e7c1ed37d2f34df40c0490ddf76e93db966640c1bb522c3e35"
+    },
+    {
+      "path": "crates/upkeep-cli/src/branch_handoff.rs",
+      "oid": "a9ea488f13b0f060f663cdcc5cb531aa49725648",
+      "sha256": "424ad4af2d40a33c27ef4d5aaf93b449778ef84f248a902846c2bd33439fd350"
+    },
+    {
+      "path": "crates/upkeep-cli/src/cargo_resolve.sh",
+      "oid": "fc0880bf26e9f49696cc1fe701398c5caa006bb6",
+      "sha256": "80346901f17fba1d3541eb3400db8cbe14516befc9d1f40c0432d92cc9b65f89"
+    },
+    {
+      "path": "crates/upkeep-cli/src/cargo_workspace.rs",
+      "oid": "07e1b33514eab19c1717e36fb1db1dbbf5b28773",
+      "sha256": "bbe287f61f59de115d8b0d762ede20dbe3e888468cd600ad487e502014ba7b3d"
+    },
+    {
+      "path": "crates/upkeep-cli/src/delivery_files.rs",
+      "oid": "0af09a37a524032810c50b38218780438664baaa",
+      "sha256": "43bcccfe9d783ebec5a789ba231fe5807c8d68f784f3142aa32aaa76db4e3e3a"
+    },
+    {
+      "path": "crates/upkeep-cli/src/delivery_git.rs",
+      "oid": "6431d70a3f773fbdb368c4d1ef06b8b523b205c5",
+      "sha256": "ee779bbb41ce41d77821cd1fa14b7a233ab07d81828f7ed670f4d4e27769c4d9"
+    },
+    {
+      "path": "crates/upkeep-cli/src/feeds.rs",
+      "oid": "63cc8672902c16663e87f973845835ca6453f414",
+      "sha256": "fee610849ba459b0b4f1f68c667565364fa5ca9d5662fe4d8191b4207a04b1f6"
+    },
+    {
+      "path": "crates/upkeep-cli/src/foundry.rs",
+      "oid": "7dc84427ff9ebdfc7562c10358c31fe747aa61f6",
+      "sha256": "0d0df08135ae52870baa31be59f838ae45b0ca4e60c8f1e13e55fa7ed17e51ca"
+    },
+    {
+      "path": "crates/upkeep-cli/src/github.rs",
+      "oid": "13e19e51fda0c53165b2b52aea78ea248a7f3276",
+      "sha256": "2a4d6966510552b01d70a883c51c07a1d76ac360e179612b3b4f67560822ffcd"
+    },
+    {
+      "path": "crates/upkeep-cli/src/github/pages.rs",
+      "oid": "301819fb04ae44888e4a561e4ef7782f7bf09514",
+      "sha256": "2b0a0ce5739a337e2f189650f7859053e6e86e815418c35ac33aeb8ca888f3ff"
+    },
+    {
+      "path": "crates/upkeep-cli/src/github/pins.rs",
+      "oid": "98a3ae03846569df92d5b4f9509b3feb0030426b",
+      "sha256": "3145e0fc5fcd6fef21fc731541a0b3a843ca822db24593d4a77d6057d68a8410"
+    },
+    {
+      "path": "crates/upkeep-cli/src/github/publish.rs",
+      "oid": "73816741317ee46089c11a123fefb7998db94f45",
+      "sha256": "75deecd37e9ce14789e9ffaaed7a0de38c0341c7947e813025f0380dcc1be36c"
+    },
+    {
+      "path": "crates/upkeep-cli/src/github/publish/state.rs",
+      "oid": "4a326e1c5a042c735b4e00b2bca26d40c7024e86",
+      "sha256": "e410ee0c928dfaf98ff55605cfb435b40bad08275f7d94ac5a187e2434583c1b"
+    },
+    {
+      "path": "crates/upkeep-cli/src/github/publish/state/tests.rs",
+      "oid": "90ed32b786aad466ba603c047aa747e57112d0d9",
+      "sha256": "c361e653d7515b8a4fecc6fe0698e4f7f99ce01f072fb78938202f34fd47bd01"
+    },
+    {
+      "path": "crates/upkeep-cli/src/github/publish/sync.rs",
+      "oid": "26c7775456fa836f5f854067563575cd7618c801",
+      "sha256": "5c1511b767f27ba40f6392c5d94af2a7a0fcb9bf70eeb6f95f202d594749968d"
+    },
+    {
+      "path": "crates/upkeep-cli/src/gitlab.rs",
+      "oid": "6cb6e115180febb329f52c33b8f89d497b60beb6",
+      "sha256": "adacd93751ba284b434afbbbcff49a3798fd8164196cd44f7a6c6cb6efcb5326"
+    },
+    {
+      "path": "crates/upkeep-cli/src/gitlab/publish.rs",
+      "oid": "e9a04f48f3e12cb5e5a4b8207dd24e10080af0f9",
+      "sha256": "7c6a7751486db5fbf21891db774d4dea17ad6523b5d53861b9cd2d1f5d354133"
+    },
+    {
+      "path": "crates/upkeep-cli/src/inspect.rs",
+      "oid": "250dd13c1f6c7b7683bc8573efe788ce1268c699",
+      "sha256": "31eed02ff66a21d61bea0cfa4be925ce4243c5413c1d1b89bf7ba5fb7a3a1469"
+    },
+    {
+      "path": "crates/upkeep-cli/src/main.rs",
+      "oid": "a2be55c14e1b324ceee9eff8a9fd7d8a3fda4dd6",
+      "sha256": "bab88a1e2b53ed497bf7fe509dd74bf907955e6eb0bca7a23bc24dd184ad7103"
+    },
+    {
+      "path": "crates/upkeep-cli/src/monitor.rs",
+      "oid": "e8849c93fd840a2eb4f926fc9ae31e0f4297b240",
+      "sha256": "2e16beaf84b1c8c7b98b3edaf0030eee40daa0aa968ee6899031d6d3d860d1eb"
+    },
+    {
+      "path": "crates/upkeep-cli/src/plan.rs",
+      "oid": "056ab530b761baa6bfd6286a9a3eed72fdc961ee",
+      "sha256": "a1acfaee623b8ac10fad6e9da01d83b22d8081530105de719305fe124c71817c"
+    },
+    {
+      "path": "crates/upkeep-cli/src/plan/links.rs",
+      "oid": "0ee45431dd9cabdbc041e0a7c68b2256acee6455",
+      "sha256": "8b7ac3f926fc2937bd749960683e72546fb4570964f3e8cfe43d160bedbc00c1"
+    },
+    {
+      "path": "crates/upkeep-cli/src/pnpm.rs",
+      "oid": "8207437d75f57963a619ec943fccb88959a8de36",
+      "sha256": "cd43a89b8710bdc2b01f818313792377bb7036fda739a42e2b8491bb6b0a9c20"
+    },
+    {
+      "path": "crates/upkeep-cli/src/pnpm/notes.rs",
+      "oid": "6b97d4196cb5c508c62d1c3605964fd196719bab",
+      "sha256": "767b6b2a6494bb86d54374b850d8400473835b8be21382584d8e67a2c949d20b"
+    },
+    {
+      "path": "crates/upkeep-cli/src/pnpm/resolve.sh",
+      "oid": "98b02abe618c21fe972d95bf41339ebd6f2a849a",
+      "sha256": "b6098fb86d699b62c8e03d42d46df73d4247b11d3322bc682714274263339b1b"
+    },
+    {
+      "path": "crates/upkeep-cli/src/pnpm/workspace.rs",
+      "oid": "db1e1a822e611a0f3555e470ea845441412d4257",
+      "sha256": "af1ab966efbfc1cc2123e2e08aa5f5b2526c5e43e7e12c7975bea7175e72675f"
+    },
+    {
+      "path": "crates/upkeep-cli/src/pr_context.rs",
+      "oid": "a052cf898225d4febc668326fc1fe5de11a24fab",
+      "sha256": "3523f02214a24701a0cb7daafa7286feefdb104cd85c5a959f08082bb2b15a2c"
+    },
+    {
+      "path": "crates/upkeep-cli/src/prepare.rs",
+      "oid": "7531ec401d6d4c72b6d1e6633368b5340877de92",
+      "sha256": "49fb54231c2aa6c4231c80659681f4c876b9f122ae6ae0101401a217e09a17bd"
+    },
+    {
+      "path": "crates/upkeep-cli/src/prepare/azure_run.rs",
+      "oid": "378fa1f29e12d638d6f004db6e1a74631cd635b6",
+      "sha256": "2cac2a4b126f9d98b8e1c31feccada25acd94eab511e9d4c5c6a51a7c5c9425a"
+    },
+    {
+      "path": "crates/upkeep-cli/src/prepare/private_python.rs",
+      "oid": "4425d6c3498d34d84640755c1ed5fa6dbc6ec6ce",
+      "sha256": "173264f63ac449d6dae25433c29f75eaa61f32e3d414d9c91f87710f3b29621f"
+    },
+    {
+      "path": "crates/upkeep-cli/src/prepare/selection.rs",
+      "oid": "b870bfa1bad7ef9b2c66433df4557af1b6a6da98",
+      "sha256": "6cd9c57fab7672b8c771090c07d5c2ab380c8f5e7ec80e48da30829139979ebc"
+    },
+    {
+      "path": "crates/upkeep-cli/src/prepare/transitive.rs",
+      "oid": "8c7a242bff420f71d03420a08f345b628e952441",
+      "sha256": "d27a42e2b81faf1b42799f748d6f7a5e175aea1b19017380e319a4a13e0c935e"
+    },
+    {
+      "path": "crates/upkeep-cli/src/release_evidence.rs",
+      "oid": "cc58d6ce605e40f1c8cc0815e8a572ff5d2ee33b",
+      "sha256": "0f01af668b4706ae91bd85f4f4329cd1d6b22f5edf4d257ad57cd2fcd59cecc6"
+    },
+    {
+      "path": "crates/upkeep-cli/src/resolver.rs",
+      "oid": "b0577030183d933968cd9363f580f559c0bfcb8e",
+      "sha256": "aece0254c9350d90665bb368d65fec6e6431c566f48d12c3da5d14217c811ba4"
+    },
+    {
+      "path": "crates/upkeep-cli/src/review.rs",
+      "oid": "dd9172b40f73a3f7528fec4a4a4a375302df1fda",
+      "sha256": "a618bf782449000d2192ae1bc50af389e891a71ce18e968feb40fa77b46a03fb"
+    },
+    {
+      "path": "crates/upkeep-cli/src/runtime.rs",
+      "oid": "274769a4985ec40d8a0e18e8ceb8176b1f721427",
+      "sha256": "7e406679a6b46758f636cbdaefdb26ce21662f726e9f15387ff373f73afcce5e"
+    },
+    {
+      "path": "crates/upkeep-cli/src/runtime/scan.rs",
+      "oid": "0dcda192793c1e135a5b82ed00d0b03bcb937099",
+      "sha256": "d208f0310d04f4d326c41ee0ea93120e70ba65d15e7570f99c1548c3d043e256"
+    },
+    {
+      "path": "crates/upkeep-cli/src/source.rs",
+      "oid": "940f5c6c934c707d6845eab09b2b9b0eeb6927d8",
+      "sha256": "882f10326dc87ef06e2a2d0fbb9df80968f81e7c28411b11610f1a7e9ed7250f"
+    },
+    {
+      "path": "crates/upkeep-cli/src/source/remote.rs",
+      "oid": "cc7877b57c3f0f41568f5f0e29d7ab9665d5c5ff",
+      "sha256": "fa1ce89b8fecc39cd158ab5f238a3f59ea207c19a5d02dd0a380afe39d371d15"
+    },
+    {
+      "path": "crates/upkeep-cli/src/source/remote/picked.rs",
+      "oid": "412951b1f21b6a923e383a6faa8c946f9322b105",
+      "sha256": "269da58de26d05cfad0c73b36c69c51789e6f276b861cb1fcc6cb1c11888de90"
+    },
+    {
+      "path": "crates/upkeep-cli/src/source/remote/publish.rs",
+      "oid": "e523335ea18efb82e57c50a31816c04e54b15751",
+      "sha256": "fdde06a604f8ab61fee4c77e8b658f11a6c6401d81ce2e933e908f2d753bee74"
+    },
+    {
+      "path": "crates/upkeep-cli/src/source/remote/publish/tests.rs",
+      "oid": "e53ecdec0071cbd83737943c6c479e30b268c22b",
+      "sha256": "5f9ec571e6c5aa34e1b765575f9ace2c072c6587c7d1aedb9ad5610e1ebc84cf"
+    },
+    {
+      "path": "crates/upkeep-cli/src/source/remote/tests.rs",
+      "oid": "1868a7c7b8514386464aff0d864407e980a4cc18",
+      "sha256": "da90554933a53cef880abbf46d97b17d82e6d298b85d0674de4bfd60c190610b"
+    },
+    {
+      "path": "crates/upkeep-cli/src/source/target_file.rs",
+      "oid": "7b73a372255d98b7ca5427a2c6e5574937e60834",
+      "sha256": "3963b70691e172e2878483ef8af1d4e7e1fe94bc4c76e90c51fd82949bbe1177"
+    },
+    {
+      "path": "crates/upkeep-cli/src/tls.rs",
+      "oid": "ed21963bc91e3c8e7860cef7decc45fe25d583c6",
+      "sha256": "1c67f273348c9e8a7fdc2df4e5c14357d1898325386dafd99c303d8174a4fd8a"
+    },
+    {
+      "path": "crates/upkeep-cli/src/workflow_pins.rs",
+      "oid": "a2e9b0c26ce6a0db4672cc4d811998c93fe40dd7",
+      "sha256": "bf7474acefd8115291d4eaf4bc934060a36d589d443ce6af6c8a11663f112f55"
+    },
+    {
+      "path": "crates/upkeep-cli/src/workflow_pins/group.rs",
+      "oid": "01a1c59d514a051ea239f865388ac92180706547",
+      "sha256": "78f1b1b90cd8b084a4ab7818c874daa6e4e7da323c0b5fca32811fc69b6232b9"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/advisories.rs",
+      "oid": "bd0d86411ee378665837af0422eca9772809ee05",
+      "sha256": "b3237f782810880dba50c739f0a1b8a972d1e6879b7376fc69a76eec28a9c78a"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/azure_prepare_run.rs",
+      "oid": "eca14358b90eae85cc8e6d13954fbf756929059b",
+      "sha256": "bd36ca8092b2225f30ef2ef5df261c88119cf68349437cfd23be61606f3e4089"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/cargo_security.rs",
+      "oid": "d389e69ef6bb9cbbc709a4f98f1f5ad2fa3e59d8",
+      "sha256": "6f4019f41a5b7be29966fd1030a2bc4b06c96e1348dc2f75df8b844c5e14b939"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/cli.rs",
+      "oid": "51b9884918a927a4a4b0f332d6665251f130cd67",
+      "sha256": "3b0e0cf869b8c132cfb77943ae497ff44dca5a0f89099a0078ba6cd475ba5f76"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/dockerfile.rs",
+      "oid": "b85d1a137ca7e86f8388739cc2ba0e4452586024",
+      "sha256": "64cbb7cdb24e73360f449101cfcb25e11fb99f4e46b41d636939a14d6314479b"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/exceptions.rs",
+      "oid": "18a4e37b460d275b80d31e8a16740f6cb86afa99",
+      "sha256": "92b225f66558e3fb9e5d65a4fa0f403ccd52a2339429da20171dedf1d44ec388"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/feeds.rs",
+      "oid": "49a401a5d428594bf55989c9210609b50a4d0fe5",
+      "sha256": "ca49fa99c79d6ec8b7684c042fe9a3a5a36d83640d90f7ff69ee28c25cb08f7c"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/fixtures/npm_build_identity.py",
+      "oid": "0e6bb911ef88a230e2c53887002543f8dd04873a",
+      "sha256": "12532387b5793773183aaf7190a3361cc7d83c9e9cf271bdfe9e03ebf14a4afa"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/fixtures/npm_leaf.py",
+      "oid": "1a52da81d72bb9551c925d2dd22e2028d7d2ecda",
+      "sha256": "d8bcab007419f63f72ef3523d06dfb48bd2b96dcf7b2460fc1d10e70fc7ef7bc"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/fixtures/prior_review.rs",
+      "oid": "56ed67c2caaf8094ade62b4d182520a1fcd04c44",
+      "sha256": "30f2b897880a81d0fee49ee5dcadbb0983b2c0ac502785088e58e9d3059ff16e"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/fixtures/uv-optional/pyproject.toml",
+      "oid": "4ee268224624c9bb54c054706c82a8c3af772106",
+      "sha256": "2d441db4024bdca82c5c019134a82695da408a2e783d99032c7a8663eb3f5f7e"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/fixtures/uv-optional/uv.lock",
+      "oid": "3d4dfa0c65f39c61fac3138a9dcd6260c8f5a381",
+      "sha256": "0ed0140d8b92f4be5e29cb3c8a4d341b3460681608f002db3fd2bbca755b5c56"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/github_delivery.rs",
+      "oid": "6a0791ec6bc534d62263c2d65865b70c27d83445",
+      "sha256": "9cff4b1de454a457d86b5dea352fd99ab213224690a64bd53d853d1e91f72020"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/gitlab_create_lease.rs",
+      "oid": "2369a4ff5d9e5b9965e6f133a88dff6fd4014361",
+      "sha256": "9bcf5fff7018dea1075193c85428633ab810479c01a9831a3c9430f3877c1324"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/gitlab_delivery.rs",
+      "oid": "380d4a3d04db6d79572d08fb0962a5af4270208b",
+      "sha256": "26381e288236319f3a74e26ec9746e86e6558c649efd92c32552bda687a4529a"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/inventory.rs",
+      "oid": "e587926b68afba405a0e0e543f269c738739dd5a",
+      "sha256": "3a8887692fbd6b08a605c1db19524057c7bce96200e32e392d3c185c63d4eaa0"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/monitor.rs",
+      "oid": "be9800019ab24a57f893fe68bbd06bfd9715d9ef",
+      "sha256": "99448cd51784f5f311112b522de0434eded1cee9659b6157a1953d947308d15b"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/plan.rs",
+      "oid": "4016f87f4e75319b8d02b20f695055c38c83eecf",
+      "sha256": "8c522cd53b89cca522555a135d1ce7ee6c722b9d4bea442b6a394675600ed4d0"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/pnpm.rs",
+      "oid": "580edd9a3a7e49f926849a82d714624f7f8df199",
+      "sha256": "aced7ed3ce98677ade3577b7b49c503ae929a1dc1c8772fd9e12e04f2da396af"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/portable_journey.rs",
+      "oid": "b3230541465bd2bcd59dfa4acf8245dfb65fad98",
+      "sha256": "4ff9e45b8a8f72aa1ac1d3d2bdd85b8de742c1705517ce8071b8f47f2735b826"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/prepare.rs",
+      "oid": "6ab4c2f03d157b439f0b9feb5155fbb352fce6e2",
+      "sha256": "151f9a1832f093c4d0c7ad1bf72676e2e925d6baa1f339af437bb80e49cd05a4"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/release_snapshot.rs",
+      "oid": "f159b11ec6010ef218ca448cd35a6aec7d985b44",
+      "sha256": "0a0d6c8b2de62ae67543c9a2d7b9c1354b551a6c96f180186309e75e00384597"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/render_pr.rs",
+      "oid": "cec57d99e4116f2b941e08136ff0c21a80a68a7f",
+      "sha256": "6dc4063f5c6b73c7b8c1bf997cdb81c19da9a53e27b126e0c2f0e0420a1e17b0"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/repository_inventory.rs",
+      "oid": "08e12d44f71becc28b09289b3aae86fbbbbd98b0",
+      "sha256": "8906b08b8b4001476d904f480c4ca6038f8e655dbe931fb30592d7d05b355fba"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/review_note.rs",
+      "oid": "ce8276c2745e4e8a128c664acba1572e84df7e14",
+      "sha256": "1102abb22e49746bd4712d30df8f32e22c1a4fee2ff1fc99bf115ae6b72a6468"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/source_delivery.rs",
+      "oid": "633e1851221bf65191d87a9962526246813d9a96",
+      "sha256": "a2bf56fe3e63013176e9419fc1cbffc2a6833e89adfe5f55e3d730b7da81b50c"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/tls_notices.rs",
+      "oid": "3bc57db26bf37e7aa106a1845f4ab80327493c4e",
+      "sha256": "d29377b3e015435b2f95c44b1770e2c5ccf9419754b08abadc6e81e386271af9"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/workflow_pins.rs",
+      "oid": "fa86cc7be3cc750b4420ea2966aea0554e858966",
+      "sha256": "d0f044a2f531b8e57e26f67383213b616c3d815a760d6bc52af0393b9f45bad4"
+    },
+    {
+      "path": "crates/upkeep-cli/tests/workflow_pins/delivery.rs",
+      "oid": "0d974538d7e9a29bfa964f5587d0926b31d74a57",
+      "sha256": "3a63ab93627b4cdded2c10b91e7ddf868587a70f9108d6d8879c3de8273a2dbe"
+    },
+    {
+      "path": "crates/upkeep-config/Cargo.toml",
+      "oid": "0bdafe63538f52a70b037c9491d6a3c4e601910f",
+      "sha256": "3ae74d5b135d2004d27118f4d1445f3f5d9feb5123ec66baa5d8f6123ee68f25"
+    },
+    {
+      "path": "crates/upkeep-config/src/exceptions.rs",
+      "oid": "cdd68a05e96c87664b585eb846cf5dc8b3253998",
+      "sha256": "4e7d8c1187032098e96420c8801a0ba30c542b7dcba963e4899f8e3f7a2bdbc0"
+    },
+    {
+      "path": "crates/upkeep-config/src/feeds.rs",
+      "oid": "a2b24304ec6b427c90218adc0b28b79a1cad9f42",
+      "sha256": "9730ed033e48b572c8654aef82c4f605eca4ebc72e41c1b93b30bc8aaec1b603"
+    },
+    {
+      "path": "crates/upkeep-config/src/lib.rs",
+      "oid": "4820ab0cf1039a264e1039bf1f6bcdf39b9e7f81",
+      "sha256": "430271055b647011b2bb4e0ea6882734361d5e1657bb27855c2cf081cd6e37bc"
+    },
+    {
+      "path": "crates/upkeep-config/src/npm_patterns.rs",
+      "oid": "84f0bf9a6bf0ebb205874381bc9d0f559621404d",
+      "sha256": "cb553df18c087d4aebe12d53159261a4c7b75504d56f46259138251ed12f18d6"
+    },
+    {
+      "path": "crates/upkeep-config/src/policy.rs",
+      "oid": "9255641ccc28a55e385ceca5b256b24685538af0",
+      "sha256": "1aaa3198d724d45d86f21e7b63c36473ea05133c114ffd2d3dccecc84a9f5748"
+    },
+    {
+      "path": "crates/upkeep-config/src/rollout.rs",
+      "oid": "9e287ea912c04be0722d40607f1942e7f57bdd26",
+      "sha256": "c3d02aa6cdbe8236df113595b78fc7a805eea07e7451638fa8f680fdd1886be4"
+    },
+    {
+      "path": "crates/upkeep-config/tests/fixtures/npm-comparator-matrix.cjs",
+      "oid": "ac7bef08330a865e6185028589c632d46159fafc",
+      "sha256": "94c00e42b5463a0b4ffa6e25ee3829f2d0df0ec34831b68ae110531a090aae45"
+    },
+    {
+      "path": "crates/upkeep-config/tests/fixtures/npm-comparator-matrix.tsv",
+      "oid": "7eb46a72a3e85d93baa33a140717510ab44a930f",
+      "sha256": "8ef65a2235ab8609c733bd304ebfc47a0f94b81b4e3b361bdf0b9402297f7502"
+    },
+    {
+      "path": "crates/upkeep-config/tests/fixtures/npm-range-matrix.cjs",
+      "oid": "7aa6e3f1a1622ef968d137a443a3dfa3feb3cd30",
+      "sha256": "4f43c7ae8773860d5c312e91b35f80fbddc56c47774f1f6b7f6b97acd4706262"
+    },
+    {
+      "path": "crates/upkeep-config/tests/fixtures/npm-tilde-matrix.cjs",
+      "oid": "883e1fb7a9740abb6b0c2a6d7f4869bdd1c2bb0f",
+      "sha256": "48accaa55a0af54de0da08c20d60aa7100cb4950030aff00ecf195f85338a879"
+    },
+    {
+      "path": "crates/upkeep-config/tests/fixtures/npm-tilde-matrix.tsv",
+      "oid": "ced3a0c78840ddf0bdb90af40ba17dc4d1f0bc45",
+      "sha256": "cd6369788518d10765556b76a997ee83efb0ec5ed0f2dbb6966a3ce15205fd1f"
+    },
+    {
+      "path": "crates/upkeep-config/tests/fixtures/npm-zero-bound-matrix.cjs",
+      "oid": "729c5780e060fd66fd6d090f1c37bfbf6d0bb421",
+      "sha256": "b238f03e1ce175726165398616b3dfdb7942a4a5ced76f9ce390dc3fec12af3c"
+    },
+    {
+      "path": "crates/upkeep-config/tests/fixtures/npm-zero-bound-matrix.tsv",
+      "oid": "04c32a0ba609335505f265c48fcab1c7a643bfcf",
+      "sha256": "6337636cba6f8a0bb06d7a62d13121158a418f35f8c4f5c11c1d2bbf3c7278ef"
+    },
+    {
+      "path": "crates/upkeep-config/tests/npm_exceptions.rs",
+      "oid": "b937575c3777486f99a22ba2285aeb612d5a5505",
+      "sha256": "522fbb3060e27a699b8dbb5431638889d3cf749ebdba2b3ebdd1112ff5c65b86"
+    },
+    {
+      "path": "crates/upkeep-core/Cargo.toml",
+      "oid": "d09998aaf397d75416ffcae8a5015960b60cfba5",
+      "sha256": "a3a836c008308bceffc6840ffaf37afff3b7fe80e1fe77581779411963fef7be"
+    },
+    {
+      "path": "crates/upkeep-core/src/lib.rs",
+      "oid": "8a1c29f03307cf7be4fc28b07ad7955e4b4fd44b",
+      "sha256": "5c7fd14c3c4cc8a1bc0cdd83b2c89f007482a1ae8771b314244565abd98d66be"
+    },
+    {
+      "path": "crates/upkeep-core/src/planning.rs",
+      "oid": "a98d05c16b617e3624a7e878f35226761a257b9d",
+      "sha256": "d59cd12ff21ac7898bf215b7b21acb4542242a51b35509c47fb3b98cc7f407ac"
+    },
+    {
+      "path": "crates/upkeep-core/src/portable_path.rs",
+      "oid": "74fdb98aeb34cb220ab0d018e4636198a93f41cf",
+      "sha256": "9cd4ea20be1177b361190a2b9d99174d39231119261536901173be5469fc0cfc"
+    },
+    {
+      "path": "crates/upkeep-core/tests/planning.rs",
+      "oid": "e643106ff15e246cb63c43dcf6791b48c232d911",
+      "sha256": "2550f5e7ccbd8db5464fa0a8428163117b57e20f5b5c07a5f8736063eea88161"
+    },
+    {
+      "path": "crates/upkeep-edit/Cargo.toml",
+      "oid": "f5634d6a021b463e12128fb8319666c7db8dc3f3",
+      "sha256": "0058a3c896fdbce55726dab0aab36a90ca10a60ead7e56ce88aa9d2a53ccc71c"
+    },
+    {
+      "path": "crates/upkeep-edit/src/cargo.rs",
+      "oid": "bb40fd166c34baa109a7f03e54ecf1ed6270f8a8",
+      "sha256": "19d214077f97195c358288cbaa6a28be02f3993a8065d557305e330428fdb679"
+    },
+    {
+      "path": "crates/upkeep-edit/src/dockerfile.rs",
+      "oid": "0ff491f55ef2249b801509bef3dc65c029ba3680",
+      "sha256": "06f327d8345cdb1309ed49a8d5c1824b7dbd8fd9ee234646ca54154f43635c34"
+    },
+    {
+      "path": "crates/upkeep-edit/src/lib.rs",
+      "oid": "190535ebc41951ee939100cf54d355d714d2d4f6",
+      "sha256": "0ee0122d040570a07c0353346b8b4581c27ad6026879e01c0acaf0638364368f"
+    },
+    {
+      "path": "crates/upkeep-edit/src/npm.rs",
+      "oid": "fba6517d663a522bc057139fd1eb063130fd7774",
+      "sha256": "5b3d9f5258788c7033040dbe145042a860e4d96ffed51f2a6abf95f5053191c7"
+    },
+    {
+      "path": "crates/upkeep-edit/src/pnpm.rs",
+      "oid": "579c0aa5c78a41955b7ec220c3810a10c85e17ad",
+      "sha256": "2636ea249ca4ef0faf4da12de27b61f84ad17d7ce75ebf22ac8c9addf3983d6c"
+    },
+    {
+      "path": "crates/upkeep-edit/src/python.rs",
+      "oid": "24a55f69418f796fa68f6b1fb3cf97abccfa55be",
+      "sha256": "92bea0b8c08e5efdbe2135fa8cad223b8e227cd4c75de8f71927ce59bf0cb1ad"
+    },
+    {
+      "path": "crates/upkeep-edit/src/workflow.rs",
+      "oid": "4eccbbf652fe6336ec4cceb2e47bc8f423a8e483",
+      "sha256": "d12210a9eca1f21eb1c982a3c280c977ebb3f59aa190865ca89860056c3e9485"
+    },
+    {
+      "path": "crates/upkeep-edit/tests/dockerfile.rs",
+      "oid": "00b6c1e288c73418f3f186e3eb22fc7e3783813c",
+      "sha256": "30bc9a674f1771a1e876896ec5f6c03772f12b7656b112e89e2622299443a956"
+    },
+    {
+      "path": "crates/upkeep-edit/tests/pins.rs",
+      "oid": "8e73c53eb6a9ee1ec54f7026d0de26d1ed718389",
+      "sha256": "3a832c41224c6784156fa38a38579de6c6b55bb7a6637a1a11bf31b43f1c5576"
+    },
+    {
+      "path": "crates/upkeep-managers/Cargo.toml",
+      "oid": "6fb53c0007eb76edcd37d6df58c6b53de6320a31",
+      "sha256": "aa5f1a9036e5ad6373e4f02473f28105aac252b6e99837a4a4f0f4a8df2848f7"
+    },
+    {
+      "path": "crates/upkeep-managers/src/cargo_inventory.rs",
+      "oid": "b9cff5b2699ba41df05bfb45c745ccd18dc21e29",
+      "sha256": "87db1c57fa559948919f6ffeb5ec68731d2a6d0b62852d35078f74cb806b6e61"
+    },
+    {
+      "path": "crates/upkeep-managers/src/inventory.rs",
+      "oid": "3d2dc47f97cb9ea143bff4aba00043d01faea337",
+      "sha256": "d770b93766a9f1aa9d0d22942884f2c32371c9813f450befd5d01de51442177b"
+    },
+    {
+      "path": "crates/upkeep-managers/src/lib.rs",
+      "oid": "dead4251b8d76a72440be9a966123ba21fb427fa",
+      "sha256": "678786b7a45294747e236eef9b2d494b8b1fdaf4a5cb39c6093958518ef1ce66"
+    },
+    {
+      "path": "crates/upkeep-managers/src/npm.rs",
+      "oid": "769e7787e218e5a5c9c39153baf73280df980a55",
+      "sha256": "979d11be639f1a1014289050ae807f20131f7e741f9946dc07e6f186013ae37f"
+    },
+    {
+      "path": "crates/upkeep-managers/src/pnpm.rs",
+      "oid": "7e6e399f6693d8931a2cfdc6d51109d7a5d19a02",
+      "sha256": "2773ce7845e0928ac89cbb6636d886b307355d19c7dd5a9270704ec8f1cbe87a"
+    },
+    {
+      "path": "crates/upkeep-managers/src/pnpm/inputs.rs",
+      "oid": "f93c761e97d24b5ae572c5d0c8581cd2556bded6",
+      "sha256": "385fe87916a3061a03fdb95f0dfc762347ed34c33b0b4b39c82680628cd59124"
+    },
+    {
+      "path": "crates/upkeep-managers/src/python.rs",
+      "oid": "e4aabbe9eecd4a6c514fb3248881f5937a804518",
+      "sha256": "35d494aa12e2eaecf74961cfe7fd3ad08bb8f95d3b5920f1327954151a9c671c"
+    },
+    {
+      "path": "crates/upkeep-managers/src/python_groups.rs",
+      "oid": "224bd0202b5238bc76d8c713cb9f9c0b64c4402c",
+      "sha256": "0c08e6add479e4f608ce3d895edfeaa4f7558d168366115c6aabb1ef790e0ef7"
+    },
+    {
+      "path": "crates/upkeep-managers/src/repository.rs",
+      "oid": "baac3f8c16ebb2387f138418a4bcb35e749d7484",
+      "sha256": "3cb50493b1157f1d70f7c047d7dc05a89942ba1ca3289476d2e92a648ca865de"
+    },
+    {
+      "path": "crates/upkeep-managers/src/uv_inventory.rs",
+      "oid": "c5fa5658220e8e747c9fbcaccceb16f52e3734e3",
+      "sha256": "2a0404146fd4d83ffac39f91327c2336142d4d433f4585338f560cbd69df7572"
+    },
+    {
+      "path": "crates/upkeep-managers/src/workflow_pins.rs",
+      "oid": "8886e3bcf56ebd3418bbb67a29c66e115afeab31",
+      "sha256": "0fca4a24b2817e6cc36b7714eb9ca1f70872f78afb5cb8559a37f8441fc83702"
+    },
+    {
+      "path": "crates/upkeep-managers/tests/cargo_inventory.rs",
+      "oid": "930b65132ea9bbb7ff9fd505ac30adec6b4cbdd9",
+      "sha256": "b448ef5d54f4b7047f1e4fd868639f6d8f6491f669fc4ada16800c15c2e0eb9f"
+    },
+    {
+      "path": "crates/upkeep-managers/tests/discovery.rs",
+      "oid": "6ec7be7260c9484e025de5f792aec621d2652ccb",
+      "sha256": "8d96abd7e52d541fcd2ef6368b248dd7a26043b340edb04ed95b72b6f085da08"
+    },
+    {
+      "path": "crates/upkeep-managers/tests/pnpm.rs",
+      "oid": "c76d88a3aaa99622fca4b9593e23f1a295522419",
+      "sha256": "5a96a1753c2e5fd1112cd82b5035099fa6d7e7ac32f1b85825b553f4db0f22a1"
+    },
+    {
+      "path": "crates/upkeep-registry/Cargo.toml",
+      "oid": "1c7540682c345482260a4534857cfc6bd8d7660a",
+      "sha256": "1435242a0df2a2ce20b03e72ed63e9a3f50356281a7c6767f2d5ce9f6a645001"
+    },
+    {
+      "path": "crates/upkeep-registry/src/age.rs",
+      "oid": "0ad22195112de555ada00b821f56819115c10780",
+      "sha256": "c949c4814ba9018a292ebf434fa4f03456949e59bcd80e838c6a1721a76c9d88"
+    },
+    {
+      "path": "crates/upkeep-registry/src/cargo.rs",
+      "oid": "bb7f93699c885b1e975e7a6236a9bfe4e678f563",
+      "sha256": "9af9ad7618f88bd0c4219718cfa2e8cb39c6f85f3651d1accd867ff105227da0"
+    },
+    {
+      "path": "crates/upkeep-registry/src/fetch.rs",
+      "oid": "cd92273bcbb141c0797871f214ebc359661ecc22",
+      "sha256": "e7430b7ab241e0296e5703ed456ba37ad4884a86e8526b181d525aa510230c97"
+    },
+    {
+      "path": "crates/upkeep-registry/src/github.rs",
+      "oid": "f84c8863c81e54c028e93339b9f6c020cc919e6c",
+      "sha256": "e4f39c2b8c8043820fad4e0e47d69e8e8fd330852bba431976ee8b9435777da3"
+    },
+    {
+      "path": "crates/upkeep-registry/src/github/collect.rs",
+      "oid": "cc3c0fcbed924e24d3debe1df3523173f0551dcc",
+      "sha256": "7a0d3d86f913e59985f7e8dd85a37e99ec71417a474e360c1d9e79d37e199e25"
+    },
+    {
+      "path": "crates/upkeep-registry/src/github/links.rs",
+      "oid": "0b0d19270d4846445b086f77b77a5f93fc92f56c",
+      "sha256": "4c22a582af47519f5a914efcbe2eaec2adebe3d2ed17838512bdb619a4d869c6"
+    },
+    {
+      "path": "crates/upkeep-registry/src/lib.rs",
+      "oid": "1d1f179f5487b22f631ab1b3900896399efd50f6",
+      "sha256": "de4479c8a7a3cde34a29a435bba97872370d9e5621dba86c5eb409c321f2bb76"
+    },
+    {
+      "path": "crates/upkeep-registry/src/npm.rs",
+      "oid": "dcb292d4e059fe0be8fedad42ed5379cc1db42d2",
+      "sha256": "7c191e391aac6a8d2f169b6b2a960474eb2cfc14cfdf20a5e78662033975c330"
+    },
+    {
+      "path": "crates/upkeep-registry/src/npm_provenance.rs",
+      "oid": "5170ce768a83f09686253ed581f6b20d7bf24270",
+      "sha256": "61743ece48868e6eb4e823bd9e450b68f3a599bdbb30349abdf61246b30c916d"
+    },
+    {
+      "path": "crates/upkeep-registry/src/pypi.rs",
+      "oid": "33ac2a999e56678bb23da1ae1e89f43a5c8629a7",
+      "sha256": "9e72a133655e4cee3db427d377aca28f91c56f4cce34d7efd35a672c9b815b1d"
+    },
+    {
+      "path": "crates/upkeep-registry/tests/age.rs",
+      "oid": "c826421feeab9b8366bb18d9a3561f07527d7a22",
+      "sha256": "8fb4aa997b427c44e7809bf1955bbe76a436d7ab9c4e09e0d666a9f38b26c9bf"
+    },
+    {
+      "path": "crates/upkeep-registry/tests/npm.rs",
+      "oid": "7058d57919c040ba3c2f7a9b54ad6b05e505a679",
+      "sha256": "bb36dc11f609d380ace33d915d23fc1fae63dd18521cbf5ce690a1c4c22b623f"
+    },
+    {
+      "path": "crates/upkeep-registry/tests/npm_provenance.rs",
+      "oid": "02ad5ff396fc7d75398241484bf63723f4dfdb4b",
+      "sha256": "f95aa1d5c5e147cf9e79ae4765c05836701847b7b9bd5eb30adbe7bbbb497bac"
+    },
+    {
+      "path": "crates/upkeep-registry/tests/pypi.rs",
+      "oid": "74c03932826b7f9efbc608929f2fb7304bca9ae9",
+      "sha256": "dff08ea50cf9877978538a627ce0365352ef0767a35f456a6b1c4f071cc6ba7d"
+    },
+    {
+      "path": "deny.toml",
+      "oid": "bc70a1585e55f63ce5f6d9c32f4fea0ced19b11e",
+      "sha256": "72c893a4816ee36bf1c5ce365828fdef49fe50e3e4eb61d829f087dcf7151b49"
+    },
+    {
+      "path": "docs/advisories.md",
+      "oid": "fe5ae8af13d97131124bc2af8a271bc0928e5751",
+      "sha256": "4c70ef19dcf72432dc9084b02f7df946b8379d44b76bb4f4287089b4b9e64400"
+    },
+    {
+      "path": "docs/architecture-diagram.md",
+      "oid": "675ec7b41db94759d10a9f639baf1cba4617e93c",
+      "sha256": "c5e9d6eb52a1b425b1b7eda87a4b32d629aed21aa315aa39331bbcc9645b4610"
+    },
+    {
+      "path": "docs/architecture.md",
+      "oid": "231871e3230c317d0f143e054797754b4b2f0be0",
+      "sha256": "bc10310bd900fef2b56dda46694b0de97a508bff57c0b31f4713c030bb92d737"
+    },
+    {
+      "path": "docs/assets/architecture-diagram.svg",
+      "oid": "fb5104d6cbd61d0e11cbbe2c15b3eacd463a395e",
+      "sha256": "171880309661a57f31ef1810ad9892547223dffc4b39e1c88abfb1161a6d40ad"
+    },
+    {
+      "path": "docs/assets/upkeep-header.webp",
+      "oid": "5242c61c2756aa11ccdfbbd037bab325dec3be8d",
+      "sha256": "a62a6f1ade151f7619f1df3129a1b1eb636cba25f3118bee24fa75f3d17546bc"
+    },
+    {
+      "path": "docs/azure-coordination.md",
+      "oid": "6c8c2a4a6f309fd86c46e771b40fe1fe67abcc74",
+      "sha256": "c7e8c52764dd780187701724af1902487b52f96c72e64dd1bc3202881c055210"
+    },
+    {
+      "path": "docs/azure-delivery.md",
+      "oid": "af824a8f87a02109a9272bbfacfb4002c86d35be",
+      "sha256": "7b9ceb5294733fb38077c510ccb780fb7b95984f66a5745fb093a4b0a06d0224"
+    },
+    {
+      "path": "docs/branch-protection.md",
+      "oid": "581b3d32cf7429565a11c45d9643312aa0cbfd3b",
+      "sha256": "f3587410319553651ea24ce6ec8b2fde8d753f776e8f858490a8a46732f48725"
+    },
+    {
+      "path": "docs/branch-recovery.md",
+      "oid": "342a85c9c00f34695a76f98d4b7624df27fbde2f",
+      "sha256": "d6c6c730439f30435cea8c159851501f149d470213811b3a5f7c797d6cb35372"
+    },
+    {
+      "path": "docs/cargo.md",
+      "oid": "1385853a824918ae04038adb73da8c77cd98a6c6",
+      "sha256": "9217288db1423a3a2a81ce8a5b4e5c54aa6cb963cec2e584460a758afd63c53d"
+    },
+    {
+      "path": "docs/configuration.md",
+      "oid": "773fa7527654fe513b2abd6005f8e19135bd9d49",
+      "sha256": "bd071003a2c9e73d375762b08d409f0ba4835f048f18f5a425103c8c7c496dd2"
+    },
+    {
+      "path": "docs/container-evidence.md",
+      "oid": "b57a278c69e378e167d757b6d2cfcdffaf1b9fac",
+      "sha256": "a1c0523c8b875e191aced1983f021af0b144ecc10246a63093b6588dd37b4276"
+    },
+    {
+      "path": "docs/decisions/0001-discovery-boundaries.md",
+      "oid": "38fc7790a4d66c5fa6df565cf30385721dabeb30",
+      "sha256": "8de33b8599a8375e2b9ec7b3f8e71aced481d8cf93e84126c143b0c7fb3b640f"
+    },
+    {
+      "path": "docs/decisions/0002-python-and-npm-adapters.md",
+      "oid": "a78b3790bfc57b109edaef118cabfcc68db5b630",
+      "sha256": "1d42674d3adc74bcdb827d648df9ee9f219ef3d32880b29baf0b8f5cf6d8b6ea"
+    },
+    {
+      "path": "docs/decisions/0003-registry-decoding.md",
+      "oid": "2d96d1ba1475a5f28438de1d58232cb858ada989",
+      "sha256": "270e7dbba554408f3fff9eb3367ce6121d141bd8017ae03abbf43aacea4e789d"
+    },
+    {
+      "path": "docs/decisions/0004-container-distribution.md",
+      "oid": "b4a5b9b67678b2dd082a6766515a8bddddbc6fb2",
+      "sha256": "09cfe3504ef1c4419825c1f0b580504dbbf5a4f38e9fd73ee788dbb364440efb"
+    },
+    {
+      "path": "docs/decisions/0005-offline-change-preparation.md",
+      "oid": "e4058fc4de168858fe16ecb465ecfded2d27d6d8",
+      "sha256": "1dc97ced6173d53a71c043bf33e925e2e9ef8c36b3583af5b43a612b1b814223"
+    },
+    {
+      "path": "docs/decisions/0006-advisory-verification.md",
+      "oid": "17795133e516946c8d5de33a857d0ffb169b062d",
+      "sha256": "a6cc0e516402b8e533888d216bf2d898b3e897340d5dde8e4df1eacd21c4d68f"
+    },
+    {
+      "path": "docs/decisions/0007-npm-exception-ranges.md",
+      "oid": "1f20c495d5482079248f706a8f4544b55c1fb022",
+      "sha256": "0e324a7f4320ab958186e4d1fce960d933fc9ed03be5241949c4b170d1eb992a"
+    },
+    {
+      "path": "docs/decisions/0008-feed-routing.md",
+      "oid": "33e69fcb394d7268eb01dc9b7aec783e55b08caa",
+      "sha256": "753d880dbe281f6775999f098299ad27cc445435f1952f745ed4cc7f26fb108c"
+    },
+    {
+      "path": "docs/decisions/0009-private-npm-preparation.md",
+      "oid": "8e5305946ed366c1059d51f9c78bded0a6e2f902",
+      "sha256": "80ab2ce741dbbf8d5a1e77f9f99728335e99979cd569101e7398856043d6dee4"
+    },
+    {
+      "path": "docs/decisions/0010-review-notes.md",
+      "oid": "53476f370fa00a38400f20cd21e2598eb4e3d14d",
+      "sha256": "68e04940974764a9b8645e346be3eddce7d86f813864a2c8d2f9572111729d34"
+    },
+    {
+      "path": "docs/decisions/0011-private-python-preparation.md",
+      "oid": "0235bcc7aa16b088ff787ce5858e7782a3ede442",
+      "sha256": "c8fa697db018dcbfe02853d7c40c9d9010c5bb4239a2108efdfaf770061e69ad"
+    },
+    {
+      "path": "docs/decisions/0012-runtime-receipts.md",
+      "oid": "64c8ec07488770cb84d5e28a3a95d41607cfa513",
+      "sha256": "e89b559fb8e0a9f60e6532875d35a1dc371d9a71c1bf24c7d46d6fce0a7e4af1"
+    },
+    {
+      "path": "docs/decisions/0013-azure-group-refresh.md",
+      "oid": "0580a866a8e0300276c220b467c3673ff83dff67",
+      "sha256": "79c42b88a6f5df5c49395de8f64060dd61bc6cc949ac8a99ba802aff7770e562"
+    },
+    {
+      "path": "docs/decisions/source-delivery.md",
+      "oid": "869126a0f6985830cc85e1ab728787ad9859f37f",
+      "sha256": "7164d3a70657444708491165e40d1df256a549db83c5304524e792ef9c919f36"
+    },
+    {
+      "path": "docs/diagrams/architecture-diagram.json",
+      "oid": "81a06d61503f6893c7d470cf8b9a6768099ea55a",
+      "sha256": "79376f333006c8f782eab0f182e477cefe3ec6de279299e57e173192c8e010bb"
+    },
+    {
+      "path": "docs/dockerfile.md",
+      "oid": "8754e504fb654b4a6f38dc0c10e1c3e148fcf3c1",
+      "sha256": "7eb96d8ef7ebe7779d4dafc5a728427c224ee45db4c5469d60b5611e87dceb78"
+    },
+    {
+      "path": "docs/engineering-standards.md",
+      "oid": "1e6d48e1e1e091c5e58fa4f2e7e99ba8d7665aa1",
+      "sha256": "1255de79f51639e0290dbc7c7ac0bd680c1b761354b28e1dfc2c3acaeb8ba108"
+    },
+    {
+      "path": "docs/examples/README.md",
+      "oid": "f07094f99fc085d8687c7cc68cd32697fef45041",
+      "sha256": "5e549d714f7a2153ca622a5ab137f21d638a02e797417057828846e8aa2da2c2"
+    },
+    {
+      "path": "docs/examples/github/upkeep-branch-sync.yml",
+      "oid": "2c527ac61292ef03c0dd9dbe9ece0dc179eacf71",
+      "sha256": "36ef9460920f204120a888691be27116656e73ed3198927cb91ec8771fa1dd71"
+    },
+    {
+      "path": "docs/examples/github/upkeep-cache-seed.yml",
+      "oid": "afd83b901b315cecaac373df457813e697abb461",
+      "sha256": "fa43d6525cfb834dbd94612fdbef41a68bbf708dfa6e36b5c704d1cbf71e82e5"
+    },
+    {
+      "path": "docs/examples/github/upkeep-dependency-publisher.yml",
+      "oid": "25a48c8c92d1a7e41bd754a5c9b058ea3d2fc862",
+      "sha256": "62c56b15177c3ebade6f67a964a22ebb8615d810e948726e848c88f25319032f"
+    },
+    {
+      "path": "docs/examples/github/upkeep-publisher.yml",
+      "oid": "68bb88166c34123d25b210241bafa04e3e2e0952",
+      "sha256": "8f43d45a1bb92b3c00c78c390094159c92d85232e4e84cfa477d3b6e4ef9bb12"
+    },
+    {
+      "path": "docs/examples/github/upkeep-recurring-publisher.yml",
+      "oid": "9e81e9a13aa2129f620db236307a88974bcc57a8",
+      "sha256": "2ead997be65d7edecc2a8d313cf863f117230407e0abe39d726f11c9f3dd578f"
+    },
+    {
+      "path": "docs/examples/github/upkeep-scheduler.yml",
+      "oid": "cafc2d801202256bb12f918de1f7e1a5c12093d1",
+      "sha256": "cd3c73988f90e18d49b81bff25899988ee352aaef1eddd9adb18127360898b40"
+    },
+    {
+      "path": "docs/github-delivery.md",
+      "oid": "7e8d9b4f010ed773d8508f02e6000798c2c39a0a",
+      "sha256": "d1a49e4f10b79c7e1b908698f4200e90a02d24285ae062a672dadbb5fcec017d"
+    },
+    {
+      "path": "docs/github-scheduling.md",
+      "oid": "716fa06c763f4adce077154f0840bc56abc25357",
+      "sha256": "ddabc01ede33448524913684dca1a9adb17283cdc796af18dafd3ab83c9a13ab"
+    },
+    {
+      "path": "docs/gitlab-delivery.md",
+      "oid": "ef28f9aade4b09e571727da53812d36bcd7c12e9",
+      "sha256": "2413183eb0ed96055728d1707e55579d5d54962343a59d4e5f45a48389edff1c"
+    },
+    {
+      "path": "docs/inspection.md",
+      "oid": "b0a06e8a4d2fbc82a58c55fb3175af835964366a",
+      "sha256": "cd8d649bf218f88b525fe37fbf8c4e835587e8b3818586c41fdab500ccd5022a"
+    },
+    {
+      "path": "docs/monitoring.md",
+      "oid": "fd1f09e75d10169847f2a8d219569874ffcea0b4",
+      "sha256": "185dd8805863443decf4af59257888dfba8fea5fbb98b612fc1fb25f2b757092"
+    },
+    {
+      "path": "docs/npm-scale.md",
+      "oid": "6ef510a301b95137e6d7eb15a82d92eb92599b2d",
+      "sha256": "4ad5d5161e7cb3682061da1c2f7a0090dd2557f010985f8db6e5fa5d284c308e"
+    },
+    {
+      "path": "docs/operational-readiness.md",
+      "oid": "b9b641569e96fc95aa3acf2b57114323c7ef94db",
+      "sha256": "ca8e20556205300d1784bd682b4e34f0647dc1b05a84348e4edc3d6edf6ee71a"
+    },
+    {
+      "path": "docs/pnpm.md",
+      "oid": "f693804ed858afeb3d80b1e06450022619992a9d",
+      "sha256": "9f65e60dd831e86dea2e1c0a1e74f80c17c42ef473954adc539c9c573aaeedb0"
+    },
+    {
+      "path": "docs/pr-context.md",
+      "oid": "a243aa661996caeb326397fab5c31390f669f71e",
+      "sha256": "5cd999e5907ad1f9b0bb6f1efdeedd234a5034a7864c09b43026ac2aee4d604f"
+    },
+    {
+      "path": "docs/preparation.md",
+      "oid": "c708e0ab6dc1eea30974f89a509ae4ebabdd2987",
+      "sha256": "53558b23a4bbed7136191b409986d89246b113f828dbb9048c57bf1d5085e801"
+    },
+    {
+      "path": "docs/releasing.md",
+      "oid": "aac2c30df3868f7d108ac7af2db14951bf315b2d",
+      "sha256": "4eeb1f6fd12acf74c4bd11458e7257a54af1f7dc0d364a414a7a5dda1cb3753f"
+    },
+    {
+      "path": "docs/roadmap.md",
+      "oid": "2d52c52697ef59c43305718b8b5dc9ff93ec9ff7",
+      "sha256": "3e56dc1d165d246c54b1ecce567bca47cd9db0489574363e95235d1e5af8e742"
+    },
+    {
+      "path": "docs/rust-learning.md",
+      "oid": "42d9ebb1e2a263acbcf6d5ac01a22e366160d871",
+      "sha256": "35b1d64c323e94813ab31052205abbc552237af85681df8c345c8bea8bff1bfd"
+    },
+    {
+      "path": "docs/source-delivery.md",
+      "oid": "7fdabcbb7378445e7590c8d8969fbdb2f05c81a9",
+      "sha256": "8db4bc30c44645c5bffd9e41908518c4830e289a15b3f5ec21510b19021c227b"
+    },
+    {
+      "path": "docs/v1-qualification.md",
+      "oid": "20b6c357021fc32ea336218b142389e3ee9843b6",
+      "sha256": "5ae74ca55be1ff6e5305f74785b47c4ce3f974a79fac8431d54a600b8c947045"
+    },
+    {
+      "path": "docs/workflow-pins.md",
+      "oid": "47be4df5ca281645a29b7df71dd9cf5c1a32c9e9",
+      "sha256": "1df69d3b140ae42c0dbd9c35e6c5ae075133dc1228dff043a43dc18480715172"
+    },
+    {
+      "path": "examples/azure-pipelines/monitor-consumer.yml",
+      "oid": "2f960a9009a97f33e032a1598e5554ccb470eba3",
+      "sha256": "54f05569813d3bb25c7da153942e111e1ae3017d8eb4c7dbc1d8302d48b79ab5"
+    },
+    {
+      "path": "examples/azure-pipelines/monitor.yml",
+      "oid": "50049b3b4c639af4279b999ae24d3f2c23d640bd",
+      "sha256": "aa9ee0ce1fac924bf164bdcf1b37df4fc37b927ee8f53d8fff99050fd8e84ad8"
+    },
+    {
+      "path": "examples/azure-pipelines/prepare-entrypoint.sh",
+      "oid": "a18db01d88bf203bcbe59ec5f42fdb955f67917f",
+      "sha256": "9d2a492647ca477b0c5308d09b07ce809e9089ff3c45abd5aa7408f5ca651a07"
+    },
+    {
+      "path": "examples/azure-pipelines/prepare.yml",
+      "oid": "4548c322e2324133ceac68646cbd1a69d4858236",
+      "sha256": "6293d8f07675b36f2a0c3b2218e08b1d4dff3c069f72a01f9bc9316aa1a805f9"
+    },
+    {
+      "path": "examples/azure-pipelines/rc3-postcas-candidate.yml",
+      "oid": "8b1e7ad3149e8010283d8bfc5ffe90f92a33b7e0",
+      "sha256": "f5588f1298f1ba6c29261a94c5d3ddfc9b3b622e420c3e5956ed4d0ccad05e36"
+    },
+    {
+      "path": "examples/azure-pipelines/run-entrypoint.sh",
+      "oid": "528adaca4054c8bc7355d63b695d584bc08cde44",
+      "sha256": "ec94ef7fd5cd27e025fe15609bc03703afb661e1b348c394397192facf139bdd"
+    },
+    {
+      "path": "examples/azure-pipelines/run.yml",
+      "oid": "216fbac6ad42a5159ed513efc565a4a7c4c9dd3d",
+      "sha256": "cd790817b62da0a7bf6c6fea785d3df4f5c76b55b958c62e396e3d596a8e199a"
+    },
+    {
+      "path": "examples/azure-pipelines/templates/monitor.yml",
+      "oid": "8f4bc8eeee9c95151ad23caa609b49a51714cc5c",
+      "sha256": "69a0008f6616091e39438552ac1462cab6cf490252c663e65b2a7a5007cd6e05"
+    },
+    {
+      "path": "examples/azure-pipelines/templates/prepare.yml",
+      "oid": "8d0ecd79d35b591fbaad40538730cf8d1d0cfd2b",
+      "sha256": "142ed573fafc9d15e1132ca1fce3abaa6d201ba34f96de17c328ea7855e9915b"
+    },
+    {
+      "path": "examples/azure-pipelines/templates/run.yml",
+      "oid": "b1b630de796d21f59b1d6badb35e09d977917173",
+      "sha256": "d6063d1a61c93ece10bd74e82f977dd3c564ed88394bbc2762104a7562bfa5e7"
+    },
+    {
+      "path": "examples/azure-pipelines/upkeep.yml",
+      "oid": "e85732faff50b9524ba5883acd27bfd4d4543f18",
+      "sha256": "f47abca35c53924c9295c24fe2883feff22d5f8a0a377878b6371796a01fe2ed"
+    },
+    {
+      "path": "examples/integrations/azure-pipelines.yml",
+      "oid": "fb052426fbb588fbcc065eb3d7ba3084aa5db0ea",
+      "sha256": "a74e577b7a87da6e9fd1a8b0033de51998f9e86cf0f2af3755cc10b1e3b34942"
+    },
+    {
+      "path": "examples/integrations/github-actions.yml",
+      "oid": "7ce6cc399d148fcf0315cde499041d78ece64bea",
+      "sha256": "06a6c830315cd5750a30ee3111ca4b0895d5f899462988a9facd8a1f261995b4"
+    },
+    {
+      "path": "examples/integrations/kubernetes-job.yml",
+      "oid": "077ab029c4e69a791166a1a4cb2949b15cf62d0d",
+      "sha256": "e0a49dfd886ef58baae2226c720b49324ff1c1cc2226263ae5ce13f14763b4bb"
+    },
+    {
+      "path": "examples/integrations/plan.sh",
+      "oid": "69d648b44acd28f8bb66c3c47ebb1e03a918166a",
+      "sha256": "45f3f0c5cd1cddb54d85025530462570bb09cb42722de598100181ad6fe4b274"
+    },
+    {
+      "path": "examples/integrations/source-release-plan.mjs",
+      "oid": "57a147800f39017e35176eba3f1163fae70b193a",
+      "sha256": "4d7d2d83da114bfac52c835bd90265fd7ebb5839fc540158b8ff03338bb703fd"
+    },
+    {
+      "path": "examples/source/upkeep-plan.ts",
+      "oid": "23bebc957f6959258cce5fd9e336beda8aa83b0d",
+      "sha256": "fc5e5e7305d6fd1ac449339a41a34f23b6c69f9af1031d1e1af9ef4fe7cd6767"
+    },
+    {
+      "path": "examples/source/upkeep-scan.ts",
+      "oid": "6860969507458ac41e123cc96e4b9e644f4f1c0e",
+      "sha256": "baca53a2a3b6f8f725ad59ea565f15db012fa1344d59efdc281fe3487adba8ab"
+    },
+    {
+      "path": "examples/upkeep.example.yaml",
+      "oid": "60b8fb8214e506e281a153aa4ad4a8c450f85584",
+      "sha256": "3c4fd111a5930888591691c71c28dc87167f70e53fc0013401343993eba71036"
+    },
+    {
+      "path": "fixtures/azure-refresh/package-lock.json",
+      "oid": "350fed8ac309efbf5b2dcb702c067d969800b84c",
+      "sha256": "5edab1f855909166143d138f7116fbffd0dd07e6f9bb3671d9931c548692380e"
+    },
+    {
+      "path": "fixtures/azure-refresh/package.json",
+      "oid": "48f2aad74c875a0b769e1fe466c6e64ae09d28d4",
+      "sha256": "1cadb3d97a93349fe170aea65d618b79e1005400b0c66bb7e58badd532555b05"
+    },
+    {
+      "path": "licenses/musl-COPYRIGHT",
+      "oid": "c1628e9ac84f927fe791124ec172fb61c760bb9b",
+      "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+    },
+    {
+      "path": "licenses/node-semver-ISC",
+      "oid": "19129e315fe593965a2fdd50ec0d1253bcbd2ece",
+      "sha256": "4ec3d4c66cd87f5c8d8ad911b10f99bf27cb00cdfcff82621956e379186b016b"
+    },
+    {
+      "path": "llm.md",
+      "oid": "d158fafb424a5946c616a6687443d348bbae6482",
+      "sha256": "7b67dc2d67cceb8c822e086575796db6d7eaf44d90b12896f4e5a688f9d635aa"
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "oid": "187e0c2569b49d1071bee7616b99c270f1e90997",
+      "sha256": "897e5fc5c6a5463fa971078cf0bb8450a20fcc050edc20787fceb2aac00e6ac9"
+    },
+    {
+      "path": "rustfmt.toml",
+      "oid": "f216078d96fdb19df0b120685e346b3197a47e89",
+      "sha256": "f32d2f03b3f4b1e295c79ed49d543f1205c7dac7c3dc74f05a5a27af4fea0584"
+    },
+    {
+      "path": "scripts/audit_workflow_pins.py",
+      "oid": "1ff85e331dbec83c75d5a6e106f4b8afb078bbb8",
+      "sha256": "b08f852966085fdab3c6e1681fa7820bde3482978705c9a17e95d251d3952817"
+    },
+    {
+      "path": "scripts/branch_protection.json",
+      "oid": "8c7ae73d6b5dedb0393ff9235b29f132f8446805",
+      "sha256": "aeb71e0e7ec866916b5938caac62b304b61a25add74726bb2f358f6b5b3e49cb"
+    },
+    {
+      "path": "scripts/branch_protection.py",
+      "oid": "ead3dd85da7ccb23a370e1a50e786470c330bf25",
+      "sha256": "9f68ef67d00f8d94aed3b8f859a1fbbe5709e6116297f10a0211155dc569794b"
+    },
+    {
+      "path": "scripts/check-azure-active-receipt.py",
+      "oid": "472b1b2e1e76d8d35a08697c31a848e2f6b2a484",
+      "sha256": "b13f1373e55ada32b6efb13644d62ce275efbb763c72467f1b08861d48f49182"
+    },
+    {
+      "path": "scripts/check-azure-capacity-stale.py",
+      "oid": "c438a5bf97e5bc54c5058d7f70e35034a5b82fe4",
+      "sha256": "86e61c3b9aac30c9ab4d78603ab5d47ee7b59b4f57bdbe41829bfaaa9b598fe4"
+    },
+    {
+      "path": "scripts/check-azure-coordination.py",
+      "oid": "cc5fad80b58acb2a89c19a8e04ac42b4c3784bd4",
+      "sha256": "218b26ccbe57a99ad5caf45ec41ef7068f073b7764666d2a2471670f8c6ac527"
+    },
+    {
+      "path": "scripts/check-azure-handoff.sh",
+      "oid": "0b48b8dce443a5efc32293c10df2e342b2415ff5",
+      "sha256": "fb046be3231274a8606924516a4cbbbedda6ec9777ed86ab30012486ff1a0498"
+    },
+    {
+      "path": "scripts/check-azure-iteration-status.py",
+      "oid": "e44fa6f11b13b2e09450be4040a71063e4208b5e",
+      "sha256": "a265ea92470ab5881fc14e2c4b707620bab3b8f9f0dd5b0f1003a8545f0df487"
+    },
+    {
+      "path": "scripts/check-azure-run-preparation.py",
+      "oid": "5d44249f6add98929ddeef494b6a7503060ae060",
+      "sha256": "2f2147d8d92afef60b84bb269730c87bc352653efa75b0198c64483279698191"
+    },
+    {
+      "path": "scripts/check-azure-scheduled-advisories.py",
+      "oid": "aed3182e2eba517df25ad033a98774f4ed1d3332",
+      "sha256": "5869078a3e78053fa168d6d7adef17510c588c340022c41fde54cb3f11dadbc5"
+    },
+    {
+      "path": "scripts/check-azure-scheduled-preparation.py",
+      "oid": "8b1da758618847a0a04357286ee9f02d25c8bd1e",
+      "sha256": "56037af2cf96767cd04d1904f849eec197c6287acf5749faab40fde799aa97e2"
+    },
+    {
+      "path": "scripts/check-container.sh",
+      "oid": "239f49eefa68bfb995b693f098001049d06870b6",
+      "sha256": "0797fc4e0b05f552152057cac31d2af8fd8c1abd9c61c8d7dfd901a9333296ec"
+    },
+    {
+      "path": "scripts/check-group-preparation.py",
+      "oid": "8313d93a4eb3f9bedd1093a08fc8db2990ca93ce",
+      "sha256": "4009a57546fb8e07c10cf46ea09d26bd877c8adecf50e2859645c272514ee605"
+    },
+    {
+      "path": "scripts/check-mixed-groups.py",
+      "oid": "9905b3ce5e48719c03fd1deff3095e066aeeda52",
+      "sha256": "e832d28671c5c964046a149010b903b948d08d979ac0a21d7184fb7a41fbd0c5"
+    },
+    {
+      "path": "scripts/check-monitor-producer.sh",
+      "oid": "1c14cf94c7c53add98b0935ea9d3a0f080ceda49",
+      "sha256": "b6650a79def5f97cf56dfa5b34afd02669389796a6a2ba48ed77fe2ef4538af9"
+    },
+    {
+      "path": "scripts/check-pnpm-preparation.py",
+      "oid": "d2e162819f83258541ae9c571ad3913d3c9d92ae",
+      "sha256": "52ccb7b056e8a4045d6d3ced0fd023eb485cfc3a80fac71e56eecdd0bff8c69f"
+    },
+    {
+      "path": "scripts/check-pnpm-skill-preparation.py",
+      "oid": "d8f71de79d0a310a31a5d03394e225ec6235d9d6",
+      "sha256": "b7cfbbc74cc0704ec0966dfeca06fe4647b226a34fc3716c1739524b232cba5d"
+    },
+    {
+      "path": "scripts/check-private-npm-preparation.py",
+      "oid": "ff6afafa645078f03b2add2b3a458604382cc38d",
+      "sha256": "4dad5664d302b00ee8dced6349d93883b6b2c555516b5feff9260e537d03a495"
+    },
+    {
+      "path": "scripts/check-private-python-preparation.py",
+      "oid": "269831b1dff0b9200e85b2af82457d2d7d48df79",
+      "sha256": "955389c696bdef5feb320ca13fea148d064439c9fded4e53ddee11bd1a8b85ff"
+    },
+    {
+      "path": "scripts/check-runtime-drafts.py",
+      "oid": "e08f301450b5763951962f9d875a12f404f68dfd",
+      "sha256": "40f6c0ce131b58122e779bcba6dd3ac91d42f2101474e3e387a8c630e70a4bb6"
+    },
+    {
+      "path": "scripts/check_npm_scale.py",
+      "oid": "eaaae41e894bfc1ac1c1590b24f1bb20dddbbc11",
+      "sha256": "cca1f0d2ed8f28dc46cbe2da485d61c33e91f20ff57bdc4940025d906dbcdf24"
+    },
+    {
+      "path": "scripts/check_python_scale.py",
+      "oid": "3b93152a77fa7b9a43c396a7688b50a019e488c7",
+      "sha256": "1a3016631a617aa7ed199a73bac9c5a34d789173eb370cfa0a5a2513b30c740b"
+    },
+    {
+      "path": "scripts/container_release.py",
+      "oid": "a9c6c366a15d92fe34a5e929eb145cdc44ff0587",
+      "sha256": "039275b8581cc072b05997581fb69c1f34ebb7615f9f1c65985b0d42d8340e24"
+    },
+    {
+      "path": "scripts/github_branch_sync.py",
+      "oid": "6021cbf11b80c85b6f41863d891e31377baf596e",
+      "sha256": "aa19cf5e673dd312125bdb64320472837ccbcefea2b5b0e030142a9e8178bd1c"
+    },
+    {
+      "path": "scripts/github_cargo.py",
+      "oid": "8cedeaee7ea5de43d3a961f3b1b637a44ce27e24",
+      "sha256": "ce2af94b8bb855b2f045eb525f2befbf0faa21d64439d0db6e3dfae6a374b480"
+    },
+    {
+      "path": "scripts/github_dependency_publisher.py",
+      "oid": "96112c7c55005b07cb1473feed6d0b644d17e453",
+      "sha256": "825d9c5c651af80b20dd6ce5cb2a4f92ba989855c573d3155c8c665bc393b3ac"
+    },
+    {
+      "path": "scripts/github_pin_publisher.py",
+      "oid": "ba1c537f2916a93fa98f5f7103bee8b84e2fedee",
+      "sha256": "6cb4d05533f15f890072c92c2d44722e73b6d3e9c82c5bf75e263e2262b01f57"
+    },
+    {
+      "path": "scripts/github_pnpm.py",
+      "oid": "6a019686cdf79be0ee8a854c29eb141c702b5ca9",
+      "sha256": "db46ed1fee7548e0eb991e87691d48e9e73baf390a638fa1f0c21b722ea8c693"
+    },
+    {
+      "path": "scripts/github_pnpm_tools.py",
+      "oid": "9ca24493beec7e31637e8af80a456189768aa8c3",
+      "sha256": "ae72dbd9417b39460aa51d1dd7a7384791db2505e97ad41d9e00c32f02989be8"
+    },
+    {
+      "path": "scripts/github_receipts.py",
+      "oid": "bdf3bc1c144bafd044eef7b928fb8ae9bdeda197",
+      "sha256": "80575dbfaba7334714c0d8efcb83de642617bffe434454ee5c91586ace4ae83c"
+    },
+    {
+      "path": "scripts/github_recurring_bundle.py",
+      "oid": "706095752fc660bc76125205760c6bd6fbf63448",
+      "sha256": "9a11110d565a056483cf231262d4eb83ee64f609f21120a7d2e19e9ab0035d46"
+    },
+    {
+      "path": "scripts/github_recurring_candidates.py",
+      "oid": "db24566d6045cd3f1ab44d5288587bfa7ab697cf",
+      "sha256": "d6926981793ee26aa94df9648ffba9c982f355eb66482978654abeebc640ade5"
+    },
+    {
+      "path": "scripts/github_recurring_policy.py",
+      "oid": "fe7a8ecc96c094eed927e9c749c62dd172c503b9",
+      "sha256": "62408e38fab6bfc6849763cdf5ac2938860bb09a667b88c30220ac32797a721c"
+    },
+    {
+      "path": "scripts/github_recurring_publisher.py",
+      "oid": "b6532e0777b66a8d60b86eb6bbd757f6b3d9de7b",
+      "sha256": "574f36775efe55e89e445ce5c244af133d111bfe44b821e6b2147de3df23b56a"
+    },
+    {
+      "path": "scripts/github_rulesets.py",
+      "oid": "b0c639e575d7de7f876471d4443f9c23f575d4ae",
+      "sha256": "7558a212effa899e6c9aa50feeac759c3938fb961ffbc79db00f580a8834f257"
+    },
+    {
+      "path": "scripts/github_scheduler.py",
+      "oid": "e9814c812c5e7959b07c6b0c27e1c3d525b2a4ea",
+      "sha256": "27478d2b14e6dd2d5cc4b7acb67e75e90d5ed4a424059a99d7e340a4fea9d9c0"
+    },
+    {
+      "path": "scripts/github_uv_cache.py",
+      "oid": "6b236f22ea1546fb4fa20e23413d72269cea5abd",
+      "sha256": "664027f79d564f0582e009f721efb76c8cd4c72313cbb1b9e5754680c4d31a70"
+    },
+    {
+      "path": "scripts/github_workspace_inputs.py",
+      "oid": "5a4e7ef8c1bb6241bcac16a6d8ccc4006a09c562",
+      "sha256": "57d6a39fd3d54d93f390f724967431a530e9842c46f5a76229bf2eede72646f8"
+    },
+    {
+      "path": "scripts/prepare_azure_refresh_fixture.py",
+      "oid": "54d1213c791a7040e2fb92fe7a60b185184b974f",
+      "sha256": "63d2e94a91a368a15d8505e0a74c35304c0f8cd614061884890c9eba1482d235"
+    },
+    {
+      "path": "scripts/rehearse-azure-run.py",
+      "oid": "b0fc67fe453b61f559fad73c209a937d1a609234",
+      "sha256": "ee95226fe5d2427b1eea8ef1cad5036c19193cd7bc204c546e474928d16475db"
+    },
+    {
+      "path": "scripts/rehearse-monitor.sh",
+      "oid": "18997b068dfd19c067ef06e814216f7f984e5dea",
+      "sha256": "1a1f73598bf671a50123a174a45e5e2d1fc1da62b506d372aa28987ad3fa1f9f"
+    },
+    {
+      "path": "scripts/rehearse_azure_publish.py",
+      "oid": "62b4a404b8680b105f8f6356c46f68749d106830",
+      "sha256": "8080747770d32a46411501e55972a2849384a5d444b540baabc626c1849f2927"
+    },
+    {
+      "path": "scripts/rehearse_transitive_npm.py",
+      "oid": "803a5b2748216b4d9c36301a2044e6b1fc6dd081",
+      "sha256": "419edaa1ba123a73d9936ea03c9c0dae40b7582af370ee9a4eb451c238deb941"
+    },
+    {
+      "path": "scripts/scale_replay.py",
+      "oid": "3a44ce26a61521aaadfecd6c43d9556a08e48409",
+      "sha256": "29608efe7491f05633e2551210337618d78d2b2d4a9e285df2a8a32020a36574"
+    },
+    {
+      "path": "scripts/source-resolvers.sh",
+      "oid": "cf4af46a15803aeed1dc4d9bc592ccc771ec640b",
+      "sha256": "8329bb1d35c0182ea3e713a4e31ce25df824caec0bb8a51b0f8a4b9ff46e09b6"
+    },
+    {
+      "path": "scripts/source_handoff.py",
+      "oid": "d9c3a54a1c4b928c668026fb3f909ed9a8a94dec",
+      "sha256": "2edd13f3bdfc7b88d073e55c8c0275c62671953f36430b563dbd5918848e55ba"
+    },
+    {
+      "path": "scripts/test_azure_image.py",
+      "oid": "1ce7c801a135f4b83808d687076f197dc4851688",
+      "sha256": "48f18e5568bf027edefa2843ee6d3f93c8120a97704fd398d627f97068ee3664"
+    },
+    {
+      "path": "scripts/test_branch_protection.py",
+      "oid": "6f34bfae18908efa3bb7154d8ce5ad39e51f6b67",
+      "sha256": "bbfbad20a69333af589b919bdd8f74d9ec9f7b8afec55eeafc264fe69626ce0f"
+    },
+    {
+      "path": "scripts/test_github_branch_sync.py",
+      "oid": "5401d300cfd6d6bf27a6a16ca678ac14de2a7bda",
+      "sha256": "fb155eaf736416052a2cb82178910cbb739e2ad5068d6db91d07bd06c1568e55"
+    },
+    {
+      "path": "scripts/test_github_cargo.py",
+      "oid": "cd347c6e510a7da493982805e2ea87e73c567181",
+      "sha256": "0cae06ce910dd5d2dd7578cca911cf37f07d719a300a6ef5e8a5c12860f9d0ba"
+    },
+    {
+      "path": "scripts/test_github_dependency_publisher.py",
+      "oid": "f4fe924a47dace1faea55e514b6295e464e7839a",
+      "sha256": "ad2addc675501c3705099aabaed3d29af40184a90937a5c8798a8a6923d50879"
+    },
+    {
+      "path": "scripts/test_github_pin_publisher.py",
+      "oid": "f954b9d10360c26caadb6ddd4b42cedc1a198b6c",
+      "sha256": "2e3a3fafdd0c7b937e771a24f8470af43c9f5dcdd4fc246bd66dc0813bbcc9d6"
+    },
+    {
+      "path": "scripts/test_github_pnpm.py",
+      "oid": "2a53046b7c5a71ddbce9a8cabd3b1a2ce51680d3",
+      "sha256": "2b06125cb63120af09ede9e7c39940e378555d7dae253159ae3acc28442f46f0"
+    },
+    {
+      "path": "scripts/test_github_pnpm_tools.py",
+      "oid": "144615cf036bcbb10e1039aab3618cc8a65506dd",
+      "sha256": "ee7f11730b0301ef6488859356bcc09e10fb960a6a4e0c3fb73ce6139ee54a47"
+    },
+    {
+      "path": "scripts/test_github_recurring.py",
+      "oid": "50488f3d81cfe409c90e1af45ca6b899c2860a49",
+      "sha256": "f7228893fd3c07cb47235f62b51c36442ac9790905829386e00a886a4a5c7538"
+    },
+    {
+      "path": "scripts/test_github_rulesets.py",
+      "oid": "4848585e113bb739603751336e32a3865655c67f",
+      "sha256": "f74a3f9751f57212d4f0eef427ecaf55809f06567b81226c335e4600d2808c04"
+    },
+    {
+      "path": "scripts/test_github_scheduler.py",
+      "oid": "54daf4363c4d916f552aed04a802cd8bc28702e2",
+      "sha256": "d631af76ad8f852dd5b75ddf780c80df2c8d07c3d31b66395a7f1e294c404eea"
+    },
+    {
+      "path": "scripts/test_github_uv_cache.py",
+      "oid": "ae8389202b0c0c919bf91192a5e56ea2811120ed",
+      "sha256": "85d6cd9a2f750b39217a9b3c2b8c17e0c51e6625146dd6d139327d13bd0315e1"
+    },
+    {
+      "path": "scripts/test_source_handoff.py",
+      "oid": "47bb8b14bf69ee7493530da9135fd631155b2147",
+      "sha256": "9df3ded344764ccf03b466452c3c5cbbebf4d6b27ec68d21fe42acab48ba3a36"
+    },
+    {
+      "path": "scripts/test_source_resolvers.py",
+      "oid": "7baa9386b2f8e4a70960a258bf9d078fc3e1b3eb",
+      "sha256": "b9449f9dac04d3f820d4bc800ba6e735173c435866e1d861f2df22b07b8903ae"
+    },
+    {
+      "path": "scripts/verify-container-attestations.sh",
+      "oid": "c2ec3761ddfbbbaa282c6e8225d212d23dee7838",
+      "sha256": "40091eacaac8ccf712e0ef2363ed6e50d852dfd94bf67451fcf979f4eddf5108"
+    },
+    {
+      "path": "scripts/verify-local.sh",
+      "oid": "90ab963095963a5c7985dd1a4e33012bd135522e",
+      "sha256": "379e3f3e85b5280275f634726a4b05e1bc06d6c441bc3696b043bc9ae6029d89"
+    },
+    {
+      "path": "tests/fixtures/github-workflows/rolling-release.yml",
+      "oid": "6025b1ebf9c1ae3b6816bf892f37fc8df621f676",
+      "sha256": "f47fc4ae2abc10680233882f6a5d6397157d5fdad62c07180ba0f96024793925"
+    },
+    {
+      "path": "tests/fixtures/inventory/uv-partitions/pyproject.toml",
+      "oid": "850f8fade9a06bf65a54339b2ea4c09e024eb945",
+      "sha256": "5abfd910eb68bdd11522a90d111ce8b6e76dea8c19de46036fa1040035c9c2fa"
+    },
+    {
+      "path": "tests/fixtures/inventory/uv-partitions/uv.lock",
+      "oid": "fb3009804bf34097d2c11c403ddf54ab318c8364",
+      "sha256": "ff34c83986d04e3167555e5bacee51b9c89b4e2f71d5805e1fd718ba26f91a40"
+    },
+    {
+      "path": "tests/fixtures/inventory/uv/pyproject.toml",
+      "oid": "71ac352b653187411aa1cdfcbb567898184e7315",
+      "sha256": "88c48c3eeb9fb383808b100182a32b9d32ea6b7b29d8278e314abf709976c4cf"
+    },
+    {
+      "path": "tests/fixtures/inventory/uv/uv.lock",
+      "oid": "3f00229d997a345c53df8d0fbdb9021f415391a3",
+      "sha256": "d1787f4ae8553d997e51183e8664829a63fde5616cdf2bd6187c225b06a9631b"
+    },
+    {
+      "path": "tests/fixtures/python/nested/pyproject.toml",
+      "oid": "2633d6455c2f75ae7bc74f8ccb7c3162b775eb54",
+      "sha256": "834366c5e96b2543fa63eb6db980376f869c5052818ce4f1075a9f181c16dc6c"
+    },
+    {
+      "path": "tests/fixtures/python/pyproject.toml",
+      "oid": "96e94494375b40cc8f6b1b336ef4e943ead74965",
+      "sha256": "6d625ed708b11cf9dfc8cee136e83eb87993b583a7d2ed48b52030046924fd9b"
+    },
+    {
+      "path": "tests/fixtures/registry/cargo/foo_show.json",
+      "oid": "0b4c400b2343bc6a5a4114d257fe22204aa6bf34",
+      "sha256": "1819b36c585b21a3d4061e09b68f0c9c3f594312f4fde0f57b155e1da8efc63a"
+    },
+    {
+      "path": "tests/fixtures/registry/npm/is-number.json",
+      "oid": "66f8b9f7b358ea12142a04603a1c23ce461117cc",
+      "sha256": "1654f61c1e6e87fd86f9cdb806858de4a7b7517bc2039ee63337f920381ea8cc"
+    },
+    {
+      "path": "tests/fixtures/registry/npm/transitive-lodash-deep.json",
+      "oid": "82e9a46c4e7f9539314819c7cbd187d46cd801a2",
+      "sha256": "b3b0ec34093d0f6e1fbbd30fc7c03a17f31b3f515dd3f9af5053bc53c933aa96"
+    },
+    {
+      "path": "tests/fixtures/registry/npm/transitive-lodash.json",
+      "oid": "a57aad225165d9f0a14a046b2b65b12067f47d54",
+      "sha256": "4c3dc1974891131da33a4ff21f2a8fe122f2e357e8478c4ef72f47549bb82798"
+    },
+    {
+      "path": "tests/fixtures/registry/pypi/sampleproject-simple.json",
+      "oid": "73020d4e4d13481de9ee965ac89aac7faba6c2b6",
+      "sha256": "ac57db2efb6d932ba97d65b1c3f5e1ec4e7532da308be29cad8b74c9d19700e0"
+    },
+    {
+      "path": "tests/fixtures/registry/pypi/sampleproject.json",
+      "oid": "b29fe739f7c3bf3b6927b087a129359d3972e952",
+      "sha256": "32a15dca9c35585c40264e3d6754287634eb137ea4d404481fa67e1bd63e9d55"
+    },
+    {
+      "path": "tests/fixtures/typescript/package.json",
+      "oid": "34a133f59b7f4abc037d458677f32da3a2826f08",
+      "sha256": "6799520946af73760c58c780f613ea5af8d5035528400c106f3ad44f1bd838bc"
+    },
+    {
+      "path": "tests/fixtures/typescript/packages/ui/package.json",
+      "oid": "e64e2ef47acc42899c16f7139c59d2bc5788a705",
+      "sha256": "a3874a8ca99c873bb9c1dda93437863f8b19eb8c37394ab56e4a2e5d58e6ae69"
+    },
+    {
+      "path": "tests/pnpm/apps/web/package.json",
+      "oid": "a6308cf09d5e8f257432c757ff861d0e29103e50",
+      "sha256": "2ab8d92da32adebdec6120c7f8c660575592707ebe49e7112868c9a720e0b1c4"
+    },
+    {
+      "path": "tests/pnpm/package.json",
+      "oid": "4046deca7a9117ba9db9235f32e089cd1d9ecf03",
+      "sha256": "a1543f22fc5f4afef9cdaf7e715d4c7ecb7563f3e2d520c89ab8388dd63b5336"
+    },
+    {
+      "path": "tests/pnpm/packages/core/package.json",
+      "oid": "bee1610b1c8d286f6de0720ec779e0920d4fa35d",
+      "sha256": "c9dd745b16d7d117caa27a5397e8646fbb471cad63f78af36457d50dd8a3b6f3"
+    },
+    {
+      "path": "tests/pnpm/packages/nested/format/package.json",
+      "oid": "3c2638e09e787148ecc79f9d857615cfc7815eff",
+      "sha256": "1bc67f1cd0ddf192eb11db3286b7ab6f076a5c3315cc9ca8cf9b30cbd53ed42a"
+    },
+    {
+      "path": "tests/pnpm/pnpm-lock.yaml",
+      "oid": "8ffe3504d4a2353162cd98aba50ac4b3a1622507",
+      "sha256": "d4d85cbade694de61cfc8d9d9cca8e5c7c8a744b950a3f7277702bf1b7d22783"
+    },
+    {
+      "path": "tests/pnpm/pnpm-workspace.yaml",
+      "oid": "37f165f19b36501f54868dd6ea464854bbe075ff",
+      "sha256": "83a950b4ef2ad45f676f7658947d8231c067c4c969616934004852214c48b2c1"
+    },
+    {
+      "path": "tests/test_container_release.py",
+      "oid": "54c6c3e8e6f931e5eabe752575590bd2d4d01247",
+      "sha256": "4c0acb57ed506994077214ad10d4445a4707469939a3f4ab61084800a60fde72"
+    },
+    {
+      "path": "tests/test_transitive_npm.py",
+      "oid": "3d1b8728dcdc6a5fb964bdf719cbd6584b4d0ca3",
+      "sha256": "756937566979c5147eddab0daa393598e0e89e1d8e0ddf859b0a80b025277545"
+    },
+    {
+      "path": "tests/test_workflow_pins.py",
+      "oid": "402dc07d259972273decd568e10a7187ff7d770f",
+      "sha256": "ed36bd6bea423d7f718c5cef9eb330c14c159527cc50d01c2208381e345187b8"
+    },
+    {
+      "path": "tooling/pnpm-resolver/Dockerfile",
+      "oid": "388dc515272ac3dc898e9f16cb4d8e860c4ffe09",
+      "sha256": "d20c4ad15013e8539989dd56fd871460b9a6d05a6b912025eeb95b398e8a2966"
+    },
+    {
+      "path": "upkeep.yaml",
+      "oid": "3ffcc8d112b3ab63d7886badc78a0716dfe174fc",
+      "sha256": "ccb723903742ce9df55985b33a97c87dcc51313de755a74107257c0743e3f5c6"
+    }
+  ],
+  "files": [
+    {
+      "path": "CHANGELOG.md",
+      "sha256": "3fa63b36bc2143159e0e5dc3e989b8127cb9687260be734760182a9bb0fe2aa7"
+    },
+    {
+      "path": "Cargo.lock",
+      "sha256": "5e6c3789e76957c3e05e010104d2c3f42c9fedf77550c8ac82e61e89d905c5b7"
+    },
+    {
+      "path": "Cargo.toml",
+      "sha256": "f298c13cfc17ad9a6107e9b2c99839f3beaf9bf731e16b934e7528f91cbc4dc3"
+    }
+  ],
+  "validation": [
+    {
+      "ecosystem": "cargo",
+      "command": "cargo metadata --locked --offline --format-version 1",
+      "ok": true,
+      "detail": "completed"
     }
   ]
 }
