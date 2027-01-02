@@ -13,7 +13,28 @@ const { parseReleasePlanEvidence } = await loadProvider("src/domain/release-plan
 const { originalObject } = await loadProvider("scripts/source-self.ts");
 const { planRelease } = await loadProvider("src/application/plan-release.ts");
 
-const ports = createLivePlanPorts(root, repository, { ROLLING_RELEASE_PROVIDER: "source" });
+const publicApi = "https://source.tanstack.com/api/v1";
+const permittedPath = "/repos/" + repository;
+const forge = process.env.TSS_FORGE_URL?.replace(/\/$/u, "") ?? publicApi;
+const token = process.env.TSS_TOKEN;
+delete process.env.TSS_TOKEN;
+if (![publicApi, "http://api.tanstack-source.internal/api/v1"].includes(forge)) {
+  throw new Error("Unexpected Source forge endpoint");
+}
+
+async function readSource(url, options = {}) {
+  const path = typeof url === "string" && url.startsWith(publicApi) ? url.slice(publicApi.length) : "";
+  if ((path !== permittedPath && !path.startsWith(permittedPath + "/"))
+      || (options.method && options.method !== "GET")) {
+    throw new Error("Source plan permits only reads on Upkeep");
+  }
+  const headers = new Headers(options.headers);
+  if (token && forge !== publicApi) headers.set("authorization", "Bearer " + token);
+  return fetch(forge + path, { ...options, headers, redirect: "error" });
+}
+const ports = createLivePlanPorts(root, repository, { ROLLING_RELEASE_PROVIDER: "source" }, {
+  fetch: readSource,
+});
 const evidence = parseReleasePlanEvidence(await ports.readEvidence());
 if (evidence.source !== process.env.RR_EXPECTED_SHA) {
   throw new Error("The observed Source main differs from the reviewed checkout");
@@ -22,7 +43,7 @@ for (const pull of evidence.pullRequests) {
   for (const commit of pull.originalCommits) {
     if (await ports.git.readCommit(commit.sha)) continue;
     const url = `https://source.tanstack.com/api/v1/repos/${repository}/commits/${commit.sha}`;
-    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) });
+    const response = await readSource(url, { signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error(`Unable to read original for PR #${pull.number}`);
     const bytes = originalObject(commit.sha, await response.json());
     const actual = execFileSync("git", ["hash-object", "-w", "-t", "commit", "--stdin"], {

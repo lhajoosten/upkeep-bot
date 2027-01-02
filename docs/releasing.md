@@ -2,7 +2,7 @@
 
 ## Source and Docker Hub
 
-The [Source workflow](../.source/workflows/rolling-release.ts) runs the read-only plan from protected main. The [installer](../examples/integrations/plan.sh) pins [Rolling Release v2.0.0](https://source.tanstack.com/@lhajoosten/rolling-release/releases/tag/v2.0.0) at `07b9f78b2ac308e1276bb674a77d9ebc1be90b95` and installs its locked dependencies without lifecycle scripts. Run the manual workflow with full Source history and all tags. The stable baseline is v0.13.1. The `targetMajor` setting requests 1.0.0.
+The [Source workflow](../.source/workflows/rolling-release.ts) runs the read-only plan from protected main. The workflow checks out the provider through Source CI. The [installer](../examples/integrations/plan.sh) verifies the checkout of [Rolling Release v2.0.0](https://source.tanstack.com/@lhajoosten/rolling-release/releases/tag/v2.0.0) at `07b9f78b2ac308e1276bb674a77d9ebc1be90b95` and installs its locked dependencies without lifecycle scripts. Run the manual workflow with full Source history and all tags. The stable baseline is v0.13.1. The `targetMajor` setting requests 1.0.0.
 
 A complete plan requires the native merged PRs and verified original commits since the baseline. Preserve those objects before squashing a PR. If the planner reports missing originals or a landing without a verified PR, keep the blocked report and recover the original evidence. Review the generated proposal and run the normal required checks before merging. The preview workflow has no publication grant. [Check the release and Docker Hub image](container-evidence.md) independently.
 
